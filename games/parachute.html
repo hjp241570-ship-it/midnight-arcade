@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>高空跳伞 — 深夜游戏厅</title>
+<link rel="stylesheet" href="../css/style.css">
+<style>
+.para-stage{position:relative;overflow:hidden;border-radius:18px;background:linear-gradient(180deg,#0b1a2e 0%,#0e2a3a 40%,#0a3a2a 100%);border:1px solid var(--line);box-shadow:inset 0 0 60px rgba(0,0,0,.6);min-height:420px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;transition:background .3s ease}
+.para-stage.ground{background:linear-gradient(180deg,#1a2a1a 0%,#0e1a0e 100%)}
+.para-sky{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.cloud{position:absolute;background:rgba(255,255,255,.08);border-radius:50%;filter:blur(6px);animation:drift linear infinite}
+@keyframes drift{from{transform:translateX(-120%)}to{transform:translateX(120vw)}}
+.para-char{position:relative;z-index:2;font-size:64px;line-height:1;transition:transform .15s ease;filter:drop-shadow(0 8px 20px rgba(0,0,0,.6))}
+.para-char.falling{animation:fallWobble .6s ease-in-out infinite alternate}
+@keyframes fallWobble{from{transform:rotate(-6deg) translateY(0)}to{transform:rotate(6deg) translateY(6px)}}
+.para-char.landed{transform:scale(.9)}
+.chute{position:absolute;top:-70px;left:50%;transform:translateX(-50%) scale(0);font-size:80px;transition:transform .35s cubic-bezier(.34,1.56,.64,1);z-index:1;opacity:0}
+.chute.open{transform:translateX(-50%) scale(1);opacity:1}
+.multiplier{font-size:clamp(48px,12vw,80px);font-weight:900;letter-spacing:-2px;background:linear-gradient(92deg,var(--yellow),var(--orange));-webkit-background-clip:text;background-clip:text;color:transparent;font-variant-numeric:tabular-nums;z-index:2;transition:transform .1s ease}
+.multiplier.pulse{transform:scale(1.06)}
+.mult-label{color:var(--muted);font-size:14px;font-weight:700;letter-spacing:2px;text-transform:uppercase;z-index:2}
+.altitude{color:var(--teal);font-size:15px;font-weight:800;z-index:2;margin-top:4px;font-variant-numeric:tabular-nums}
+.para-msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(8,7,15,.82);backdrop-filter:blur(6px);z-index:5;text-align:center;padding:24px;border-radius:18px}
+.para-msg.hide{display:none}
+.para-msg h3{margin:0;font-size:26px}
+.para-msg p{margin:0;color:var(--muted);max-width:320px;font-size:15px}
+.para-msg .big{font-size:40px;font-weight:900;color:var(--yellow)}
+.para-msg .zero{color:var(--pink)}
+.para-msg .win{color:var(--green)}
+.para-controls{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
+.para-controls .btn{min-width:140px}
+.para-hint{color:var(--muted);font-size:13.5px;text-align:center;margin-top:12px}
+@media(max-width:640px){.para-stage{min-height:360px}.para-char{font-size:52px}.chute{font-size:64px;top:-56px}}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a><a href="guess.html">猜数字</a><a href="racing.html">赛车</a><a class="on" href="parachute.html">跳伞</a></nav></div></header>
+<main class="wrap">
+<div class="game-head"><div><h1>🪂 高空跳伞</h1><p>从高空自由落体，乘数随时间不断上涨。按空格或点“开伞”锁定当前乘数安全落地；犹豫太久直接摔地，本局归零。贪心与时机，你选哪个？</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="stage">
+  <div class="hud"><span id="score">本局得分：0</span><span id="best">最高分：0</span></div>
+  <div class="para-stage" id="stage">
+    <div class="para-sky" id="sky"></div>
+    <div class="chute" id="chute">🪂</div>
+    <div class="para-char" id="char">🧍</div>
+    <div class="multiplier" id="mult">1.00×</div>
+    <div class="mult-label">当前乘数</div>
+    <div class="altitude" id="alt">高度 10000 m</div>
+    <div class="para-msg" id="msg">
+      <h3>准备好了吗？</h3>
+      <p>开始后乘数会不断上涨，按空格或点“开伞”锁定得分。摔地就归零。</p>
+      <button class="btn" id="startBtn">开始跳伞</button>
+    </div>
+  </div>
+  <div class="para-controls">
+    <button class="btn" id="chuteBtn" disabled>🪂 开伞</button>
+    <button class="btn ghost" id="restartBtn">重新开始</button>
+  </div>
+  <p class="para-hint">键盘：空格开伞 · 手机：点“开伞”按钮。开伞后约 1 秒飘降落地结算。</p>
+</div>
+</main>
+<footer class="footer"><div class="wrap">深夜游戏厅 · 高空跳伞</div></footer>
+<script src="../js/common.js"></script>
+<script>
+(function(){
+  var stage=document.getElementById('stage'), sky=document.getElementById('sky');
+  var charEl=document.getElementById('char'), chuteEl=document.getElementById('chute');
+  var multEl=document.getElementById('mult'), altEl=document.getElementById('alt');
+  var scoreEl=document.getElementById('score'), bestEl=document.getElementById('best');
+  var msg=document.getElementById('msg'), startBtn=document.getElementById('startBtn');
+  var chuteBtn=document.getElementById('chuteBtn'), restartBtn=document.getElementById('restartBtn');
+
+  var state='idle'; // idle | falling | opening | landed
+  var mult=1, altitude=10000, rafId=null, lastTime=0, openTimer=null, pulseTimer=null;
+  var BASE_RATE=0.35; // 每秒乘数增长
+
+  // 生成云朵
+  function buildClouds(){
+    sky.innerHTML='';
+    for(var i=0;i<7;i++){
+      var c=document.createElement('div');
+      c.className='cloud';
+      var w=60+Math.random()*140;
+      c.style.width=w+'px';
+      c.style.height=(w*0.5)+'px';
+      c.style.top=(Math.random()*80)+'%';
+      c.style.animationDuration=(8+Math.random()*10)+'s';
+      c.style.animationDelay=(-Math.random()*10)+'s';
+      sky.appendChild(c);
+    }
+  }
+
+  function updateHUD(){
+    multEl.textContent=mult.toFixed(2)+'×';
+    altEl.textContent='高度 '+Math.max(0,Math.round(altitude))+' m';
+    scoreEl.textContent='本局得分：'+Math.floor(mult*100);
+  }
+
+  function reset(){
+    cancelAnimationFrame(rafId);
+    clearTimeout(openTimer);
+    clearInterval(pulseTimer);
+    state='idle';
+    mult=1; altitude=10000;
+    charEl.className='para-char';
+    chuteEl.className='chute';
+    stage.classList.remove('ground');
+    chuteBtn.disabled=true;
+    startBtn.disabled=false;
+    msg.classList.remove('hide');
+    msg.querySelector('h3').textContent='准备好了吗？';
+    msg.querySelector('p').textContent='开始后乘数会不断上涨，按空格或点“开伞”锁定得分。摔地就归零。';
+    startBtn.textContent='开始跳伞';
+    updateHUD();
+    bestEl.textContent='最高分：'+Arcade.getBest('parachute');
+  }
+
+  function start(){
+    reset();
+    state='falling';
+    msg.classList.add('hide');
+    charEl.className='para-char falling';
+    chuteBtn.disabled=false;
+    startBtn.disabled=true;
+    lastTime=performance.now();
+    pulseTimer=setInterval(function(){
+      multEl.classList.add('pulse');
+      setTimeout(function(){ multEl.classList.remove('pulse'); }, 100);
+    }, 500);
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function loop(now){
+    if(state!=='falling') return;
+    var dt=Math.min(60, now-lastTime)/1000;
+    lastTime=now;
+    // 乘数随时间增长，略微加速
+    var rate=BASE_RATE + mult*0.05;
+    mult += rate*dt;
+    // 高度下降，速度随乘数加快
+    altitude -= (600 + mult*120)*dt;
+    if(altitude<=0){
+      altitude=0;
+      updateHUD();
+      crash();
+      return;
+    }
+    updateHUD();
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function openChute(){
+    if(state!=='falling') return;
+    state='opening';
+    cancelAnimationFrame(rafId);
+    clearInterval(pulseTimer);
+    chuteBtn.disabled=true;
+    charEl.className='para-char';
+    chuteEl.classList.add('open');
+    msg.classList.remove('hide');
+    msg.querySelector('h3').textContent='🪂 开伞成功！';
+    msg.querySelector('p').textContent='正在飘降，马上落地结算…';
+    startBtn.disabled=true;
+    openTimer=setTimeout(function(){ land(); }, 1000);
+  }
+
+  function land(){
+    state='landed';
+    var score=Math.floor(mult*100);
+    Arcade.saveScore('parachute', score);
+    bestEl.textContent='最高分：'+Arcade.getBest('parachute');
+    stage.classList.add('ground');
+    charEl.className='para-char landed';
+    msg.querySelector('h3').textContent='🎉 安全落地！';
+    msg.querySelector('p').innerHTML='乘数锁定 <b class="win">'+mult.toFixed(2)+'×</b>，本局得分 <b class="big">'+score+'</b>';
+    startBtn.disabled=false;
+    startBtn.textContent='再跳一次';
+    scoreEl.textContent='本局得分：'+score;
+  }
+
+  function crash(){
+    state='landed';
+    cancelAnimationFrame(rafId);
+    clearInterval(pulseTimer);
+    chuteBtn.disabled=true;
+    stage.classList.add('ground');
+    charEl.className='para-char landed';
+    msg.classList.remove('hide');
+    msg.querySelector('h3').textContent='💥 摔地了！';
+    msg.querySelector('p').innerHTML='没来得及开伞，本局得分 <b class="zero">0</b>。最高分不受影响。';
+    startBtn.disabled=false;
+    startBtn.textContent='再试一次';
+    scoreEl.textContent='本局得分：0';
+  }
+
+  // 键盘：空格开伞，阻止滚动
+  document.addEventListener('keydown', function(e){
+    if(e.code==='Space' || e.key===' '){
+      e.preventDefault();
+      if(state==='falling') openChute();
+      else if(state==='idle' || state==='landed') start();
+    }
+  });
+
+  chuteBtn.addEventListener('click', openChute);
+  startBtn.addEventListener('click', start);
+  restartBtn.addEventListener('click', start);
+
+  buildClouds();
+  reset();
+})();
+</script>
+</body>
+</html>
