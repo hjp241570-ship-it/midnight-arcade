@@ -26,6 +26,7 @@ jobs:
       base: ${{ steps.snapshot.outputs.base }}
       changed: ${{ steps.patch.outputs.changed }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      commit_msg: ${{ steps.ai.outputs.commit_msg }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,7 +40,7 @@ jobs:
           site="$RUNNER_TEMP/evolve-site"
           mkdir -p "$site"
           mapfile -t files < <(git ls-tree --name-only HEAD -- AGENTS.md index.html games css js)
-          git archive HEAD -- "${files[@]}" | tar -xf - -C "$site"
+          git archive HEAD -- "${files[@]}" \vert{} tar -xf - -C "$site"
           printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
@@ -47,7 +48,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Run DeepSeek to update site
+      - name: Run DeepSeek to evolve site
+        id: ai
         shell: bash
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -59,52 +61,76 @@ jobs:
             exit 1
           fi
 
-          site="$RUNNER_TEMP/evolve-site"
-
           node - <<'NODE_SCRIPT'
           const fs = require('fs');
           const path = require('path');
 
-          const siteDir = process.env.RUNNER_TEMP + '/evolve-site';
-          const prompt = process.env.SITE_PROMPT;
+          const siteDir = path.join(process.env.RUNNER_TEMP, 'evolve-site');
+          const prompt = process.env.SITE_PROMPT.trim();
           const apiKey = process.env.DEEPSEEK_API_KEY;
+          const githubOutput = process.env.GITHUB_OUTPUT;
 
-          function getFiles(dir, list = []) {
-            if (!fs.existsSync(dir)) return list;
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
-            for (const entry of entries) {
+          // 1. 递归收集全站现有文本文件（控制单文件与总大小，防止上下文爆炸）
+          const MAX_FILE_BYTES = 35 * 1024;
+          const MAX_TOTAL_BYTES = 120 * 1024;
+          let totalBytes = 0;
+          const siteFiles = {};
+          const allPaths = [];
+
+          function scanDir(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
               const full = path.join(dir, entry.name);
+              const rel = path.relative(siteDir, full).replace(/\\/g, '/');
               if (entry.isDirectory()) {
-                getFiles(full, list);
+                scanDir(full);
               } else {
-                list.push(path.relative(siteDir, full));
+                allPaths.push(rel);
+                if (/\.(html|css|js|mjs|md|json|svg)$/i.test(rel)) {
+                  const stat = fs.statSync(full);
+                  if (stat.size <= MAX_FILE_BYTES && totalBytes + stat.size <= MAX_TOTAL_BYTES) {
+                    siteFiles[rel] = fs.readFileSync(full, 'utf-8');
+                    totalBytes += stat.size;
+                  }
+                }
               }
             }
-            return list;
           }
+          scanDir(siteDir);
 
-          const existingFiles = getFiles(siteDir);
-          const indexPath = path.join(siteDir, 'index.html');
-          const indexHtml = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf-8') : '';
+          const systemPrompt = `你是一个顶级全栈前端与独立游戏工程师，负责全自动维护和迭代一个静态网站项目。
 
-          async function main() {
-            const systemPrompt = `You are a web developer maintaining a static games site.
-          Permitted paths: index.html, games/*, css/*, js/*.
-          Existing repository files: ${JSON.stringify(existingFiles)}
+          【允许操作的路径范围】
+          仅限：index.html、games/*、css/*、js/*（禁止修改 AGENTS.md，禁止使用 .. 越权路径）。
 
-          Instructions:
-          1. Fulfill the user prompt completely.
-          2. If the user asks for a new game or page (like games/racing.html), you MUST write the complete, self-contained HTML/CSS/JS file for that game inside games/, AND update index.html to link to it properly.
-          3. Respond ONLY with a valid JSON object where keys are relative file paths and values are their complete code contents.
-          Example format:
+          【核心智能规则】
+          1. 听懂大白话：用户会用随意的中文提需求（如“来个赛车游戏”、“把贪吃蛇改快点”、“删掉某个游戏”、“首页换个赛博朋克风”）。
+          2. 严防 404：如果新建了游戏或子页面（如 games/racing.html），必须在同一次输出中既写出完整可运行、美观、带操作说明的页面源码，又同步更新 index.html 的入口链接。
+          3. 完整自洽：新建的游戏页面尽量做到单文件开箱即用（内联 CSS/JS 或正确引用已有样式），同时兼容电脑键盘与手机触屏操作。
+          4. 增量输出（重要）：为了节省 token 并防止截断，files 对象中【只包含本次新增、修改或删除的文件】，没有改动的文件不要重复输出！
+          5. 删除文件：如果用户明确要求删除某个文件，将其值设为 null（禁止删除 index.html），并同步清理 index.html 中的对应链接。
+
+          【严格输出格式】
+          必须返回合法的纯 JSON 对象，禁止包含 markdown 代码块标记：
           {
-            "games/racing.html": "<!DOCTYPE html><html>...complete playable game...</html>",
-            "index.html": "<!DOCTYPE html><html>...updated navigation...</html>"
-          }
-          Do NOT output any markdown tags (like \`\`\`json). Output pure JSON only.`;
+            "summary": "简短的一句话中文说明本次改了什么（用于 Git Commit）",
+            "files": {
+              "games/example.html": "<!DOCTYPE html>...",
+              "index.html": "<!DOCTYPE html>...",
+              "games/obsolete.html": null
+            }
+          }`;
 
-            const userPrompt = `Current index.html:\n\n${indexHtml}\n\nTask:\n${prompt}`;
+          const userPrompt = `【仓库现有文件列表】
+          ${JSON.stringify(allPaths, null, 2)}
 
+          【现有文件内容】
+          ${JSON.stringify(siteFiles, null, 2)}
+
+          【用户指令】
+          ${prompt}`;
+
+          async function callDeepSeek(attempt = 1) {
             const response = await fetch('https://api.deepseek.com/chat/completions', {
               method: 'POST',
               headers: {
@@ -118,49 +144,113 @@ jobs:
                   { role: 'user', content: userPrompt }
                 ],
                 response_format: { type: 'json_object' },
-                temperature: 0.2
+                max_tokens: 8192,
+                temperature: 0.25
               })
             });
 
             if (!response.ok) {
               const err = await response.text();
-              console.error('DeepSeek Error:', err);
-              process.exit(1);
+              if (attempt < 2 && response.status >= 500) {
+                console.warn(`DeepSeek ${response.status}, retrying once...`);
+                await new Promise(r => setTimeout(r, 3000));
+                return callDeepSeek(attempt + 1);
+              }
+              throw new Error(`DeepSeek API Error (${response.status}): ${err}`);
             }
 
             const data = await response.json();
-            const text = data.choices[0].message.content.trim();
-            const files = JSON.parse(text);
+            let raw = (data.choices?.[0]?.message?.content || '').trim();
+            if (raw.startsWith('```')) {
+              raw = raw.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '');
+            }
+            return JSON.parse(raw);
+          }
 
-            for (const [relPath, content] of Object.entries(files)) {
-              if (relPath !== 'index.html' && !/^(games|css|js)\//.test(relPath)) {
-                console.warn(`Disallowed path skipped: ${relPath}`);
+          async function main() {
+            const result = await callDeepSeek();
+            const files = result.files || {};
+            const summary = String(result.summary || 'Auto evolve site via DeepSeek')
+              .replace(/[\r\n]+/g, ' ')
+              .slice(0, 120);
+
+            let touched = 0;
+            for (const [rawPath, content] of Object.entries(files)) {
+              const relPath = rawPath.replace(/^\.?\//, '').replace(/\\/g, '/');
+              if (relPath.includes('..') || (relPath !== 'index.html' && !/^(games|css|js)\//.test(relPath))) {
+                console.warn(`Skipping disallowed path: ${rawPath}`);
                 continue;
               }
               const target = path.join(siteDir, relPath);
-              fs.mkdirSync(path.dirname(target), { recursive: true });
-              fs.writeFileSync(target, content, 'utf-8');
-              console.log(`Successfully written: ${relPath}`);
+              if (content === null) {
+                if (relPath === 'index.html') {
+                  console.warn('Refusing to delete index.html');
+                  continue;
+                }
+                if (fs.existsSync(target)) {
+                  fs.unlinkSync(target);
+                  console.log(`Deleted: ${relPath}`);
+                  touched++;
+                }
+              } else if (typeof content === 'string') {
+                fs.mkdirSync(path.dirname(target), { recursive: true });
+                fs.writeFileSync(target, content, 'utf-8');
+                console.log(`Written: ${relPath} (${content.length} chars)`);
+                touched++;
+              }
+            }
+
+            console.log(`Summary: ${summary} (touched ${touched} file(s))`);
+            if (githubOutput) {
+              fs.appendFileSync(githubOutput, `commit_msg=${summary}\n`);
             }
           }
 
           main().catch(err => {
-            console.error('Runtime error:', err);
+            console.error('Execution failed:', err);
             process.exit(1);
           });
           NODE_SCRIPT
 
-      - name: Validate scope and create a patch
+      - name: Validate links, syntax, and create patch
         id: patch
         shell: bash
         run: |
           site="$RUNNER_TEMP/evolve-site"
 
-          if [[ ! -s "$site/index.html" ]]; then
-            echo "index.html missing or empty." >&2
+          # 1. 基础完整性检查：确保 index.html 存在且为有效 HTML
+          if [[ ! -s "$site/index.html" ]] || ! grep -qiE '<html|<!doctype' "$site/index.html"; then
+            echo "index.html is missing or invalid HTML." >&2
             exit 1
           fi
 
+          # 2. 防 404 检查：校验 index.html 引用的本地 games/ css/ js/ 文件是否真实存在
+          node - "$site" <<'CHECK_LINKS'
+          const fs = require('fs');
+          const path = require('path');
+          const siteDir = process.argv[2];
+          const html = fs.readFileSync(path.join(siteDir, 'index.html'), 'utf-8');
+          const regex = /(?:href|src)=["']((?:\.\/|\/)?(?:games|css|js)\/[^"'#?]+)["']/gi;
+          const missing = [];
+          let m;
+          while ((m = regex.exec(html)) !== null) {
+            const rel = m[1].replace(/^\.?\//, '');
+            if (!fs.existsSync(path.join(siteDir, rel))) {
+              missing.push(rel);
+            }
+          }
+          if (missing.length > 0) {
+            console.error('Broken local links detected in index.html:', missing);
+            process.exit(1);
+          }
+          console.log('All local links in index.html verified OK.');
+          CHECK_LINKS
+
+          # 3. 校验所有 JS 文件语法
+          find "$site" -type f \( -name '*.js' -o -name '*.mjs' \) -print0 \
+            | xargs -0 -r -n 1 node --check
+
+          # 4. 生成补丁
           paths=(index.html)
           for directory in games css js; do
             if [[ -d "$site/$directory" ]] || git cat-file -e "HEAD:$directory" 2>/dev/null; then
@@ -209,13 +299,22 @@ jobs:
 
       - name: Apply and verify checked patch
         shell: bash
+        env:
+          BASE_COMMIT: ${{ needs.generate.outputs.base }}
         run: |
+          if [[ "$(git rev-parse HEAD)" != "$BASE_COMMIT" ]]; then
+            echo 'main changed while AI was editing. Re-run the request on the new main.' >&2
+            exit 1
+          fi
           git apply --index --whitespace=error "$RUNNER_TEMP/evolve-patch/site.patch"
 
       - name: Commit and push to main
         shell: bash
+        env:
+          COMMIT_MSG: ${{ needs.generate.outputs.commit_msg }}
         run: |
+          msg="${COMMIT_MSG:-Auto evolve site via DeepSeek}"
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m 'Update site via DeepSeek'
+            commit -m "$msg"
           git push origin HEAD:refs/heads/main
