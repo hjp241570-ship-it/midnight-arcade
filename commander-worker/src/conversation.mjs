@@ -6,6 +6,11 @@ const fallbackReply = "暂时无法生成回复，请稍后再试。";
 const expiredReply = "这份提案已失效，请以最新的提案为准。";
 const confirmedReply = "已开始执行，完成后会发回执。";
 const cancelledReply = "已取消待确认修改。";
+const helpReply = [
+  "我是 Midnight Arcade 助手。可以聊游戏点子、回答问题，或者帮你起草网站修改。",
+  "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
+  "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
+].join("\n\n");
 
 export class Conversation {
   constructor(store) {
@@ -76,6 +81,8 @@ export class Conversation {
         return { reply: "已清空对话历史和待确认提案。", removeMessageId: chat.proposal?.messageId };
       case "/status":
         return { reply: this.status(chat) };
+      case "/help":
+        return { reply: helpReply };
       default: {
         const revision = chat.revision + 1;
         this.sql.exec("UPDATE chat_state SET revision = ? WHERE chat_id = ?", revision, chatId);

@@ -114,19 +114,20 @@ function fixture(t, options = {}) {
       body: JSON.stringify(payload),
     }), env, { waitUntil: (promise) => effects.push(promise) });
   }
-  function sendText(text, updateId = 100, senderId = chatId, secret = env.TELEGRAM_WEBHOOK_SECRET) {
+  function sendText(text, updateId = 100, senderId = chatId, secret = env.TELEGRAM_WEBHOOK_SECRET,
+    targetChat = { id: chatId, type: "private" }) {
     return request("/telegram", {
       update_id: updateId,
-      message: { from: { id: senderId }, chat: { id: chatId, type: "private" }, text },
+      message: { from: { id: senderId }, chat: targetChat, text },
     }, { "X-Telegram-Bot-Api-Secret-Token": secret });
   }
-  function callback(action, proposal, updateId, senderId = chatId) {
+  function callback(action, proposal, updateId, senderId = chatId, targetChat = { id: chatId, type: "private" }) {
     return request("/telegram", {
       update_id: updateId,
       callback_query: {
         id: "query-" + updateId,
         from: { id: senderId },
-        message: { message_id: proposal.messageId, chat: { id: chatId, type: "private" } },
+        message: { message_id: proposal.messageId, chat: targetChat },
         data: action + ":" + proposal.id,
       },
     }, { "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET });
@@ -330,6 +331,39 @@ test("ordinary chat replies once and never dispatches, even when Telegram redeli
   assert.equal(f.dispatches.length, 0);
 });
 
+test("menu commands return locally even without a model key", async (t) => {
+  const f = fixture(t, { env: { DEEPSEEK_API_KEY: undefined } });
+  const clicks = await Promise.all([f.sendText("/help", 100), f.sendText("/help", 101)]);
+  const [firstHelp, secondHelp] = await Promise.all(clicks.map((response) => response.json()));
+  assert.deepEqual(firstHelp, secondHelp);
+  assert.equal(firstHelp.method, "sendMessage");
+  assert.match(firstHelp.text, /确认推送修改/);
+  assert.match(firstHelp.text, /\/status/);
+  assert.match(firstHelp.text, /\/clear/);
+  assert.deepEqual(await (await f.sendText("/help", 100)).json(), { ok: true });
+  assert.match((await (await f.sendText("/status", 102)).json()).text, /当前没有正在执行的任务/);
+  assert.match((await (await f.sendText("/clear", 103)).json()).text, /已清空对话历史/);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.hasAlarm(), false);
+});
+
+test("Telegram messages must match both the allowlisted user and the private chat", async (t) => {
+  const allowedChatId = chatId + 20;
+  const f = fixture(t, { env: { ALLOWED_TG_CHAT_ID: String(allowedChatId) } });
+  const allowedChat = { id: allowedChatId, type: "private" };
+  const ignored = { ok: true, ignored: true };
+  assert.deepEqual(await (await f.sendText("/help")).json(), ignored);
+  assert.deepEqual(await (await f.sendText("/help", 100, chatId + 1, undefined, allowedChat)).json(), ignored);
+  assert.deepEqual(await (await f.sendText("/help", 100, chatId, undefined, { ...allowedChat, type: "group" })).json(),
+    ignored);
+  assert.equal(f.db.prepare("SELECT count(*) AS count FROM telegram_updates").get().count, 0);
+  const response = await (await f.sendText("/help", 100, chatId, undefined, allowedChat)).json();
+  assert.equal(response.method, "sendMessage");
+  assert.equal(response.chat_id, allowedChatId);
+  assert.equal(f.modelRequests.length, 0);
+});
+
 test("malformed model JSON falls back to a plain reply without a proposal or dispatch", async (t) => {
   const f = fixture(t, {
     model: () => Response.json({ choices: [{ finish_reason: "stop", message: { content: "普通文本，不是 JSON" } }] }),
@@ -384,6 +418,8 @@ test("confirm consumes a presented proposal once across duplicate updates and re
   assert.equal(f.dispatches.length, 0);
   assert.deepEqual(await (await f.callback("confirm", proposal, 101, chatId + 1)).json(),
     { ok: true, ignored: true });
+  assert.deepEqual(await (await f.callback("confirm", proposal, 102, chatId, { id: chatId + 1, type: "private" })).json(),
+    { ok: true, ignored: true });
   assert.equal(f.task(), undefined);
 
   const clicks = await Promise.all([
@@ -429,6 +465,9 @@ test("/push only confirms a shown draft, and status distinguishes proposals from
   assert.match((await (await f.sendText("/push", 101)).json()).text, /没有可确认/);
   assert.equal(f.task(), undefined);
   await f.tick();
+  const pending = f.chat().proposal;
+  assert.equal((await (await f.sendText("/help", 106)).json()).method, "sendMessage");
+  assert.equal(f.chat().proposal, pending);
   assert.match((await (await f.sendText("/status", 102)).json()).text, /待确认提案.*赛车改成暗黑风/);
   assert.match((await (await f.sendText("/push", 103)).json()).text, /已开始执行/);
   assert.match((await (await f.sendText("/status", 104)).json()).text, /已入队/);
