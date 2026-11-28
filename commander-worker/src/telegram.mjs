@@ -7,12 +7,17 @@ async function callTelegram(env, method, payload) {
       redirect: "manual",
       signal: AbortSignal.timeout(4000),
     });
-    if (!response.ok) return null;
+    if (response.status === 429) {
+      const data = await response.json().catch(() => null);
+      const seconds = data?.parameters?.retry_after;
+      return { status: 429, retryAfterMs: Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : 10_000 };
+    }
+    if (!response.ok) return { status: response.status };
     const data = await response.json();
-    return data.ok === true ? data.result : null;
+    return { status: response.status, result: data?.ok === true ? data.result : null };
   } catch {
     // Delivery can be ambiguous after a network failure. Avoid resending the same update.
-    return null;
+    return { status: null };
   }
 }
 

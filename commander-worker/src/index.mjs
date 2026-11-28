@@ -76,11 +76,9 @@ function forward(env, path, value) {
 }
 
 function telegramConfigurationReady(env) {
-  return env.TELEGRAM_WEBHOOK_SECRET && env.GITHUB_DISPATCH_TOKEN && env.TELEGRAM_BOT_TOKEN &&
+  return env.TELEGRAM_WEBHOOK_SECRET && env.TELEGRAM_BOT_TOKEN &&
     /^[1-9]\d*$/.test(env.ALLOWED_TG_ID ?? "") &&
-    /^[1-9]\d*$/.test(env.ALLOWED_TG_CHAT_ID ?? env.ALLOWED_TG_ID) &&
-    /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(env.GITHUB_OWNER ?? "") &&
-    /^[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPO ?? "");
+    /^[1-9]\d*$/.test(env.ALLOWED_TG_CHAT_ID ?? env.ALLOWED_TG_ID);
 }
 
 async function handleTelegram(payload, env, ctx) {

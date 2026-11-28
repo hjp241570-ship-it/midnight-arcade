@@ -326,7 +326,10 @@ test("ordinary chat replies once and never dispatches, even when Telegram redeli
   assert.equal(f.modelRequests[0].url.href, "https://api.deepseek.com/v1/chat/completions");
   assert.equal(f.modelRequests[0].body.model, "deepseek-flash");
   assert.deepEqual(f.modelRequests[0].body.response_format, { type: "json_object" });
-  assert.match(f.modelRequests[0].body.messages[0].content, /Asia\/Shanghai/);
+  assert.match(f.modelRequests[0].body.messages[0].content, /currentTimeBeijing/);
+  const input = JSON.parse(f.modelRequests[0].body.messages.at(-1).content);
+  assert.equal(input.message, "几点了");
+  assert.ok(input.currentTimeBeijing);
   assert.equal(f.messages.length, 1);
   assert.equal(f.messages[0].reply_markup, undefined);
   assert.deepEqual(JSON.parse(f.chat().history), [{ user: "几点了", assistant: "这是普通回复。" }]);
@@ -437,7 +440,8 @@ test("valid replies with missing or invalid proposals stay plain and cannot disp
 });
 
 test("HTTP errors and truncated replies do not consume a second model request", async (t) => {
-  t.mock.method(console, "warn", () => {});
+  const warnings = [];
+  t.mock.method(console, "warn", (event) => warnings.push(event));
   const failures = [new Response(null, { status: 429 }), modelContent('{"reply":"未完成', "length")];
   const f = fixture(t, { model: () => failures.shift() });
   await f.sendText("你好");
@@ -447,8 +451,116 @@ test("HTTP errors and truncated replies do not consume a second model request", 
   await f.tick();
   await f.tick();
   assert.equal(f.modelRequests.length, 2);
-  assert.ok(f.messages.every(({ text }) => /暂时无法生成回复/.test(text)));
+  assert.match(f.messages[0].text, /模型请求太频繁/);
+  assert.match(f.messages[1].text, /暂时无法生成回复/);
+  assert.deepEqual(warnings.map(({ issue }) => issue), ["http_429", "incomplete_generation"]);
   assert.equal(f.messages.length, 2);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("a model provider response with no choices retries and keeps the model prompt prefix stable", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (event) => warnings.push(event));
+  const responses = [modelReply("你好。"), Response.json({ choices: [] }), modelReply("现在是北京时间。")];
+  const f = fixture(t, { model: () => responses.shift() });
+  await f.sendText("你好");
+  await f.tick();
+  await f.tick();
+  await f.sendText("几点了", 101);
+  await f.tick();
+  await f.tick();
+  const [first, next, retry] = f.modelRequests.map(({ body }) => body.messages);
+  assert.equal(first[0].content, next[0].content);
+  assert.notEqual(first.at(-1).content, next.at(-1).content);
+  assert.deepEqual(next.slice(1), retry.slice(1));
+  assert.deepEqual(warnings.map(({ issue }) => issue), ["missing_choice"]);
+  assert.equal(f.messages.at(-1).text, "现在是北京时间。");
+});
+
+test("a failed refinement clears its stale draft while keeping completed chat history", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const responses = [modelReply("已经整理成草案。", racingDraft), new Response(null, { status: 402 }), modelReply("你好。")];
+  const f = fixture(t, { model: () => responses.shift() });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  await f.sendText("同时改按钮", 101);
+  await f.tick();
+  await f.tick();
+  assert.match(f.messages[1].text, /余额不足/);
+  assert.equal(f.chat().proposal, null);
+  assert.equal(JSON.parse(f.chat().history).length, 1);
+  await f.sendText("你好", 102);
+  await f.tick();
+  await f.tick();
+  assert.equal(JSON.parse(f.modelRequests[2].body.messages.at(-1).content).previousDraft, undefined);
+  assert.equal(f.dispatches.length, 0);
+  await f.finishEffects();
+});
+
+test("a Telegram 429 retries the persisted reply once without asking the model again", async (t) => {
+  const attempts = [
+    Response.json({ ok: false, parameters: { retry_after: 5 } }, { status: 429 }),
+    Response.json({ ok: true, result: { message_id: 12 } }),
+  ];
+  const f = fixture(t, { model: () => modelReply("提案见下。", racingDraft), telegram: () => attempts.shift() });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  const retry = f.db.prepare("SELECT state, due_at FROM telegram_updates WHERE update_id = 100").get();
+  assert.equal(retry.state, "ready_retry");
+  assert.equal(retry.due_at, Date.now() + 5000);
+  assert.equal(JSON.parse(f.chat().proposal).messageId, null);
+  f.restart();
+  await f.tick();
+  assert.deepEqual(f.messages[0], f.messages[1]);
+  assert.equal(f.modelRequests.length, 1);
+  assert.equal(JSON.parse(f.chat().proposal).messageId, 12);
+  assert.equal(f.hasAlarm(), false);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("an ambiguous Telegram failure is logged without resending the chat reply", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (event) => warnings.push(event));
+  const f = fixture(t, {
+    model: () => modelReply("提案见下。", racingDraft),
+    telegram: () => { throw new Error("connection reset"); },
+  });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.hasAlarm(), false);
+  assert.equal(f.chat().proposal, null);
+  assert.deepEqual(warnings, [{ event: "telegram_reply_delivery_failed", update_id: 100, http_status: null }]);
+});
+
+test("a clear while a Telegram reply is waiting for retry cancels delivery", async (t) => {
+  const f = fixture(t, {
+    telegram: () => Response.json({ ok: false, parameters: { retry_after: 5 } }, { status: 429 }),
+  });
+  await f.sendText("你好");
+  await f.tick();
+  await f.tick();
+  assert.ok(f.hasAlarm());
+  await f.sendText("/clear", 101);
+  await f.tick();
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.hasAlarm(), false);
+  assert.deepEqual(JSON.parse(f.chat().history), []);
+});
+
+test("missing GitHub dispatch config leaves chat usable and preserves an unconfirmed proposal", async (t) => {
+  const f = fixture(t, { env: { GITHUB_DISPATCH_TOKEN: undefined }, model: () => modelReply("草案。", racingDraft) });
+  assert.match((await (await f.sendText("/help", 101)).json()).text, /Midnight Arcade/);
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  const proposal = f.chat().proposal;
+  assert.match((await (await f.sendText("/push", 102)).json()).text, /GitHub 配置待检查/);
+  assert.equal(f.chat().proposal, proposal);
+  assert.equal(f.task(), undefined);
   assert.equal(f.dispatches.length, 0);
 });
 

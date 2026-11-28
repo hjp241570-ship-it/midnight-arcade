@@ -4,8 +4,23 @@ const defaultBase = "https://api.deepseek.com/v1";
 const defaultModel = "deepseek-flash";
 export const modelTimeoutMs = 12_000;
 
+export class ModelReplyError extends Error {
+  constructor(code, userMessage) {
+    super(code);
+    this.code = code;
+    this.userMessage = userMessage;
+  }
+}
+
+const modelHttpMessages = {
+  401: "对话服务的 API 密钥无效，请检查 Worker 配置。",
+  402: "模型账户余额不足，请检查 DeepSeek 开放平台。",
+  429: "模型请求太频繁，请稍后再试。",
+};
+
 const instructions = [
   "你是 Midnight Arcade 的 Telegram 助手。可以聊天、回答问题、讨论游戏点子，并起草网站修改。",
+  "最新用户输入的 message 是本轮原文，currentTimeBeijing 是北京时间，previousDraft（如有）供修改时参考。",
   "仅当用户正在要求或细化对该站点的实际修改时才生成草案。闲聊、建议或信息查询时 proposal 为 null。",
   "草案的 prompt 必须是独立、完整的中文修改指令，包含本轮与此前仍适用的要求。",
   "修改范围仅限 index.html、games/、css/ 和 js/。禁止声称任务已执行或发布。",
@@ -25,7 +40,8 @@ function boundedText(value, limit) {
 }
 
 function parseReply(choice) {
-  if (choice?.finish_reason !== "stop") return { issue: "incomplete_generation" };
+  if (!choice) return { issue: "missing_choice" };
+  if (choice.finish_reason !== "stop") return { issue: "incomplete_generation" };
 
   const content = choice.message?.content;
   if (typeof content !== "string" || !content.trim()) return { issue: "empty_content" };
@@ -63,17 +79,15 @@ export async function draftReply(env, text, history, previous, updateId) {
   url.pathname = url.pathname.replace(/\/+$/, "") + "/chat/completions";
 
   const time = new Date(Date.now()).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+  const input = { message: text, currentTimeBeijing: time };
+  if (previous) input.previousDraft = { summary: previous.summary, prompt: previous.prompt };
   const messages = [
-    { role: "system", content: instructions + "\n当前时间（北京时间，Asia/Shanghai）：" + time },
+    { role: "system", content: instructions },
     ...history.flatMap(({ user, assistant }) => [
       { role: "user", content: user },
       { role: "assistant", content: JSON.stringify({ reply: assistant, proposal: null }) },
     ]),
-    {
-      role: "user", content: previous
-        ? JSON.stringify({ previousDraft: { summary: previous.summary, prompt: previous.prompt }, message: text })
-        : text,
-    },
+    { role: "user", content: JSON.stringify(input) },
   ];
 
   const model = env.LLM_MODEL?.trim() || defaultModel;
@@ -92,7 +106,10 @@ export async function draftReply(env, text, history, previous, updateId) {
       redirect: "manual",
       signal,
     });
-    if (!response.ok) throw new Error("Model request failed");
+    if (!response.ok) {
+      throw new ModelReplyError("http_" + response.status, modelHttpMessages[response.status] ??
+        (response.status >= 500 ? "模型服务暂时不可用，请稍后再试。" : undefined));
+    }
 
     const { output, issue } = parseReply(data?.choices?.[0]);
     if (issue) console.warn({ event: "model_reply_validation", update_id: updateId, attempt, issue });

@@ -1,4 +1,4 @@
-import { draftReply, modelTimeoutMs } from "./llm.mjs";
+import { draftReply, ModelReplyError, modelTimeoutMs } from "./llm.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 
 const updateRetentionMs = 7 * 24 * 60 * 60 * 1000;
@@ -108,6 +108,11 @@ export class Conversation {
     }
     if (!proposal) return { reply: "当前没有可确认的提案。" };
     if (action === "cancel") return { ...this.cancel(chat), announce: true };
+    const { GITHUB_DISPATCH_TOKEN, GITHUB_OWNER, GITHUB_REPO } = this.store.env;
+    if (!GITHUB_DISPATCH_TOKEN || !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(GITHUB_OWNER ?? "") ||
+        !/^[A-Za-z0-9_.-]+$/.test(GITHUB_REPO ?? "")) {
+      return { reply: "网站修改暂时无法派发，GitHub 配置待检查。提案已保留。" };
+    }
 
     // The caller already holds the transaction that deduplicates the update and consumes the proposal.
     if (!this.store.enqueueTask(update.updateId, update.chatId, proposal.prompt)) return {};
@@ -146,10 +151,11 @@ export class Conversation {
   async process() {
     const job = this.head();
     if (!job || job.due_at > Date.now()) return;
-    if (job.state === "ready") {
+    if (job.state === "ready" || job.state === "ready_retry") {
       await this.sendReply(job);
     } else if (job.state === "processing") {
       // A previous invocation stopped before recording the result. Finish without another model call.
+      console.warn({ event: "model_reply_failed", update_id: job.update_id, issue: "interrupted" });
       this.store.storage.transactionSync(() => this.recordReply(job, null));
     } else {
       await this.generateReply(job);
@@ -166,16 +172,24 @@ export class Conversation {
     if (chat.epoch !== job.epoch) return;
 
     let output = null;
+    let failureReply;
     try {
       output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id);
-    } catch {
-      // Logs contain neither chat content nor provider error bodies.
-      console.warn("Telegram model reply unavailable for update", job.update_id);
+    } catch (error) {
+      let issue = "request_failed";
+      if (error instanceof ModelReplyError) {
+        issue = error.code;
+        failureReply = error.userMessage;
+      } else if (error?.name === "TimeoutError") {
+        issue = "timeout";
+        failureReply = "这次模型响应超时，请稍后再试。";
+      }
+      console.warn({ event: "model_reply_failed", update_id: job.update_id, issue });
     }
-    this.store.storage.transactionSync(() => this.recordReply(job, output));
+    this.store.storage.transactionSync(() => this.recordReply(job, output, failureReply));
   }
 
-  recordReply(job, output) {
+  recordReply(job, output, failureReply) {
     const current = this.store.first("SELECT state FROM telegram_updates WHERE update_id = ?", job.update_id);
     if (current?.state !== "processing") return;
     const chat = this.chat(job.chat_id);
@@ -197,12 +211,14 @@ export class Conversation {
         "WHERE chat_id = ?",
         JSON.stringify(history), job.revision, proposal && JSON.stringify(proposal), job.chat_id,
       );
+    } else if (job.revision === chat.revision) {
+      this.sql.exec("UPDATE chat_state SET proposal = NULL WHERE chat_id = ?", job.chat_id);
     }
 
     this.sql.exec(
       "UPDATE telegram_updates SET state = 'ready', due_at = ?, user_text = NULL, reply = ?, proposal_id = ? " +
       "WHERE update_id = ?",
-      Date.now(), output?.reply ?? (this.store.env.DEEPSEEK_API_KEY
+      Date.now(), output?.reply ?? failureReply ?? (this.store.env.DEEPSEEK_API_KEY
         ? fallbackReply : "对话服务尚未配置 DEEPSEEK_API_KEY。"),
       proposal?.id ?? null, job.update_id,
     );
@@ -212,14 +228,33 @@ export class Conversation {
     const chat = this.chat(job.chat_id);
     const claimed = this.store.first(
       "UPDATE telegram_updates SET state = 'done', due_at = NULL, reply = NULL, proposal_id = NULL " +
-      "WHERE update_id = ? AND state = 'ready' RETURNING update_id", job.update_id,
+      "WHERE update_id = ? AND state = ? RETURNING update_id", job.update_id, job.state,
     );
     if (!claimed || chat.epoch !== job.epoch) return;
 
     const proposal = chat.proposal?.id === job.proposal_id && chat.revision === job.revision ? chat.proposal : null;
     const text = proposal ? job.reply + "\n\n修改提案：" + proposal.summary + "\n\n实际指令：\n" + proposal.prompt : job.reply;
-    const sent = await sendTelegram(this.store.env, job.chat_id, text, proposal?.id);
-    if (!proposal || !Number.isSafeInteger(sent?.message_id) || sent.message_id <= 0) return;
+    const delivery = await sendTelegram(this.store.env, job.chat_id, text, proposal?.id);
+    if (delivery.status === 429 && job.state === "ready" && delivery.retryAfterMs <= 60_000 &&
+        this.chat(job.chat_id).epoch === job.epoch) {
+      this.sql.exec(
+        "UPDATE telegram_updates SET state = 'ready_retry', due_at = ?, reply = ?, proposal_id = ? WHERE update_id = ?",
+        Date.now() + delivery.retryAfterMs, job.reply, job.proposal_id, job.update_id,
+      );
+      return;
+    }
+    const sent = delivery.result;
+    if (!Number.isSafeInteger(sent?.message_id) || sent.message_id <= 0) {
+      console.warn({ event: "telegram_reply_delivery_failed", update_id: job.update_id, http_status: delivery.status });
+      if (proposal) {
+        this.sql.exec(
+          "UPDATE chat_state SET proposal = NULL WHERE chat_id = ? AND epoch = ? AND revision = ?",
+          job.chat_id, job.epoch, job.revision,
+        );
+      }
+      return;
+    }
+    if (!proposal) return;
 
     const current = this.store.first(
       "UPDATE chat_state SET proposal = ? WHERE chat_id = ? AND epoch = ? AND revision = ? RETURNING chat_id",
