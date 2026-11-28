@@ -33,14 +33,18 @@ jobs:
           ref: main
           persist-credentials: false
 
-      - name: Prepare an isolated site copy
+- name: Prepare an isolated site copy
         id: snapshot
         shell: bash
         run: |
           site="$RUNNER_TEMP/evolve-site"
+          rm -rf "$site"
           mkdir -p "$site"
-          mapfile -t files < <(git ls-tree --name-only HEAD -- AGENTS.md index.html games css js)
-          git archive HEAD -- "${files[@]}" \vert{} tar -xf - -C "$site"
+          for item in AGENTS.md index.html games css js; do
+            if [[ -e "$item" ]]; then
+              cp -r "$item" "$site/"
+            fi
+          done
           printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
