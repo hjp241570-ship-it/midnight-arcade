@@ -1,12 +1,17 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "midnight-arcade-commander",
-  "main": "src/index.mjs",
+  "name": "commander-worker",
+  "main": "src/runtime.mjs",
   "compatibility_date": "2026-11-28",
-  // GitHub repository that receives Telegram-triggered workflow runs.
+  "durable_objects": {
+    "bindings": [{ "name": "TASK_STORE", "class_name": "TaskStore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TaskStore"] }],
   "vars": {
     "GITHUB_OWNER": "hjp241570-ship-it",
-    "GITHUB_REPO": "midnight-arcade"
+    "GITHUB_REPO": "midnight-arcade",
+    "SITE_URL": "https://xingxi.ggff.net/"
   }
-  // Worker Secrets: TELEGRAM_WEBHOOK_SECRET, ALLOWED_TG_ID, GITHUB_DISPATCH_TOKEN
+  // Worker Secrets: TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN, ALLOWED_TG_ID,
+  // GITHUB_DISPATCH_TOKEN, GITHUB_WEBHOOK_SECRET, TASK_RESULT_SECRET
 }

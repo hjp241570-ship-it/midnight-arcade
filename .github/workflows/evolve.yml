@@ -1,4 +1,5 @@
 name: Evolve static site
+run-name: ${{ inputs.task_id != '' && format('Telegram {0}', inputs.task_id) || 'Evolve static site' }}
 
 on:
   workflow_dispatch:
@@ -6,6 +7,10 @@ on:
       prompt:
         description: Website change to make
         required: true
+        type: string
+      task_id:
+        description: Telegram task ID (optional for manual runs)
+        required: false
         type: string
 
 permissions: {}
@@ -291,6 +296,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+    outputs:
+      commit_sha: ${{ steps.push.outputs.commit_sha }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -313,6 +320,7 @@ jobs:
           git apply --index --whitespace=error "$RUNNER_TEMP/evolve-patch/site.patch"
 
       - name: Commit and push to main
+        id: push
         shell: bash
         env:
           COMMIT_MSG: ${{ needs.generate.outputs.commit_msg }}
@@ -322,3 +330,68 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m "$msg"
           git push origin HEAD:refs/heads/main
+          printf 'commit_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  report:
+    name: Report the site result to the Worker
+    needs: [generate, publish]
+    if: >-
+      ${{ !cancelled() && inputs.task_id != '' && needs.generate.result == 'success' &&
+        (needs.generate.outputs.changed == 'false' || needs.publish.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send signed result
+        continue-on-error: true
+        shell: bash
+        env:
+          COMMANDER_WORKER_URL: ${{ vars.COMMANDER_WORKER_URL }}
+          TASK_RESULT_SECRET: ${{ secrets.TASK_RESULT_SECRET }}
+          TASK_ID: ${{ inputs.task_id }}
+          CHANGED: ${{ needs.generate.outputs.changed }}
+          COMMIT_SHA: ${{ needs.publish.outputs.commit_sha }}
+          SUMMARY: ${{ needs.generate.outputs.commit_msg }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { createHmac } from "node:crypto";
+
+          const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, CHANGED,
+                  COMMIT_SHA, SUMMARY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          if (!COMMANDER_WORKER_URL || !TASK_RESULT_SECRET) {
+            throw new Error("Configure COMMANDER_WORKER_URL and TASK_RESULT_SECRET");
+          }
+          const url = new URL("/callbacks/task-result", COMMANDER_WORKER_URL);
+          if (url.protocol !== "https:" || url.username || url.password) {
+            throw new Error("COMMANDER_WORKER_URL must be an HTTPS Worker URL");
+          }
+          if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(TASK_ID) ||
+              !["true", "false"].includes(CHANGED) ||
+              (CHANGED === "true" && !/^[a-f0-9]{40}$/.test(COMMIT_SHA))) {
+            throw new Error("The workflow produced invalid task result metadata");
+          }
+
+          const changed = CHANGED === "true";
+          const body = JSON.stringify({
+            task_id: TASK_ID,
+            run_id: Number(GITHUB_RUN_ID),
+            run_attempt: Number(GITHUB_RUN_ATTEMPT),
+            changed,
+            commit_sha: changed ? COMMIT_SHA : null,
+            summary: (SUMMARY || "").slice(0, 500),
+          });
+          const timestamp = String(Math.floor(Date.now() / 1000));
+          const signature = createHmac("sha256", TASK_RESULT_SECRET)
+            .update(timestamp + ".").update(body).digest("hex");
+          const response = await fetch(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Task-Timestamp": timestamp,
+              "X-Task-Signature": "sha256=" + signature,
+            },
+            body,
+            redirect: "error",
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!response.ok) throw new Error("Worker rejected the result (HTTP " + response.status + ")");
+          NODE

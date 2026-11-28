@@ -1,0 +1,43 @@
+name: Deploy Commander Worker
+
+on:
+  pull_request:
+    paths:
+      - 'commander-worker/**'
+      - '.github/workflows/deploy-commander.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'commander-worker/**'
+      - '.github/workflows/deploy-commander.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: midnight-arcade-commander-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  commander:
+    name: Test and deploy Commander Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref == 'refs/heads/main' && 'main' || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test commander-worker/test/task-store.test.mjs
+      - name: Deploy with Wrangler
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.169.0'
+          command: deploy --config commander-worker/wrangler.jsonc --keep-vars
