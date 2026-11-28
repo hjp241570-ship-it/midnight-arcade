@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>赛车 — 深夜游戏厅</title>
+<link rel="stylesheet" href="../css/style.css">
+<style>
+.race-wrap{position:relative;display:inline-block;max-width:100%}
+#race{display:block;width:100%;max-width:420px;height:auto;background:#0b0a16;border:1px solid var(--line);border-radius:14px;touch-action:none}
+.race-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(11,10,22,.78);border-radius:14px;text-align:center;padding:18px}
+.race-overlay.hide{display:none}
+.race-overlay h3{margin:0;font-size:22px}
+.race-overlay p{margin:0;color:var(--muted);font-size:14px;max-width:280px}
+.race-keys{display:grid;grid-template-columns:repeat(2,72px);gap:10px;justify-content:center;margin-top:16px}
+.race-keys button{height:56px;font-size:24px;border-radius:14px;border:1px solid var(--line);background:#12101f;color:var(--ink);cursor:pointer}
+.race-keys button:active{background:var(--card2)}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a><a href="guess.html">猜数字</a><a class="on" href="racing.html">赛车</a></nav></div></header>
+<main class="wrap">
+<div class="game-head"><div><h1>🏎️ 赛车</h1><p>左右键 / A、D 或屏幕按钮切换车道，躲开迎面而来的车。开得越久速度越快，撞上就结束，看你能跑多远。</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="stage">
+  <div class="hud"><span id="score">距离：0 m</span><span id="best">最高分：0</span></div>
+  <div class="race-wrap">
+    <canvas id="race" width="360" height="540"></canvas>
+    <div class="race-overlay" id="overlay">
+      <h3>准备好了吗？</h3>
+      <p>用 ← → 或 A / D 换道，手机点下面的按钮。躲开所有来车。</p>
+      <button class="btn" id="startBtn">开始比赛</button>
+    </div>
+  </div>
+  <div class="race-keys"><button data-move="-1">←</button><button data-move="1">→</button></div>
+  <div class="controls"><button class="btn ghost" id="restart">重新开始</button></div>
+  <p class="note">每躲过一辆车 +10 分，速度会逐渐提升。</p>
+</div>
+</main>
+<footer class="footer"><div class="wrap">深夜游戏厅 · 赛车</div></footer>
+<script src="../js/common.js"></script>
+<script>
+(function(){
+  var cv=document.getElementById('race'), ctx=cv.getContext('2d');
+  var W=cv.width, H=cv.height;
+  var LANES=3, laneW=W/LANES;
+  var scoreEl=document.getElementById('score'), bestEl=document.getElementById('best');
+  var overlay=document.getElementById('overlay'), startBtn=document.getElementById('startBtn'), restartBtn=document.getElementById('restart');
+
+  var lane, carY, cars, score, speed, spawnTimer, running, rafId, lastTime, roadOffset;
+
+  function laneX(i){ return laneW*i + laneW/2; }
+
+  function reset(){
+    lane=1; carY=H-90; cars=[]; score=0; speed=180; spawnTimer=0; roadOffset=0;
+    running=false; lastTime=0;
+    scoreEl.textContent='距离：0 m';
+    bestEl.textContent='最高分：'+Arcade.getBest('racing');
+    draw();
+  }
+
+  function start(){
+    reset();
+    running=true;
+    overlay.classList.add('hide');
+    lastTime=performance.now();
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function gameOver(){
+    running=false;
+    cancelAnimationFrame(rafId);
+    Arcade.saveScore('racing', score);
+    bestEl.textContent='最高分：'+Arcade.getBest('racing');
+    overlay.querySelector('h3').textContent='撞车了！';
+    overlay.querySelector('p').textContent='本局跑了 '+score+' 米。再来一局？';
+    startBtn.textContent='再玩一次';
+    overlay.classList.remove('hide');
+  }
+
+  function spawnCar(){
+    var free=[];
+    for(var i=0;i<LANES;i++){
+      var occupied=cars.some(function(c){ return c.lane===i && c.y<120; });
+      if(!occupied) free.push(i);
+    }
+    if(!free.length) return;
+    var l=free[Math.floor(Math.random()*free.length)];
+    cars.push({lane:l, y:-80, passed:false});
+  }
+
+  function loop(now){
+    if(!running) return;
+    var dt=Math.min(50, now-lastTime)/1000;
+    lastTime=now;
+
+    roadOffset=(roadOffset + speed*dt) % 60;
+
+    spawnTimer-=dt;
+    if(spawnTimer<=0){
+      spawnCar();
+      spawnTimer=Math.max(0.42, 1.15 - score/900);
+    }
+
+    for(var i=cars.length-1;i>=0;i--){
+      var c=cars[i];
+      c.y += speed*dt;
+      if(!c.passed && c.y > carY+40){
+        c.passed=true;
+        score+=10;
+        scoreEl.textContent='距离：'+score+' m';
+        speed=Math.min(520, 180 + score*0.9);
+      }
+      if(c.y > H+80) cars.splice(i,1);
+    }
+
+    // 碰撞检测
+    for(var j=0;j<cars.length;j++){
+      var cc=cars[j];
+      if(cc.lane===lane && Math.abs(cc.y-carY) < 62){
+        draw();
+        gameOver();
+        return;
+      }
+    }
+
+    draw();
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function drawCar(cx, cy, color, isPlayer){
+    var w=44, h=76;
+    ctx.save();
+    ctx.translate(cx, cy);
+    // 车身
+    ctx.fillStyle=color;
+    roundRect(-w/2, -h/2, w, h, 10);
+    ctx.fill();
+    // 车窗
+    ctx.fillStyle='rgba(10,12,24,.75)';
+    roundRect(-w/2+7, -h/2+12, w-14, 20, 5);
+    ctx.fill();
+    roundRect(-w/2+7, h/2-34, w-14, 16, 5);
+    ctx.fill();
+    // 车灯
+    if(isPlayer){
+      ctx.fillStyle='#fef08a';
+      ctx.fillRect(-w/2+5, -h/2+2, 10, 6);
+      ctx.fillRect(w/2-15, -h/2+2, 10, 6);
+    } else {
+      ctx.fillStyle='#f87171';
+      ctx.fillRect(-w/2+5, h/2-8, 10, 6);
+      ctx.fillRect(w/2-15, h/2-8, 10, 6);
+    }
+    ctx.restore();
+  }
+
+  function draw(){
+    // 路面
+    ctx.fillStyle='#14121f';
+    ctx.fillRect(0,0,W,H);
+
+    // 车道分隔虚线
+    ctx.strokeStyle='rgba(244,241,255,.28)';
+    ctx.lineWidth=4;
+    ctx.setLineDash([26, 34]);
+    ctx.lineDashOffset = -roadOffset;
+    for(var i=1;i<LANES;i++){
+      ctx.beginPath();
+      ctx.moveTo(laneW*i, 0);
+      ctx.lineTo(laneW*i, H);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 路肩
+    ctx.fillStyle='#2dd4bf';
+    ctx.fillRect(0,0,4,H);
+    ctx.fillRect(W-4,0,4,H);
+
+    // 来车
+    cars.forEach(function(c){
+      drawCar(laneX(c.lane), c.y, '#f472b6', false);
+    });
+
+    // 玩家车
+    drawCar(laneX(lane), carY, '#4ade80', true);
+  }
+
+  function move(dir){
+    if(!running) return;
+    var nl=lane+dir;
+    if(nl<0||nl>=LANES) return;
+    lane=nl;
+    draw();
+  }
+
+  document.addEventListener('keydown', function(e){
+    if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A'){ move(-1); e.preventDefault(); }
+    else if(e.key==='ArrowRight'||e.key==='d'||e.key==='D'){ move(1); e.preventDefault(); }
+    else if((e.key===' '||e.key==='Enter') && !running){ start(); e.preventDefault(); }
+  });
+
+  document.querySelectorAll('[data-move]').forEach(function(b){
+    b.addEventListener('click', function(){ move(parseInt(b.getAttribute('data-move'),10)); });
+  });
+
+  // 触屏滑动换道
+  var touchX=null;
+  cv.addEventListener('touchstart', function(e){ touchX=e.touches[0].clientX; }, {passive:true});
+  cv.addEventListener('touchend', function(e){
+    if(touchX===null) return;
+    var dx=e.changedTouches[0].clientX-touchX;
+    if(Math.abs(dx)>24) move(dx>0?1:-1);
+    touchX=null;
+  }, {passive:true});
+
+  startBtn.addEventListener('click', start);
+  restartBtn.addEventListener('click', start);
+
+  reset();
+})();
+</script>
+</body>
+</html>
