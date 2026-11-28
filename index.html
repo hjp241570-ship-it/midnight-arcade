@@ -6,6 +6,12 @@
 <title>深夜游戏厅 — 凌晨四点也不打烊</title>
 <meta name="description" content="手写代码做的深夜游戏厅：贪吃蛇、2048、记忆翻牌、打地鼠、反应测试、猜数字、赛车，7个游戏都能直接玩，最高分存在你自己的浏览器里。">
 <link rel="stylesheet" href="css/style.css">
+<style>
+.clock-bar{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin:0 auto 26px;max-width:760px;padding:14px 20px;background:linear-gradient(180deg,rgba(29,25,54,.85),rgba(14,12,27,.85));border:1px solid var(--line);border-radius:16px;box-shadow:var(--glow)}
+.clock-bar .label{color:var(--muted);font-size:14px;font-weight:700}
+.clock-bar .time{font-size:clamp(26px,5vw,38px);font-weight:900;letter-spacing:1px;font-variant-numeric:tabular-nums;background:linear-gradient(92deg,var(--teal),var(--violet));-webkit-background-clip:text;background-clip:text;color:transparent}
+.clock-bar .date{color:var(--muted);font-size:14px}
+</style>
 </head>
 <body>
 <header class="topbar"><div class="wrap">
@@ -25,6 +31,11 @@
 <main class="wrap">
   <section class="hero">
     <h1>代码由<span>DeepSeek</span>实时驱动</h1>
+    <div class="clock-bar" role="timer" aria-live="off">
+      <span class="label">🕐 现在时间</span>
+      <span class="time" id="clock-time">--:--:--</span>
+      <span class="date" id="clock-date"></span>
+    </div>
     <div class="alert-warning" role="alert" style="margin:20px auto 24px;max-width:760px;padding:16px 20px;background:linear-gradient(180deg,#c62828,#8e0000);color:#fff;border:1px solid #ff6b6b;border-radius:14px;font-weight:700;font-size:1.02rem;line-height:1.6;box-shadow:0 10px 30px rgba(198,40,40,.4)">
       ⚠️ 警告：本页面代码由 DeepSeek 实时驱动生成，内容可能随时变化，请勿在重要场合依赖。若发现异常请刷新页面或联系维护者。
     </div>
@@ -84,5 +95,19 @@
 
 <footer class="footer"><div class="wrap">深夜游戏厅 · 手写代码 · 凌晨四点也不打烊<br>建议：睡前玩一局就好，别真玩到凌晨四点。<br><small style="opacity:.6">由云端自动维护</small></div></footer>
 <script src="js/common.js"></script>
+<script>
+(function(){
+  var timeEl=document.getElementById('clock-time'), dateEl=document.getElementById('clock-date');
+  var week=['周日','周一','周二','周三','周四','周五','周六'];
+  function pad(n){ return n<10?'0'+n:''+n; }
+  function tick(){
+    var d=new Date();
+    timeEl.textContent=pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds());
+    dateEl.textContent=d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日 '+week[d.getDay()];
+  }
+  tick();
+  setInterval(tick,1000);
+})();
+</script>
 </body>
 </html>
