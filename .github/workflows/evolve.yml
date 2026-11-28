@@ -63,6 +63,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SITE_PROMPT: ${{ inputs.prompt }}
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
         run: |
           : "${GEMINI_API_KEY:?Set the GEMINI_API_KEY repository secret}"
           if [[ ! "$SITE_PROMPT" =~ [^[:space:]] ]]; then
@@ -78,11 +79,11 @@ jobs:
           docker run --rm \
             --read-only --cap-drop=ALL --security-opt=no-new-privileges \
             --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
-            --env HOME=/tmp --env GEMINI_API_KEY \
+            --env HOME=/tmp --env GEMINI_API_KEY --env GEMINI_CLI_TRUST_WORKSPACE=true \
             --mount "type=bind,src=$site,dst=/site" \
             --mount "type=bind,src=$site/AGENTS.md,dst=/site/AGENTS.md,readonly" \
             --workdir /site midnight-arcade-gemini \
-            gemini --model gemini-3.8-flash --approval-mode auto_edit \
+            gemini --model gemini-3.8-flash --approval-mode auto_edit --skip-trust \
             --prompt "Read AGENTS.md and apply this website change directly to the permitted files: $SITE_PROMPT"
 
       - name: Validate scope and create a patch
