@@ -33,7 +33,7 @@ jobs:
           ref: main
           persist-credentials: false
 
-       - name: Prepare an isolated site copy
+      - name: Prepare an isolated site copy
         id: snapshot
         shell: bash
         run: |
