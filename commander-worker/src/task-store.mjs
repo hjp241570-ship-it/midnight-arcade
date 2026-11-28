@@ -1,3 +1,5 @@
+import { Conversation } from "./conversation.mjs";
+
 const workflowPath = "/actions/workflows/evolve.yml";
 const dispatchTimeoutMs = 8_000;
 const reconcileDelaysMs = [5_000, 10_000, 20_000, 30_000, 60_000];
@@ -34,6 +36,7 @@ export class TaskStore {
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS runs_due ON runs(notify_due_at)");
+    this.conversation = new Conversation(this);
   }
 
   first(query, ...args) {
@@ -43,14 +46,10 @@ export class TaskStore {
   async fetch(request) {
     const data = await request.json();
     switch (new URL(request.url).pathname) {
-      case "/register": {
-        this.sql.exec(
-          "INSERT INTO tasks (task_id, chat_id, update_id, created_at, prompt, dispatch_state, dispatch_due_at) " +
-          "VALUES (?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING",
-          crypto.randomUUID(), data.chatId, data.updateId, Date.now(), data.prompt, Date.now(),
-        );
+      case "/telegram-update": {
+        const result = this.storage.transactionSync(() => this.conversation.receive(data));
         await this.schedule();
-        return Response.json({ ok: true }, { status: 202 });
+        return Response.json(result);
       }
       case "/result":
         this.storage.transactionSync(() => this.recordResult(data));
@@ -64,12 +63,21 @@ export class TaskStore {
     }
   }
 
+  enqueueTask(updateId, chatId, prompt) {
+    return this.first(
+      "INSERT INTO tasks (task_id, chat_id, update_id, created_at, prompt, dispatch_state, dispatch_due_at) " +
+      "VALUES (?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING RETURNING task_id",
+      crypto.randomUUID(), chatId, updateId, Date.now(), prompt, Date.now(),
+    );
+  }
+
   async schedule() {
-    const { next } = this.first(
+    const { next: taskDue } = this.first(
       "SELECT MIN(due_at) AS next FROM (" +
       "SELECT MIN(dispatch_due_at) AS due_at FROM tasks UNION ALL SELECT MIN(notify_due_at) FROM runs)",
     );
-    if (next === null) return;
+    const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity);
+    if (!Number.isFinite(next)) return;
 
     const desired = Math.max(Date.now() + 10, next);
     const scheduled = await this.storage.getAlarm();
@@ -288,6 +296,7 @@ export class TaskStore {
       );
       if (task?.dispatch_state === "queued") await this.dispatch(task);
       if (task?.dispatch_state === "checking") await this.reconcile(task);
+      if (!run && !task) await this.conversation.process();
     } finally {
       await this.schedule();
     }

@@ -45,6 +45,9 @@ function fixture(t, options = {}) {
   const dispatches = [];
   const lookups = [];
   const messages = [];
+  const edits = [];
+  const modelRequests = [];
+  const effects = [];
   const env = {
     GITHUB_OWNER: "test-owner",
     GITHUB_REPO: "test-repo",
@@ -52,9 +55,11 @@ function fixture(t, options = {}) {
     TELEGRAM_WEBHOOK_SECRET: "fixture-telegram-header",
     ALLOWED_TG_ID: String(chatId),
     TELEGRAM_BOT_TOKEN: "fixture-telegram",
+    DEEPSEEK_API_KEY: "fixture-model",
     TASK_RESULT_SECRET: "fixture-result-signature",
     GITHUB_WEBHOOK_SECRET: "fixture-webhook-signature",
     SITE_URL: "https://xingxi.ggff.net/",
+    ...options.env,
     TASK_STORE: {
       getByName: (name) => {
         assert.equal(name, "midnight-arcade");
@@ -67,6 +72,12 @@ function fixture(t, options = {}) {
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input);
     assert.equal(init.redirect, "manual");
+    if (url.pathname.endsWith("/chat/completions")) {
+      const body = JSON.parse(init.body);
+      modelRequests.push({ url, body });
+      if (options.model) return options.model(body);
+      return modelReply("这是普通回复。");
+    }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/dispatches")) {
       dispatches.push(JSON.parse(init.body));
       if (options.dispatch) return options.dispatch();
@@ -79,26 +90,46 @@ function fixture(t, options = {}) {
       });
     }
     assert.equal(url.hostname, "api.telegram.org");
+    if (url.pathname.endsWith("/editMessageReplyMarkup")) {
+      edits.push(JSON.parse(init.body));
+      return Response.json({ ok: true, result: true });
+    }
     assert.ok(url.pathname.endsWith("/sendMessage"));
     messages.push(JSON.parse(init.body));
     if (options.telegram) return options.telegram();
-    return Response.json({ ok: true });
+    return Response.json({ ok: true, result: { message_id: messages.length } });
   });
 
   const task = () => db.prepare("SELECT * FROM tasks LIMIT 1").get();
   const run = () => db.prepare("SELECT * FROM runs ORDER BY attempt DESC LIMIT 1").get();
+  const chat = () => db.prepare("SELECT * FROM chat_state WHERE chat_id = ?").get(chatId);
+  async function seedTask(updateId = 100) {
+    store.enqueueTask(updateId, chatId, "修改首页");
+    await store.schedule();
+  }
   function request(path, payload, headers = {}) {
     return worker.fetch(new Request("https://commander.example" + path, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
-    }), env);
+    }), env, { waitUntil: (promise) => effects.push(promise) });
   }
-  function telegram(updateId = 100, senderId = chatId, secret = env.TELEGRAM_WEBHOOK_SECRET) {
+  function sendText(text, updateId = 100, senderId = chatId, secret = env.TELEGRAM_WEBHOOK_SECRET) {
     return request("/telegram", {
       update_id: updateId,
-      message: { from: { id: senderId }, chat: { id: chatId, type: "private" }, text: "修改首页" },
+      message: { from: { id: senderId }, chat: { id: chatId, type: "private" }, text },
     }, { "X-Telegram-Bot-Api-Secret-Token": secret });
+  }
+  function callback(action, proposal, updateId, senderId = chatId) {
+    return request("/telegram", {
+      update_id: updateId,
+      callback_query: {
+        id: "query-" + updateId,
+        from: { id: senderId },
+        message: { message_id: proposal.messageId, chat: { id: chatId, type: "private" } },
+        data: action + ":" + proposal.id,
+      },
+    }, { "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET });
   }
   function report(changed = true, { secret = env.TASK_RESULT_SECRET, timestamp } = {}) {
     const payload = {
@@ -137,18 +168,27 @@ function fixture(t, options = {}) {
   }
 
   return {
-    db, task, run, telegram, report, completed, tick, dispatches, lookups, messages,
+    db, task, run, chat, seedTask, sendText, callback, report, completed, tick,
+    dispatches, lookups, messages, modelRequests, edits,
+    finishEffects: () => Promise.all(effects.splice(0)),
     restart: () => { store = new TaskStore({ storage }, env); },
     hasAlarm: () => alarmAt !== undefined,
   };
 }
 
-test("Telegram redelivery creates one persisted task and dispatches once across restarts", async (t) => {
+function modelReply(reply, proposal = null) {
+  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ reply, proposal }) } }] });
+}
+
+const racingDraft = {
+  summary: "赛车改成暗黑风",
+  prompt: "将 games/racing.html 改成暗黑风，保留现有赛车玩法。",
+};
+
+test("phase 1 admitted tasks dispatch once across restarts and legacy updates are deduplicated", async (t) => {
   const f = fixture(t);
-  assert.equal((await f.telegram(100, chatId, "bad-secret")).status, 401);
-  assert.deepEqual(await (await f.telegram(100, chatId + 1)).json(), { ok: true, ignored: true });
-  const responses = await Promise.all([f.telegram(), f.telegram()]);
-  assert.deepEqual(responses.map((response) => response.status), [202, 202]);
+  await f.seedTask();
+  await Promise.all([f.sendText("旧消息"), f.sendText("旧消息")]);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS total FROM tasks").get().total, 1);
   assert.equal(f.dispatches.length, 0);
 
@@ -157,13 +197,14 @@ test("Telegram redelivery creates one persisted task and dispatches once across 
   assert.deepEqual(f.dispatches, [{ ref: "main", inputs: { prompt: "修改首页", task_id: f.task().task_id } }]);
   assert.equal(f.task().run_id, runId);
   assert.equal(f.task().prompt, null);
-  await f.telegram();
+  await f.sendText("旧消息");
   assert.equal(f.dispatches.length, 1);
+  assert.equal(f.modelRequests.length, 0);
 });
 
 test("signed result is stored silently and duplicate completion sends one receipt", async (t) => {
   const f = fixture(t);
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
 
   assert.equal((await f.report(true, { secret: "wrong" })).status, 401);
@@ -193,7 +234,7 @@ test("signed result is stored silently and duplicate completion sends one receip
 
 test("completion can arrive before a no-change result", async (t) => {
   const f = fixture(t);
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
   await f.completed("success");
   await f.report(false);
@@ -204,7 +245,7 @@ test("completion can arrive before a no-change result", async (t) => {
 
 test("success with a missing report uses the run link and does not claim a push", async (t) => {
   const f = fixture(t);
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
   await f.completed("success");
   await f.tick();
@@ -215,7 +256,7 @@ test("success with a missing report uses the run link and does not claim a push"
 
 test("failure and cancellation are reported separately for later run attempts", async (t) => {
   const f = fixture(t);
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
   await f.completed("failure");
   await f.tick();
@@ -230,10 +271,10 @@ test("failure and cancellation are reported separately for later run attempts", 
 
 test("a timed-out dispatch reconciles by run name without issuing another POST", async (t) => {
   const f = fixture(t, { dispatch: () => { throw new Error("simulated timeout"); } });
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
   assert.equal(f.task().dispatch_state, "checking");
-  await f.telegram();
+  await f.sendText("旧消息");
   f.restart();
   await f.tick();
   assert.equal(f.dispatches.length, 1);
@@ -244,7 +285,7 @@ test("a timed-out dispatch reconciles by run name without issuing another POST",
 
 test("an official webhook can bind the run while dispatch reconciliation is pending", async (t) => {
   const f = fixture(t, { dispatch: () => new Response(null, { status: 204 }) });
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
   await f.completed("cancelled");
   await f.tick();
@@ -255,7 +296,7 @@ test("an official webhook can bind the run while dispatch reconciliation is pend
 
 test("a Telegram timeout is recorded without resending an ambiguous notification", async (t) => {
   const f = fixture(t, { telegram: () => { throw new Error("simulated timeout"); } });
-  await f.telegram();
+  await f.seedTask();
   await f.tick();
   await f.completed("failure");
   await f.tick();
@@ -263,4 +304,208 @@ test("a Telegram timeout is recorded without resending an ambiguous notification
   assert.equal(f.messages.length, 1);
   assert.equal(f.run().notify_state, "uncertain");
   assert.equal(f.hasAlarm(), false);
+});
+
+test("ordinary chat replies once and never dispatches, even when Telegram redelivers", async (t) => {
+  const f = fixture(t);
+  assert.equal((await f.sendText("几点了", 100, chatId, "invalid")).status, 401);
+  assert.deepEqual(await (await f.sendText("几点了", 100, chatId + 1)).json(), { ok: true, ignored: true });
+  const deliveries = await Promise.all([f.sendText("几点了"), f.sendText("几点了")]);
+  assert.deepEqual(deliveries.map((response) => response.status), [200, 200]);
+  assert.equal(f.modelRequests.length, 0);
+  f.restart();
+  await f.tick();
+  await f.tick();
+  assert.equal(f.modelRequests.length, 1);
+  assert.equal(f.modelRequests[0].url.href, "https://api.deepseek.com/v1/chat/completions");
+  assert.equal(f.modelRequests[0].body.model, "deepseek-flash");
+  assert.deepEqual(f.modelRequests[0].body.response_format, { type: "json_object" });
+  assert.match(f.modelRequests[0].body.messages[0].content, /Asia\/Shanghai/);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.messages[0].reply_markup, undefined);
+  assert.deepEqual(JSON.parse(f.chat().history), [{ user: "几点了", assistant: "这是普通回复。" }]);
+  await f.sendText("几点了");
+  assert.equal(f.hasAlarm(), false);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("malformed model JSON falls back to a plain reply without a proposal or dispatch", async (t) => {
+  const f = fixture(t, {
+    model: () => Response.json({ choices: [{ finish_reason: "stop", message: { content: "普通文本，不是 JSON" } }] }),
+  });
+  await f.sendText("修改赛车");
+  await f.tick();
+  await f.tick();
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0].text, /暂时无法生成回复/);
+  assert.equal(f.messages[0].reply_markup, undefined);
+  assert.equal(f.chat().proposal, null);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("the Worker supports an OpenAI-compatible model and base URL override", async (t) => {
+  const f = fixture(t, {
+    env: { LLM_BASE_URL: "https://example.invalid/api/v1/", LLM_MODEL: "compatible-chat" },
+  });
+  await f.sendText("你好");
+  await f.tick();
+  await f.tick();
+  assert.equal(f.modelRequests[0].url.href, "https://example.invalid/api/v1/chat/completions");
+  assert.equal(f.modelRequests[0].body.model, "compatible-chat");
+  assert.equal(f.modelRequests[0].body.thinking, undefined);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("a missing Worker model secret fails safely while control commands remain available", async (t) => {
+  const f = fixture(t, { env: { DEEPSEEK_API_KEY: undefined } });
+  await f.sendText("修改赛车");
+  await f.tick();
+  await f.tick();
+  assert.match(f.messages[0].text, /DEEPSEEK_API_KEY/);
+  assert.equal(f.messages[0].reply_markup, undefined);
+  assert.match((await (await f.sendText("/clear", 101)).json()).text, /已清空对话历史/);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("confirm consumes a presented proposal once across duplicate updates and repeated clicks", async (t) => {
+  const f = fixture(t, { model: () => modelReply("草案已准备。", racingDraft) });
+  await f.sendText("把赛车游戏改成暗黑风");
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  assert.ok(f.messages[0].text.includes(racingDraft.prompt));
+  assert.equal(f.messages[0].reply_markup.inline_keyboard[0][0].callback_data, "confirm:" + proposal.id);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+  assert.deepEqual(await (await f.callback("confirm", proposal, 101, chatId + 1)).json(),
+    { ok: true, ignored: true });
+  assert.equal(f.task(), undefined);
+
+  const clicks = await Promise.all([
+    f.callback("confirm", proposal, 102), f.callback("confirm", proposal, 102),
+    f.callback("confirm", proposal, 103),
+  ]);
+  const acks = await Promise.all(clicks.map((response) => response.json()));
+  assert.ok(acks.every((ack) => ack.method === "answerCallbackQuery"));
+  assert.equal(acks.filter((ack) => /已开始执行/.test(ack.text ?? "")).length, 1);
+  assert.equal(f.chat().proposal, null);
+  assert.equal(f.dispatches.length, 0);
+  await f.finishEffects();
+  assert.equal(f.edits.length, 1);
+  assert.equal(f.messages.filter(({ text }) => /已开始执行/.test(text)).length, 1);
+  f.restart();
+  await f.tick();
+  assert.equal(f.dispatches.length, 1);
+  assert.equal(f.dispatches[0].inputs.prompt, racingDraft.prompt);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS total FROM tasks").get().total, 1);
+});
+
+test("cancel clears the proposal and a later push cannot execute it", async (t) => {
+  const f = fixture(t, { model: () => modelReply("这里是草案。", racingDraft) });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  const cancelled = await (await f.callback("cancel", proposal, 101)).json();
+  assert.equal(cancelled.method, "answerCallbackQuery");
+  assert.match(cancelled.text, /已取消/);
+  assert.equal(f.chat().proposal, null);
+  await f.finishEffects();
+  assert.equal(f.edits[0].message_id, proposal.messageId);
+  assert.match((await (await f.sendText("/push", 102)).json()).text, /没有可确认/);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("/push only confirms a shown draft, and status distinguishes proposals from execution", async (t) => {
+  const f = fixture(t, { model: () => modelReply("草案。", racingDraft) });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  assert.match((await (await f.sendText("/push", 101)).json()).text, /没有可确认/);
+  assert.equal(f.task(), undefined);
+  await f.tick();
+  assert.match((await (await f.sendText("/status", 102)).json()).text, /待确认提案.*赛车改成暗黑风/);
+  assert.match((await (await f.sendText("/push", 103)).json()).text, /已开始执行/);
+  assert.match((await (await f.sendText("/status", 104)).json()).text, /已入队/);
+  assert.deepEqual(await (await f.sendText("/push", 103)).json(), { ok: true });
+  await f.tick();
+  assert.equal(f.dispatches.length, 1);
+  assert.match((await (await f.sendText("/status", 105)).json()).text, /已派发，等待回执/);
+});
+
+test("/reset clears completed chat history, the pending proposal, and old buttons", async (t) => {
+  const f = fixture(t, { model: () => modelReply("这里是草案。", racingDraft) });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  const reset = await (await f.sendText("/reset", 101)).json();
+  assert.match(reset.text, /已清空对话历史/);
+  assert.deepEqual(JSON.parse(f.chat().history), []);
+  assert.equal(f.chat().proposal, null);
+  await f.finishEffects();
+  assert.equal(f.edits[0].message_id, proposal.messageId);
+  assert.match((await (await f.callback("confirm", proposal, 102)).json()).text, /已失效/);
+  assert.equal(f.task(), undefined);
+});
+
+test("a new message freezes the old button before a slow refinement finishes", async (t) => {
+  const started = Promise.withResolvers();
+  const continuation = Promise.withResolvers();
+  let turns = 0;
+  const f = fixture(t, {
+    model: (body) => {
+      if (turns++ === 0) return modelReply("先定暗黑风。", racingDraft);
+      started.resolve(body);
+      return continuation.promise;
+    },
+  });
+  await f.sendText("赛车暗黑风");
+  await f.tick();
+  await f.tick();
+  const old = JSON.parse(f.chat().proposal);
+
+  await f.sendText("同时保留适配手机", 101);
+  assert.match((await (await f.callback("confirm", old, 102)).json()).text, /已失效/);
+  const processing = f.tick();
+  const modelInput = await started.promise;
+  assert.ok(modelInput.messages.some(({ role, content }) => role === "user" && content === "赛车暗黑风"));
+  assert.match(modelInput.messages.at(-1).content, /previousDraft/);
+  assert.match((await (await f.sendText("/push", 103)).json()).text, /没有可确认/);
+  assert.equal(f.task(), undefined);
+  continuation.resolve(modelReply("已加上手机适配。", {
+    ...racingDraft, prompt: racingDraft.prompt + "保留手机适配。",
+  }));
+  await processing;
+  await f.tick();
+  const updated = JSON.parse(f.chat().proposal);
+  assert.notEqual(updated.id, old.id);
+  assert.match(updated.prompt, /手机适配/);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("a late model reply after /reset cannot recreate history, proposal, or dispatch", async (t) => {
+  const started = Promise.withResolvers();
+  const continuation = Promise.withResolvers();
+  const f = fixture(t, {
+    model: () => { started.resolve(); return continuation.promise; },
+  });
+  await f.sendText("赛车暗黑风");
+  const processing = f.tick();
+  await started.promise;
+  const reset = await (await f.sendText("/reset", 101)).json();
+  assert.match(reset.text, /已清空对话历史/);
+  continuation.resolve(modelReply("迟到的草案。", racingDraft));
+  await processing;
+  if (f.hasAlarm()) await f.tick();
+  assert.deepEqual(JSON.parse(f.chat().history), []);
+  assert.equal(f.chat().proposal, null);
+  assert.equal(f.messages.length, 0);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
 });

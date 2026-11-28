@@ -1,4 +1,5 @@
 import { taskIdFromRunName, validTaskId } from "./task-store.mjs";
+import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -81,21 +82,51 @@ function telegramConfigurationReady(env) {
     /^[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPO ?? "");
 }
 
-function handleTelegram(payload, env) {
-  const { message } = payload;
-  const senderId = message?.from?.id;
+async function handleTelegram(payload, env, ctx) {
+  const callback = payload.callback_query;
+  const message = callback ? callback.message : payload.message;
+  const senderId = callback ? callback.from?.id : message?.from?.id;
   const chatId = message?.chat?.id;
-  const prompt = typeof message?.text === "string" ? message.text.trim() : "";
 
   if (message?.chat?.type !== "private" || !isPositiveId(senderId) || !isPositiveId(chatId) ||
-      String(senderId) !== env.ALLOWED_TG_ID || !prompt) {
+      String(senderId) !== env.ALLOWED_TG_ID) {
     return Response.json({ ok: true, ignored: true });
   }
-  if (!isPositiveId(payload.update_id) || prompt.length > 8192) {
+  if (!isPositiveId(payload.update_id)) {
     return error(400, "Invalid Telegram update");
   }
 
-  return forward(env, "/register", { updateId: payload.update_id, chatId, prompt });
+  const update = { updateId: payload.update_id, chatId };
+  if (callback) {
+    if (typeof callback.id !== "string" || !callback.id || callback.id.length > 128) {
+      return error(400, "Invalid Telegram callback ID");
+    }
+    const [action, proposalId, extra] = typeof callback.data === "string" ? callback.data.split(":") : [];
+    if (!["confirm", "cancel"].includes(action) || !validTaskId(proposalId) || extra !== undefined ||
+        !isPositiveId(message.message_id)) {
+      return Response.json({
+        method: "answerCallbackQuery", callback_query_id: callback.id, text: "此按钮不可用。",
+      });
+    }
+    Object.assign(update, { kind: "callback", action, proposalId, messageId: message.message_id });
+  } else {
+    const text = typeof message.text === "string" ? message.text.trim() : "";
+    if (!text) return Response.json({ ok: true, ignored: true });
+    if (text.length > 8192) return error(400, "Invalid Telegram message");
+    Object.assign(update, { kind: "message", text });
+  }
+
+  const stored = await forward(env, "/telegram-update", update);
+  if (!stored.ok) return stored;
+  const { reply, removeMessageId, announce } = await stored.json();
+  if (removeMessageId) ctx.waitUntil(removeTelegramButtons(env, chatId, removeMessageId));
+  if (callback) {
+    if (announce) ctx.waitUntil(sendTelegram(env, chatId, reply));
+    // Telegram executes the acknowledgement directly from the successful webhook response.
+    return Response.json({ method: "answerCallbackQuery", callback_query_id: callback.id, text: reply });
+  }
+  if (reply) return Response.json({ method: "sendMessage", chat_id: chatId, text: reply });
+  return Response.json({ ok: true });
 }
 
 function handleTaskResult(payload, env) {
@@ -131,7 +162,7 @@ function handleGitHub(request, payload, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     if (!["/telegram", "/callbacks/task-result", "/callbacks/github"].includes(path)) {
       return error(404, "Not found");
@@ -176,7 +207,7 @@ export default {
       return error(400, "Invalid JSON");
     }
 
-    if (path === "/telegram") return handleTelegram(payload, env);
+    if (path === "/telegram") return handleTelegram(payload, env, ctx);
     if (path === "/callbacks/task-result") return handleTaskResult(payload, env);
     return handleGitHub(request, payload, env);
   },
