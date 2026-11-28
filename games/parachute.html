@@ -72,22 +72,48 @@
   var BASE_RATE=0.35;
 
   // 角色动画状态
-  var anim={ t:0, sway:0, tilt:0, crouch:0, chuteOpen:0, landT:0, pose:'idle' };
+  var anim={ t:0, sway:0, tilt:0, crouch:0, chuteOpen:0, landT:0, pose:'idle', shake:0, squash:0, bounce:0 };
   var lastFrame=0;
+  var particles=[];
 
-  // 色板（与站点霓虹玻璃拟态统一）
-  var COL={
-    outline:'#0a0812',
-    skin:'#f2c9a0', skinShade:'#d9a878',
-    suit:'#2dd4bf', suitShade:'#1a9e8f', suitLight:'#5eead4',
-    helmet:'#8b5cf6', helmetShade:'#6d3fd6', helmetLight:'#a78bfa',
-    goggle:'#facc15', goggleShade:'#ca8a04',
-    glove:'#f472b6', gloveShade:'#be185d',
-    boot:'#ff8a3d', bootShade:'#c96a25',
-    chute:'#f472b6', chuteShade:'#be185d', chuteLight:'#fbcfe8',
-    rope:'#e9e5ff',
-    shadow:'rgba(0,0,0,.35)'
+  // 配色方案：默认 / 夜行 / 红色救援（换色不换形）
+  var PALETTES={
+    default:{
+      outline:'#0a0812', skin:'#f2c9a0', skinShade:'#d9a878',
+      suit:'#2dd4bf', suitShade:'#1a9e8f', suitLight:'#5eead4',
+      helmet:'#8b5cf6', helmetShade:'#6d3fd6', helmetLight:'#a78bfa',
+      goggle:'#facc15', goggleShade:'#ca8a04', goggleGlint:'#fffbe6',
+      glove:'#f472b6', gloveShade:'#be185d',
+      boot:'#ff8a3d', bootShade:'#c96a25',
+      pack:'#3b3560', packShade:'#262146',
+      chute:'#f472b6', chuteShade:'#be185d', chuteLight:'#fbcfe8',
+      rope:'#e9e5ff', shadow:'rgba(0,0,0,.35)'
+    },
+    night:{
+      outline:'#05060c', skin:'#c9b8a8', skinShade:'#9c8b7c',
+      suit:'#3b4a6b', suitShade:'#26314a', suitLight:'#5b6f96',
+      helmet:'#2a3350', helmetShade:'#1a2138', helmetLight:'#4a5a80',
+      goggle:'#38bdf8', goggleShade:'#0e7490', goggleGlint:'#e0f7ff',
+      glove:'#64748b', gloveShade:'#3f4a5c',
+      boot:'#475569', bootShade:'#2b3444',
+      pack:'#1e2438', packShade:'#141a2a',
+      chute:'#334155', chuteShade:'#1e293b', chuteLight:'#64748b',
+      rope:'#94a3b8', shadow:'rgba(0,0,0,.45)'
+    },
+    rescue:{
+      outline:'#12060a', skin:'#f2c9a0', skinShade:'#d9a878',
+      suit:'#ef4444', suitShade:'#b91c1c', suitLight:'#f87171',
+      helmet:'#f8fafc', helmetShade:'#cbd5e1', helmetLight:'#ffffff',
+      goggle:'#facc15', goggleShade:'#ca8a04', goggleGlint:'#fffbe6',
+      glove:'#f8fafc', gloveShade:'#cbd5e1',
+      boot:'#1f2937', bootShade:'#111827',
+      pack:'#7f1d1d', packShade:'#5b1414',
+      chute:'#f8fafc', chuteShade:'#cbd5e1', chuteLight:'#ffffff',
+      rope:'#fef2f2', shadow:'rgba(0,0,0,.35)'
+    }
   };
+  var PALETTE_KEY='default'; // 可改为 'night' 或 'rescue'
+  var COL=PALETTES[PALETTE_KEY];
 
   function buildClouds(){
     sky.innerHTML='';
@@ -117,6 +143,7 @@
     state='idle';
     mult=1; altitude=10000;
     anim.t=0; anim.sway=0; anim.tilt=0; anim.crouch=0; anim.chuteOpen=0; anim.landT=0; anim.pose='idle';
+    anim.shake=0; anim.squash=0; anim.bounce=0; particles=[];
     stage.classList.remove('ground');
     chuteBtn.disabled=true;
     startBtn.disabled=false;
@@ -133,6 +160,7 @@
     reset();
     state='falling';
     anim.pose='fall';
+    anim.shake=0; anim.squash=0; anim.bounce=0;
     msg.classList.add('hide');
     chuteBtn.disabled=false;
     startBtn.disabled=true;
@@ -167,6 +195,8 @@
     if(state!=='falling') return;
     state='opening';
     anim.pose='open';
+    anim.bounce=1; // 开伞上弹
+    anim.shake=0;
     cancelAnimationFrame(rafId);
     clearInterval(pulseTimer);
     chuteBtn.disabled=true;
@@ -188,6 +218,8 @@
     state='landed';
     anim.pose='land';
     anim.landT=performance.now();
+    anim.squash=1;
+    spawnDust();
     var score=Math.floor(mult*100);
     Arcade.saveScore('parachute', score);
     bestEl.textContent='最高分：'+Arcade.getBest('parachute');
@@ -208,6 +240,8 @@
     state='landed';
     anim.pose='crash';
     anim.landT=performance.now();
+    anim.squash=1;
+    spawnDust();
     cancelAnimationFrame(rafId);
     clearInterval(pulseTimer);
     chuteBtn.disabled=true;
@@ -224,6 +258,21 @@
     })(performance.now());
   }
 
+  // ===== 扬尘粒子 =====
+  function spawnDust(){
+    for(var i=0;i<14;i++){
+      particles.push({
+        x:W/2+(Math.random()-0.5)*40,
+        y:H*0.52+70,
+        vx:(Math.random()-0.5)*90,
+        vy:-Math.random()*50-10,
+        life:0.6+Math.random()*0.4,
+        age:0,
+        r:1.5+Math.random()*2.5
+      });
+    }
+  }
+
   // ===== 角色绘制 =====
   function drawFrame(now){
     var dt=Math.min(50, now-lastFrame)/1000;
@@ -236,6 +285,7 @@
       anim.sway = Math.sin(anim.t*3.2)*0.18;
       targetTilt = anim.sway;
       targetCrouch = 0.15 + Math.sin(anim.t*4)*0.05;
+      anim.shake = Math.min(1, mult*0.06);
     } else if(state==='opening'){
       anim.sway = Math.sin(anim.t*1.6)*0.06;
       targetTilt = anim.sway*0.5;
@@ -261,6 +311,16 @@
     anim.tilt += (targetTilt-anim.tilt)*Math.min(1, dt*8);
     anim.crouch += (targetCrouch-anim.crouch)*Math.min(1, dt*10);
     anim.chuteOpen += (targetChute-anim.chuteOpen)*Math.min(1, dt*6);
+    anim.bounce += (0-anim.bounce)*Math.min(1, dt*4);
+    anim.squash += (0-anim.squash)*Math.min(1, dt*5);
+    if(state!=='falling') anim.shake += (0-anim.shake)*Math.min(1, dt*6);
+
+    // 粒子更新
+    for(var pi=particles.length-1;pi>=0;pi--){
+      var p=particles[pi];
+      p.age+=dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=140*dt; p.vx*=0.96;
+      if(p.age>=p.life) particles.splice(pi,1);
+    }
 
     render(now);
   }
@@ -272,6 +332,12 @@
     var scale=1;
     // 落地时角色下移
     if(state==='landed') cy += 40;
+    // 下落抖动 + 开伞上弹
+    if(anim.shake>0.01){
+      cx += (Math.random()-0.5)*anim.shake*3;
+      cy += (Math.random()-0.5)*anim.shake*3;
+    }
+    cy -= anim.bounce*14;
 
     // 落地阴影
     if(state==='landed'){
@@ -296,38 +362,53 @@
       drawChute(cx, cy, anim.chuteOpen, anim.tilt);
     }
 
-    // 角色
+    // 角色（落地压扁回弹）
+    var sq=anim.squash;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(anim.tilt*0.5);
-    ctx.scale(scale, scale);
+    ctx.scale(scale*(1+sq*0.18), scale*(1-sq*0.22));
     drawCharacter(now);
     ctx.restore();
+
+    // 扬尘
+    for(var k=0;k<particles.length;k++){
+      var pt=particles[k];
+      var a=1-pt.age/pt.life;
+      ctx.globalAlpha=Math.max(0,a)*0.7;
+      ctx.fillStyle='#cbd5e1';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.r*(1+pt.age*2), 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.globalAlpha=1;
   }
 
   function drawChute(cx, cy, open, tilt){
-    var topY = cy - 110 - open*10;
-    var chuteW = 90*open;
-    var chuteH = 46*open;
+    var topY = cy - 110 - open*10 - anim.bounce*10;
+    // 伞衣随速度轻微形变
+    var deform = state==='opening' ? 1.12 : (state==='falling' ? 0.92 : 1);
+    var chuteW = 90*open*deform;
+    var chuteH = 46*open*(2-deform);
     ctx.save();
     ctx.translate(cx, topY);
     ctx.rotate(tilt*0.3);
 
-    // 伞绳（连接到手部位置）
-    var handL = {x:-22, y:cy-cy+30}; // 相对角色中心
-    var handR = {x:22, y:30};
+    // 伞绳：从伞衣连到肩部/手部（与拉绳动作联动）
+    var handY = anim.pose==='open' ? -46 : -20;
+    var handX = anim.pose==='open' ? 16 : 22;
     ctx.strokeStyle=COL.rope;
     ctx.lineWidth=1.5;
     ctx.globalAlpha=0.85;
     ctx.beginPath();
     ctx.moveTo(-chuteW*0.7, chuteH*0.3);
-    ctx.lineTo(-22, 30);
+    ctx.lineTo(-handX, handY);
     ctx.moveTo(chuteW*0.7, chuteH*0.3);
-    ctx.lineTo(22, 30);
+    ctx.lineTo(handX, handY);
     ctx.moveTo(-chuteW*0.3, chuteH*0.5);
-    ctx.lineTo(-10, 30);
+    ctx.lineTo(-10, -14);
     ctx.moveTo(chuteW*0.3, chuteH*0.5);
-    ctx.lineTo(10, 30);
+    ctx.lineTo(10, -14);
     ctx.stroke();
     ctx.globalAlpha=1;
 
@@ -361,33 +442,43 @@
     ctx.restore();
   }
 
+  // 姿势状态机：idle / fall / open / land / crash
+  function poseAngles(pose, crouch, t){
+    var a={ arm:0.15, legSpread:0.1, legBend:0.1, torso:0 };
+    if(pose==='fall'){
+      a.arm=1.15+Math.sin(t*3)*0.1;
+      a.legSpread=0.35; a.legBend=0.55; a.torso=0.05;
+    } else if(pose==='open'){
+      a.arm=2.4; a.legSpread=0.12; a.legBend=0.15; a.torso=-0.04;
+    } else if(pose==='land'){
+      a.arm=0.35+crouch*0.5; a.legSpread=0.18; a.legBend=0.5+crouch*0.6; a.torso=0.08;
+    } else if(pose==='crash'){
+      a.arm=0.9; a.legSpread=0.5; a.legBend=0.9; a.torso=0.2;
+    }
+    return a;
+  }
+
   function drawCharacter(now){
     var crouch = anim.crouch;
     var pose = anim.pose;
     var t = anim.t;
+    var A = poseAngles(pose, crouch, t);
 
     // 身体整体下移（屈膝）
     var bodyY = crouch*10;
 
-    // 腿
-    var legSpread = pose==='fall' ? 0.35 : (pose==='open' ? 0.15 : 0.1);
-    var legBend = crouch*0.6 + (pose==='fall'?0.2:0);
-    drawLeg(-1, bodyY, legSpread, legBend, t);
-    drawLeg(1, bodyY, legSpread, legBend, t);
+    // 腿（大腿 + 小腿 + 靴子）
+    drawLeg(-1, bodyY, A.legSpread, A.legBend, t);
+    drawLeg(1, bodyY, A.legSpread, A.legBend, t);
 
-    // 躯干
-    drawTorso(bodyY, crouch);
+    // 躯干（含伞包、拉链线）
+    drawTorso(bodyY, crouch, A.torso);
 
-    // 手臂
-    var armAngle = 0;
-    if(pose==='fall') armAngle = 1.1 + Math.sin(t*3)*0.1;
-    else if(pose==='open') armAngle = 0.5;
-    else if(pose==='land') armAngle = 0.3 + crouch*0.4;
-    else armAngle = 0.15;
-    drawArm(-1, bodyY, armAngle, pose, t);
-    drawArm(1, bodyY, armAngle, pose, t);
+    // 手臂（上臂 + 前臂 + 手套）
+    drawArm(-1, bodyY, A.arm, pose, t);
+    drawArm(1, bodyY, A.arm, pose, t);
 
-    // 头
+    // 头（头盔 + 护目镜）
     drawHead(bodyY, crouch, t);
   }
 
@@ -426,15 +517,32 @@
     ctx.strokeStyle=COL.outline;
     ctx.lineWidth=1.5;
     ctx.stroke();
-    // 护目镜高光
+    // 护目镜镜面反光
     ctx.beginPath();
     ctx.ellipse(-3, hy, 3, 1.5, 0, 0, Math.PI*2);
-    ctx.fillStyle='rgba(255,255,255,.6)';
+    ctx.fillStyle=COL.goggleGlint;
+    ctx.fill();
+    // 头盔高光
+    ctx.beginPath();
+    ctx.ellipse(-5, hy-8, 4, 2, -0.4, 0, Math.PI*2);
+    ctx.fillStyle='rgba(255,255,255,.55)';
     ctx.fill();
   }
 
-  function drawTorso(bodyY, crouch){
+  function drawTorso(bodyY, crouch, torsoLean){
     var ty = -30 + bodyY;
+    ctx.save();
+    ctx.rotate(torsoLean||0);
+    // 伞包（背后）
+    ctx.fillStyle=COL.pack;
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=1.5;
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(-9, ty+4, 18, 22, 4) : ctx.rect(-9, ty+4, 18, 22);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle=COL.packShade;
+    ctx.fillRect(-6, ty+8, 12, 3);
+    // 躯干色块分区
     ctx.beginPath();
     ctx.moveTo(-13, ty);
     ctx.lineTo(13, ty);
@@ -450,13 +558,17 @@
     ctx.strokeStyle=COL.outline;
     ctx.lineWidth=2;
     ctx.stroke();
-    // 胸前拉链
+    // 胸前拉链线
     ctx.beginPath();
     ctx.moveTo(0, ty+4);
     ctx.lineTo(0, ty+30);
     ctx.strokeStyle='rgba(10,8,18,.4)';
     ctx.lineWidth=1.5;
     ctx.stroke();
+    // 反光高光点
+    ctx.fillStyle='rgba(255,255,255,.35)';
+    ctx.fillRect(-9, ty+6, 3, 3);
+    ctx.restore();
   }
 
   function drawArm(side, bodyY, angle, pose, t){
@@ -487,7 +599,7 @@
     ctx.fillStyle=COL.suit;
     ctx.fill();
     ctx.stroke();
-    // 手（手套）
+    // 手（手套，异色）
     ctx.beginPath();
     ctx.arc(0, 35, 4.5, 0, Math.PI*2);
     ctx.fillStyle=COL.glove;
@@ -495,6 +607,8 @@
     ctx.strokeStyle=COL.outline;
     ctx.lineWidth=1.5;
     ctx.stroke();
+    ctx.fillStyle=COL.gloveShade;
+    ctx.fillRect(-2, 33, 4, 2);
     ctx.restore();
   }
 
@@ -529,7 +643,7 @@
     ctx.fillStyle=COL.suit;
     ctx.fill();
     ctx.stroke();
-    // 脚（靴子）
+    // 脚（靴子，异色）
     ctx.beginPath();
     ctx.moveTo(-4, 18);
     ctx.lineTo(4, 18);
@@ -541,6 +655,8 @@
     ctx.strokeStyle=COL.outline;
     ctx.lineWidth=1.5;
     ctx.stroke();
+    ctx.fillStyle=COL.bootShade;
+    ctx.fillRect(-4, 22, 9, 2);
     ctx.restore();
     ctx.restore();
   }
