@@ -83,7 +83,7 @@ jobs:
             --mount "type=bind,src=$site,dst=/site" \
             --mount "type=bind,src=$site/AGENTS.md,dst=/site/AGENTS.md,readonly" \
             --workdir /site midnight-arcade-gemini \
-            gemini --model gemini-3.8-flash --approval-mode auto_edit --skip-trust \
+            gemini --model gemini-2.5-flash --approval-mode auto_edit --skip-trust \
             --prompt "Read AGENTS.md and apply this website change directly to the permitted files: $SITE_PROMPT"
 
       - name: Validate scope and create a patch
