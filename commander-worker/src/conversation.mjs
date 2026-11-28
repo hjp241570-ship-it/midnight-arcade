@@ -167,7 +167,7 @@ export class Conversation {
 
     let output = null;
     try {
-      output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal);
+      output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id);
     } catch {
       // Logs contain neither chat content nor provider error bodies.
       console.warn("Telegram model reply unavailable for update", job.update_id);

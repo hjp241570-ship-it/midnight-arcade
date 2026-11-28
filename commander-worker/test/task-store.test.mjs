@@ -75,7 +75,7 @@ function fixture(t, options = {}) {
     assert.equal(init.redirect, "manual");
     if (url.pathname.endsWith("/chat/completions")) {
       const body = JSON.parse(init.body);
-      modelRequests.push({ url, body });
+      modelRequests.push({ url, body, signal: init.signal });
       if (options.model) return options.model(body);
       return modelReply("这是普通回复。");
     }
@@ -178,8 +178,12 @@ function fixture(t, options = {}) {
   };
 }
 
+function modelContent(content, finishReason = "stop") {
+  return Response.json({ choices: [{ finish_reason: finishReason, message: { content } }] });
+}
+
 function modelReply(reply, proposal = null) {
-  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ reply, proposal }) } }] });
+  return modelContent(JSON.stringify({ reply, proposal }));
 }
 
 const racingDraft = {
@@ -366,17 +370,85 @@ test("Telegram messages must match both the allowlisted user and the private cha
 });
 
 test("malformed model JSON falls back to a plain reply without a proposal or dispatch", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (event) => warnings.push(event));
   const f = fixture(t, {
-    model: () => Response.json({ choices: [{ finish_reason: "stop", message: { content: "普通文本，不是 JSON" } }] }),
+    model: () => modelContent("普通文本，不是 JSON"),
   });
   await f.sendText("修改赛车");
   await f.tick();
   await f.tick();
+  assert.equal(f.modelRequests.length, 2);
+  assert.deepEqual(warnings, [1, 2].map((attempt) => ({
+    event: "model_reply_validation", update_id: 100, attempt, issue: "invalid_content_json",
+  })));
   assert.equal(f.messages.length, 1);
   assert.match(f.messages[0].text, /暂时无法生成回复/);
   assert.equal(f.messages[0].reply_markup, undefined);
   assert.equal(f.chat().proposal, null);
   assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("a whitespace-only HTTP 200 reply is repaired once within the same deadline", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (event) => warnings.push(event));
+  let attempts = 0;
+  const f = fixture(t, { model: () => ++attempts === 2 ? modelContent("   \n") : modelReply("可以聊聊。") });
+
+  await f.sendText("你好");
+  await f.tick();
+  await f.tick();
+  await f.sendText("接着说", 101);
+  await f.tick();
+  await f.tick();
+
+  assert.equal(f.modelRequests.length, 3);
+  const [, first, retry] = f.modelRequests;
+  assert.equal(first.signal, retry.signal);
+  assert.deepEqual(JSON.parse(first.body.messages[2].content), { reply: "可以聊聊。", proposal: null });
+  assert.deepEqual(retry.body.messages.slice(1), first.body.messages.slice(1));
+  assert.match(retry.body.messages[0].content, /重新生成简短的 JSON/);
+  assert.deepEqual(warnings, [{ event: "model_reply_validation", update_id: 101, attempt: 1, issue: "empty_content" }]);
+  assert.deepEqual(f.messages.map(({ text }) => text), ["可以聊聊。", "可以聊聊。"]);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("valid replies with missing or invalid proposals stay plain and cannot dispatch", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (event) => warnings.push(event));
+  const replies = [{ reply: "你好。" }, { reply: "我们可以讨论。", proposal: { prompt: "修改首页" } }];
+  const f = fixture(t, { model: () => modelContent(JSON.stringify(replies.shift())) });
+
+  await f.sendText("你好");
+  await f.tick();
+  await f.tick();
+  await f.sendText("修改首页", 101);
+  await f.tick();
+  await f.tick();
+
+  assert.deepEqual(f.messages.map(({ text }) => text), ["你好。", "我们可以讨论。"]);
+  assert.ok(f.messages.every(({ reply_markup }) => reply_markup === undefined));
+  assert.equal(f.modelRequests.length, 2);
+  assert.deepEqual(warnings.map(({ issue }) => issue), ["invalid_response_fields", "invalid_proposal"]);
+  assert.equal(f.chat().proposal, null);
+  assert.match((await (await f.sendText("/push", 102)).json()).text, /没有可确认/);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("HTTP errors and truncated replies do not consume a second model request", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const failures = [new Response(null, { status: 429 }), modelContent('{"reply":"未完成', "length")];
+  const f = fixture(t, { model: () => failures.shift() });
+  await f.sendText("你好");
+  await f.tick();
+  await f.tick();
+  await f.sendText("再次问候", 101);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.modelRequests.length, 2);
+  assert.ok(f.messages.every(({ text }) => /暂时无法生成回复/.test(text)));
+  assert.equal(f.messages.length, 2);
   assert.equal(f.dispatches.length, 0);
 });
 

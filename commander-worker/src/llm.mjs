@@ -21,11 +21,39 @@ function plainObject(value) {
 
 function boundedText(value, limit) {
   const text = typeof value === "string" ? value.trim() : "";
-  if (!text || text.length > limit) throw new Error("Invalid model response field");
-  return text;
+  return text.length <= limit ? text : "";
 }
 
-export async function draftReply(env, text, history, previous) {
+function parseReply(choice) {
+  if (choice?.finish_reason !== "stop") return { issue: "incomplete_generation" };
+
+  const content = choice.message?.content;
+  if (typeof content !== "string" || !content.trim()) return { issue: "empty_content" };
+
+  let value;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    return { issue: "invalid_content_json" };
+  }
+  const reply = plainObject(value) && boundedText(value.reply, 1500);
+  if (!reply) return { issue: "invalid_reply" };
+
+  const output = { reply, proposal: null };
+  if (Object.keys(value).length !== 2 || !Object.hasOwn(value, "proposal")) {
+    return { output, issue: "invalid_response_fields" };
+  }
+  if (value.proposal === null) return { output };
+  if (!plainObject(value.proposal) || Object.keys(value.proposal).length !== 2) {
+    return { output, issue: "invalid_proposal" };
+  }
+  const summary = boundedText(value.proposal.summary, 160);
+  const prompt = boundedText(value.proposal.prompt, 1800);
+  if (!summary || !prompt) return { output, issue: "invalid_proposal" };
+  return { output: { reply, proposal: { summary, prompt } } };
+}
+
+export async function draftReply(env, text, history, previous, updateId) {
   if (!env.DEEPSEEK_API_KEY) throw new Error("Missing DEEPSEEK_API_KEY");
 
   const url = new URL(env.LLM_BASE_URL?.trim() || defaultBase);
@@ -39,7 +67,7 @@ export async function draftReply(env, text, history, previous) {
     { role: "system", content: instructions + "\n当前时间（北京时间，Asia/Shanghai）：" + time },
     ...history.flatMap(({ user, assistant }) => [
       { role: "user", content: user },
-      { role: "assistant", content: assistant },
+      { role: "assistant", content: JSON.stringify({ reply: assistant, proposal: null }) },
     ]),
     {
       role: "user", content: previous
@@ -49,40 +77,31 @@ export async function draftReply(env, text, history, previous) {
   ];
 
   const model = env.LLM_MODEL?.trim() || defaultModel;
-  const { response, data } = await fetchModelCompletion("telegram", model, url, {
-    method: "POST",
-    headers: { Authorization: "Bearer " + env.DEEPSEEK_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      messages,
-      response_format: { type: "json_object" },
-      max_tokens: 2048,
-      ...(url.hostname === "api.deepseek.com" ? { thinking: { type: "disabled" } } : {}),
-    }),
-    redirect: "manual",
-    signal: AbortSignal.timeout(modelTimeoutMs),
-  });
-  if (!response.ok) throw new Error("Model request failed");
+  const signal = AbortSignal.timeout(modelTimeoutMs);
+  for (let attempt = 1; attempt <= 2 && !signal.aborted; attempt++) {
+    const { response, data } = await fetchModelCompletion("telegram", model, url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + env.DEEPSEEK_API_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages,
+        response_format: { type: "json_object" },
+        max_tokens: 2048,
+        ...(url.hostname === "api.deepseek.com" ? { thinking: { type: "disabled" } } : {}),
+      }),
+      redirect: "manual",
+      signal,
+    });
+    if (!response.ok) throw new Error("Model request failed");
 
-  const choice = data.choices?.[0];
-  if (choice?.finish_reason !== "stop" || typeof choice.message?.content !== "string") {
-    throw new Error("Incomplete model reply");
-  }
+    const { output, issue } = parseReply(data?.choices?.[0]);
+    if (issue) console.warn({ event: "model_reply_validation", update_id: updateId, attempt, issue });
+    if (output || issue === "incomplete_generation") return output ?? null;
 
-  const output = JSON.parse(choice.message.content);
-  if (!plainObject(output) || Object.keys(output).length !== 2 || !Object.hasOwn(output, "proposal")) {
-    throw new Error("Invalid model reply");
+    if (attempt === 1) {
+      messages[0].content += '\n请重新生成简短的 JSON 回复。第一个字符必须是 {，最后一个是 }。' +
+        '必须提供非空的 reply 字符串。普通对话必须明确写 "proposal":null。';
+    }
   }
-  const reply = boundedText(output.reply, 1500);
-  if (output.proposal === null) return { reply, proposal: null };
-  if (!plainObject(output.proposal) || Object.keys(output.proposal).length !== 2) {
-    throw new Error("Invalid proposal");
-  }
-  return {
-    reply,
-    proposal: {
-      summary: boundedText(output.proposal.summary, 160),
-      prompt: boundedText(output.proposal.prompt, 1800),
-    },
-  };
+  return null;
 }
