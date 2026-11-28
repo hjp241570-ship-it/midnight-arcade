@@ -1,3 +1,5 @@
+import { fetchModelCompletion } from "./model-usage.mjs";
+
 const defaultBase = "https://api.deepseek.com/v1";
 const defaultModel = "deepseek-flash";
 export const modelTimeoutMs = 12_000;
@@ -46,11 +48,12 @@ export async function draftReply(env, text, history, previous) {
     },
   ];
 
-  const response = await fetch(url, {
+  const model = env.LLM_MODEL?.trim() || defaultModel;
+  const { response, data } = await fetchModelCompletion("telegram", model, url, {
     method: "POST",
     headers: { Authorization: "Bearer " + env.DEEPSEEK_API_KEY, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: env.LLM_MODEL?.trim() || defaultModel,
+      model,
       messages,
       response_format: { type: "json_object" },
       max_tokens: 2048,
@@ -61,7 +64,7 @@ export async function draftReply(env, text, history, previous) {
   });
   if (!response.ok) throw new Error("Model request failed");
 
-  const choice = (await response.json()).choices?.[0];
+  const choice = data.choices?.[0];
   if (choice?.finish_reason !== "stop" || typeof choice.message?.content !== "string") {
     throw new Error("Incomplete model reply");
   }

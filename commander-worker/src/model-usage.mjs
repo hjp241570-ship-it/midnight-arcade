@@ -1,0 +1,60 @@
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function label(value) {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(value) ? value : null;
+}
+
+function remaining(total, known) {
+  return total !== null && known !== null && known <= total ? total - known : null;
+}
+
+export async function fetchModelCompletion(source, requestedModel, url, init) {
+  const started = performance.now();
+  let response;
+  let data;
+  let outcome = "network_error";
+
+  try {
+    response = await fetch(url, init);
+    if (!response.ok) {
+      outcome = "http_error";
+      return { response, data: null };
+    }
+
+    outcome = "invalid_response_json";
+    data = await response.json();
+    outcome = "received";
+    return { response, data };
+  } catch (error) {
+    if (error?.name === "TimeoutError") outcome = "timeout";
+    if (error?.name === "AbortError") outcome = "aborted";
+    throw error;
+  } finally {
+    const usage = data?.usage;
+    const promptTokens = count(usage?.prompt_tokens);
+    const hit = count(usage?.prompt_cache_hit_tokens) ?? count(usage?.prompt_tokens_details?.cached_tokens);
+    const miss = count(usage?.prompt_cache_miss_tokens);
+    const finishReason = label(data?.choices?.[0]?.finish_reason);
+    const event = {
+      event: "model_usage",
+      source,
+      requested_model: label(requestedModel),
+      response_model: label(data?.model),
+      outcome,
+      http_status: response?.status ?? null,
+      elapsed_ms: Math.round(performance.now() - started),
+      prompt_tokens: promptTokens,
+      prompt_cache_hit_tokens: hit ?? remaining(promptTokens, miss),
+      prompt_cache_miss_tokens: miss ?? remaining(promptTokens, hit),
+      completion_tokens: count(usage?.completion_tokens),
+      reasoning_tokens: count(usage?.completion_tokens_details?.reasoning_tokens),
+      finish_reason: finishReason,
+      truncated: finishReason === null ? null : finishReason === "length",
+    };
+
+    if (source === "telegram") console.log(event);
+    else console.log(JSON.stringify(event));
+  }
+}

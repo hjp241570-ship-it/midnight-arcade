@@ -140,14 +140,16 @@ jobs:
           ${prompt}`;
 
           async function callDeepSeek(attempt = 1) {
-            const response = await fetch('https://api.deepseek.com/chat/completions', {
+            const { fetchModelCompletion } = await import('./commander-worker/src/model-usage.mjs');
+            const model = 'deepseek-chat';
+            const { response, data } = await fetchModelCompletion('evolve', model, 'https://api.deepseek.com/chat/completions', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${apiKey}`
               },
               body: JSON.stringify({
-                model: 'deepseek-chat',
+                model,
                 messages: [
                   { role: 'system', content: systemPrompt },
                   { role: 'user', content: userPrompt }
@@ -168,7 +170,6 @@ jobs:
               throw new Error(`DeepSeek API Error (${response.status}): ${err}`);
             }
 
-            const data = await response.json();
             let raw = (data.choices?.[0]?.message?.content || '').trim();
             if (raw.startsWith('```')) {
               raw = raw.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '');

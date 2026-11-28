@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import worker from "../src/index.mjs";
 import { TaskStore } from "../src/task-store.mjs";
+import { fetchModelCompletion } from "../src/model-usage.mjs";
 
 const chatId = 12345678;
 const runId = 45678901;
@@ -547,4 +548,74 @@ test("a late model reply after /reset cannot recreate history, proposal, or disp
   assert.equal(f.messages.length, 0);
   assert.equal(f.task(), undefined);
   assert.equal(f.dispatches.length, 0);
+});
+
+test("Worker telemetry records counts from a truncated completion without logging its contents", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (event) => events.push(event));
+  const result = {
+    model: "deepseek-flash",
+    choices: [{ finish_reason: "length", message: { content: "fixture reply text" } }],
+    usage: { prompt_tokens: 460, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 460, completion_tokens: 128 },
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json(result));
+
+  const completion = await fetchModelCompletion("telegram", "deepseek-flash", "https://fixture.invalid", {
+    body: "fixture prompt text",
+    headers: { Authorization: "Bearer fixture credential" },
+  });
+  assert.deepEqual(completion.data, result);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, "model_usage");
+  assert.equal(events[0].source, "telegram");
+  assert.equal(events[0].response_model, "deepseek-flash");
+  assert.equal(events[0].prompt_cache_hit_tokens, 0);
+  assert.equal(events[0].prompt_cache_miss_tokens, 460);
+  assert.equal(events[0].completion_tokens, 128);
+  assert.equal(events[0].truncated, true);
+  assert.doesNotMatch(JSON.stringify(events[0]), /fixture|Authorization|content/);
+});
+
+test("Actions telemetry separates known cache counts from unknown usage and preserves errors", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (line) => events.push(JSON.parse(line)));
+  const timeout = new DOMException("fixture timeout", "TimeoutError");
+  const responses = [
+    Response.json({
+      model: "live-model",
+      choices: [{ finish_reason: "stop" }],
+      usage: { prompt_tokens: 800, prompt_tokens_details: { cached_tokens: 600 }, completion_tokens: 40 },
+    }),
+    Response.json({ model: "live-model", choices: [{ finish_reason: "stop" }] }),
+    new Response("fixture failure", { status: 503 }),
+    new Response("invalid JSON", { status: 200 }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => {
+    if (responses.length) return responses.shift();
+    throw timeout;
+  });
+
+  const request = () => fetchModelCompletion("evolve", "requested-model", "https://fixture.invalid", {});
+  await request();
+  await request();
+  const failure = await request();
+  assert.equal(await failure.response.text(), "fixture failure");
+  await assert.rejects(request(), SyntaxError);
+  await assert.rejects(request(), (error) => error === timeout);
+
+  assert.equal(events.length, 5);
+  assert.equal(events[0].source, "evolve");
+  assert.equal(events[0].requested_model, "requested-model");
+  assert.equal(events[0].response_model, "live-model");
+  assert.equal(events[0].prompt_cache_hit_tokens, 600);
+  assert.equal(events[0].prompt_cache_miss_tokens, 200);
+  assert.equal(events[0].truncated, false);
+  assert.equal(events[1].completion_tokens, null);
+  assert.equal(events[1].prompt_cache_hit_tokens, null);
+  assert.equal(events[2].outcome, "http_error");
+  assert.equal(events[2].http_status, 503);
+  assert.equal(events[2].prompt_tokens, null);
+  assert.equal(events[3].outcome, "invalid_response_json");
+  assert.equal(events[4].outcome, "timeout");
+  assert.equal(events[4].truncated, null);
 });
