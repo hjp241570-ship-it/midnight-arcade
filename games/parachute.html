@@ -11,12 +11,8 @@
 .para-sky{position:absolute;inset:0;pointer-events:none;overflow:hidden}
 .cloud{position:absolute;background:rgba(255,255,255,.08);border-radius:50%;filter:blur(6px);animation:drift linear infinite}
 @keyframes drift{from{transform:translateX(-120%)}to{transform:translateX(120vw)}}
-.para-char{position:relative;z-index:2;font-size:64px;line-height:1;transition:transform .15s ease;filter:drop-shadow(0 8px 20px rgba(0,0,0,.6))}
-.para-char.falling{animation:fallWobble .6s ease-in-out infinite alternate}
-@keyframes fallWobble{from{transform:rotate(-6deg) translateY(0)}to{transform:rotate(6deg) translateY(6px)}}
-.para-char.landed{transform:scale(.9)}
-.chute{position:absolute;top:-70px;left:50%;transform:translateX(-50%) scale(0);font-size:80px;transition:transform .35s cubic-bezier(.34,1.56,.64,1);z-index:1;opacity:0}
-.chute.open{transform:translateX(-50%) scale(1);opacity:1}
+.para-canvas-wrap{position:relative;z-index:2;width:100%;max-width:340px;margin:0 auto}
+#paraCanvas{display:block;width:100%;height:auto;background:transparent;border:0;box-shadow:none;border-radius:0}
 .multiplier{font-size:clamp(48px,12vw,80px);font-weight:900;letter-spacing:-2px;background:linear-gradient(92deg,var(--yellow),var(--orange));-webkit-background-clip:text;background-clip:text;color:transparent;font-variant-numeric:tabular-nums;z-index:2;transition:transform .1s ease}
 .multiplier.pulse{transform:scale(1.06)}
 .mult-label{color:var(--muted);font-size:14px;font-weight:700;letter-spacing:2px;text-transform:uppercase;z-index:2}
@@ -31,7 +27,7 @@
 .para-controls{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
 .para-controls .btn{min-width:140px}
 .para-hint{color:var(--muted);font-size:13.5px;text-align:center;margin-top:12px}
-@media(max-width:640px){.para-stage{min-height:360px}.para-char{font-size:52px}.chute{font-size:64px;top:-56px}}
+@media(max-width:640px){.para-stage{min-height:360px}}
 </style>
 </head>
 <body>
@@ -42,8 +38,7 @@
   <div class="hud"><span id="score">本局得分：0</span><span id="best">最高分：0</span></div>
   <div class="para-stage" id="stage">
     <div class="para-sky" id="sky"></div>
-    <div class="chute" id="chute">🪂</div>
-    <div class="para-char" id="char">🧍</div>
+    <div class="para-canvas-wrap"><canvas id="paraCanvas" width="340" height="300"></canvas></div>
     <div class="multiplier" id="mult">1.00×</div>
     <div class="mult-label">当前乘数</div>
     <div class="altitude" id="alt">高度 10000 m</div>
@@ -65,7 +60,8 @@
 <script>
 (function(){
   var stage=document.getElementById('stage'), sky=document.getElementById('sky');
-  var charEl=document.getElementById('char'), chuteEl=document.getElementById('chute');
+  var cv=document.getElementById('paraCanvas'), ctx=cv.getContext('2d');
+  var W=cv.width, H=cv.height;
   var multEl=document.getElementById('mult'), altEl=document.getElementById('alt');
   var scoreEl=document.getElementById('score'), bestEl=document.getElementById('best');
   var msg=document.getElementById('msg'), startBtn=document.getElementById('startBtn');
@@ -73,9 +69,26 @@
 
   var state='idle'; // idle | falling | opening | landed
   var mult=1, altitude=10000, rafId=null, lastTime=0, openTimer=null, pulseTimer=null;
-  var BASE_RATE=0.35; // 每秒乘数增长
+  var BASE_RATE=0.35;
 
-  // 生成云朵
+  // 角色动画状态
+  var anim={ t:0, sway:0, tilt:0, crouch:0, chuteOpen:0, landT:0, pose:'idle' };
+  var lastFrame=0;
+
+  // 色板（与站点霓虹玻璃拟态统一）
+  var COL={
+    outline:'#0a0812',
+    skin:'#f2c9a0', skinShade:'#d9a878',
+    suit:'#2dd4bf', suitShade:'#1a9e8f', suitLight:'#5eead4',
+    helmet:'#8b5cf6', helmetShade:'#6d3fd6', helmetLight:'#a78bfa',
+    goggle:'#facc15', goggleShade:'#ca8a04',
+    glove:'#f472b6', gloveShade:'#be185d',
+    boot:'#ff8a3d', bootShade:'#c96a25',
+    chute:'#f472b6', chuteShade:'#be185d', chuteLight:'#fbcfe8',
+    rope:'#e9e5ff',
+    shadow:'rgba(0,0,0,.35)'
+  };
+
   function buildClouds(){
     sky.innerHTML='';
     for(var i=0;i<7;i++){
@@ -103,8 +116,7 @@
     clearInterval(pulseTimer);
     state='idle';
     mult=1; altitude=10000;
-    charEl.className='para-char';
-    chuteEl.className='chute';
+    anim.t=0; anim.sway=0; anim.tilt=0; anim.crouch=0; anim.chuteOpen=0; anim.landT=0; anim.pose='idle';
     stage.classList.remove('ground');
     chuteBtn.disabled=true;
     startBtn.disabled=false;
@@ -114,16 +126,18 @@
     startBtn.textContent='开始跳伞';
     updateHUD();
     bestEl.textContent='最高分：'+Arcade.getBest('parachute');
+    drawFrame(performance.now());
   }
 
   function start(){
     reset();
     state='falling';
+    anim.pose='fall';
     msg.classList.add('hide');
-    charEl.className='para-char falling';
     chuteBtn.disabled=false;
     startBtn.disabled=true;
     lastTime=performance.now();
+    lastFrame=lastTime;
     pulseTimer=setInterval(function(){
       multEl.classList.add('pulse');
       setTimeout(function(){ multEl.classList.remove('pulse'); }, 100);
@@ -135,10 +149,8 @@
     if(state!=='falling') return;
     var dt=Math.min(60, now-lastTime)/1000;
     lastTime=now;
-    // 乘数随时间增长，略微加速
     var rate=BASE_RATE + mult*0.05;
     mult += rate*dt;
-    // 高度下降，速度随乘数加快
     altitude -= (600 + mult*120)*dt;
     if(altitude<=0){
       altitude=0;
@@ -147,54 +159,393 @@
       return;
     }
     updateHUD();
+    drawFrame(now);
     rafId=requestAnimationFrame(loop);
   }
 
   function openChute(){
     if(state!=='falling') return;
     state='opening';
+    anim.pose='open';
     cancelAnimationFrame(rafId);
     clearInterval(pulseTimer);
     chuteBtn.disabled=true;
-    charEl.className='para-char';
-    chuteEl.classList.add('open');
     msg.classList.remove('hide');
     msg.querySelector('h3').textContent='🪂 开伞成功！';
     msg.querySelector('p').textContent='正在飘降，马上落地结算…';
     startBtn.disabled=true;
+    // 开伞动画循环
+    var openStart=performance.now();
+    (function openLoop(now){
+      if(state!=='opening') return;
+      drawFrame(now);
+      requestAnimationFrame(openLoop);
+    })(openStart);
     openTimer=setTimeout(function(){ land(); }, 1000);
   }
 
   function land(){
     state='landed';
+    anim.pose='land';
+    anim.landT=performance.now();
     var score=Math.floor(mult*100);
     Arcade.saveScore('parachute', score);
     bestEl.textContent='最高分：'+Arcade.getBest('parachute');
     stage.classList.add('ground');
-    charEl.className='para-char landed';
     msg.querySelector('h3').textContent='🎉 安全落地！';
     msg.querySelector('p').innerHTML='乘数锁定 <b class="win">'+mult.toFixed(2)+'×</b>，本局得分 <b class="big">'+score+'</b>';
     startBtn.disabled=false;
     startBtn.textContent='再跳一次';
     scoreEl.textContent='本局得分：'+score;
+    // 落地动画
+    (function landLoop(now){
+      drawFrame(now);
+      if(now-anim.landT<1200) requestAnimationFrame(landLoop);
+    })(performance.now());
   }
 
   function crash(){
     state='landed';
+    anim.pose='crash';
+    anim.landT=performance.now();
     cancelAnimationFrame(rafId);
     clearInterval(pulseTimer);
     chuteBtn.disabled=true;
     stage.classList.add('ground');
-    charEl.className='para-char landed';
     msg.classList.remove('hide');
     msg.querySelector('h3').textContent='💥 摔地了！';
     msg.querySelector('p').innerHTML='没来得及开伞，本局得分 <b class="zero">0</b>。最高分不受影响。';
     startBtn.disabled=false;
     startBtn.textContent='再试一次';
     scoreEl.textContent='本局得分：0';
+    (function crashLoop(now){
+      drawFrame(now);
+      if(now-anim.landT<1200) requestAnimationFrame(crashLoop);
+    })(performance.now());
   }
 
-  // 键盘：空格开伞，阻止滚动
+  // ===== 角色绘制 =====
+  function drawFrame(now){
+    var dt=Math.min(50, now-lastFrame)/1000;
+    lastFrame=now;
+    anim.t += dt;
+
+    // 状态插值
+    var targetTilt=0, targetCrouch=0, targetChute=0;
+    if(state==='falling'){
+      anim.sway = Math.sin(anim.t*3.2)*0.18;
+      targetTilt = anim.sway;
+      targetCrouch = 0.15 + Math.sin(anim.t*4)*0.05;
+    } else if(state==='opening'){
+      anim.sway = Math.sin(anim.t*1.6)*0.06;
+      targetTilt = anim.sway*0.5;
+      targetCrouch = 0.05;
+      targetChute = 1;
+    } else if(state==='landed'){
+      var el=(now-anim.landT)/1000;
+      if(anim.pose==='land'){
+        targetCrouch = el<0.25 ? 0.55 : Math.max(0, 0.55 - (el-0.25)*1.2);
+        targetChute = Math.max(0, 1 - el*1.5);
+      } else {
+        targetCrouch = 0.7;
+        targetChute = 0;
+      }
+      anim.sway *= 0.9;
+      targetTilt = anim.sway;
+    } else {
+      anim.sway = Math.sin(anim.t*1.2)*0.04;
+      targetTilt = anim.sway*0.3;
+      targetCrouch = 0;
+      targetChute = 0;
+    }
+    anim.tilt += (targetTilt-anim.tilt)*Math.min(1, dt*8);
+    anim.crouch += (targetCrouch-anim.crouch)*Math.min(1, dt*10);
+    anim.chuteOpen += (targetChute-anim.chuteOpen)*Math.min(1, dt*6);
+
+    render(now);
+  }
+
+  function render(now){
+    ctx.clearRect(0,0,W,H);
+
+    var cx=W/2, cy=H*0.52;
+    var scale=1;
+    // 落地时角色下移
+    if(state==='landed') cy += 40;
+
+    // 落地阴影
+    if(state==='landed'){
+      ctx.save();
+      ctx.fillStyle=COL.shadow;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy+70, 46, 10, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      // 空中阴影（淡）
+      ctx.save();
+      ctx.fillStyle='rgba(0,0,0,.12)';
+      ctx.beginPath();
+      ctx.ellipse(cx+anim.tilt*30, cy+90, 30, 6, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 伞具（在角色后面）
+    if(anim.chuteOpen>0.01){
+      drawChute(cx, cy, anim.chuteOpen, anim.tilt);
+    }
+
+    // 角色
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(anim.tilt*0.5);
+    ctx.scale(scale, scale);
+    drawCharacter(now);
+    ctx.restore();
+  }
+
+  function drawChute(cx, cy, open, tilt){
+    var topY = cy - 110 - open*10;
+    var chuteW = 90*open;
+    var chuteH = 46*open;
+    ctx.save();
+    ctx.translate(cx, topY);
+    ctx.rotate(tilt*0.3);
+
+    // 伞绳（连接到手部位置）
+    var handL = {x:-22, y:cy-cy+30}; // 相对角色中心
+    var handR = {x:22, y:30};
+    ctx.strokeStyle=COL.rope;
+    ctx.lineWidth=1.5;
+    ctx.globalAlpha=0.85;
+    ctx.beginPath();
+    ctx.moveTo(-chuteW*0.7, chuteH*0.3);
+    ctx.lineTo(-22, 30);
+    ctx.moveTo(chuteW*0.7, chuteH*0.3);
+    ctx.lineTo(22, 30);
+    ctx.moveTo(-chuteW*0.3, chuteH*0.5);
+    ctx.lineTo(-10, 30);
+    ctx.moveTo(chuteW*0.3, chuteH*0.5);
+    ctx.lineTo(10, 30);
+    ctx.stroke();
+    ctx.globalAlpha=1;
+
+    // 伞面
+    ctx.beginPath();
+    ctx.moveTo(-chuteW, chuteH*0.3);
+    ctx.quadraticCurveTo(-chuteW*0.5, -chuteH, 0, -chuteH*0.9);
+    ctx.quadraticCurveTo(chuteW*0.5, -chuteH, chuteW, chuteH*0.3);
+    ctx.quadraticCurveTo(0, chuteH*0.55, -chuteW, chuteH*0.3);
+    ctx.closePath();
+    var g=ctx.createLinearGradient(0,-chuteH,0,chuteH*0.3);
+    g.addColorStop(0, COL.chuteLight);
+    g.addColorStop(0.5, COL.chute);
+    g.addColorStop(1, COL.chuteShade);
+    ctx.fillStyle=g;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=2;
+    ctx.stroke();
+
+    // 伞面分片线
+    ctx.strokeStyle='rgba(10,8,18,.35)';
+    ctx.lineWidth=1.2;
+    for(var i=-2;i<=2;i++){
+      if(i===0) continue;
+      ctx.beginPath();
+      ctx.moveTo(i*chuteW*0.35, -chuteH*0.85);
+      ctx.lineTo(i*chuteW*0.35, chuteH*0.35);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCharacter(now){
+    var crouch = anim.crouch;
+    var pose = anim.pose;
+    var t = anim.t;
+
+    // 身体整体下移（屈膝）
+    var bodyY = crouch*10;
+
+    // 腿
+    var legSpread = pose==='fall' ? 0.35 : (pose==='open' ? 0.15 : 0.1);
+    var legBend = crouch*0.6 + (pose==='fall'?0.2:0);
+    drawLeg(-1, bodyY, legSpread, legBend, t);
+    drawLeg(1, bodyY, legSpread, legBend, t);
+
+    // 躯干
+    drawTorso(bodyY, crouch);
+
+    // 手臂
+    var armAngle = 0;
+    if(pose==='fall') armAngle = 1.1 + Math.sin(t*3)*0.1;
+    else if(pose==='open') armAngle = 0.5;
+    else if(pose==='land') armAngle = 0.3 + crouch*0.4;
+    else armAngle = 0.15;
+    drawArm(-1, bodyY, armAngle, pose, t);
+    drawArm(1, bodyY, armAngle, pose, t);
+
+    // 头
+    drawHead(bodyY, crouch, t);
+  }
+
+  function drawHead(bodyY, crouch, t){
+    var hy = -46 + bodyY*0.6;
+    // 脖子
+    ctx.fillStyle=COL.skinShade;
+    ctx.fillRect(-5, hy+14, 10, 8);
+    // 头
+    ctx.beginPath();
+    ctx.arc(0, hy, 14, 0, Math.PI*2);
+    ctx.fillStyle=COL.skin;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=2;
+    ctx.stroke();
+    // 头盔
+    ctx.beginPath();
+    ctx.arc(0, hy-2, 15, Math.PI, 0);
+    ctx.lineTo(15, hy+2);
+    ctx.quadraticCurveTo(0, hy-6, -15, hy+2);
+    ctx.closePath();
+    var hg=ctx.createLinearGradient(0,hy-16,0,hy+4);
+    hg.addColorStop(0, COL.helmetLight);
+    hg.addColorStop(1, COL.helmetShade);
+    ctx.fillStyle=hg;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=2;
+    ctx.stroke();
+    // 护目镜
+    ctx.beginPath();
+    ctx.ellipse(0, hy+1, 11, 5, 0, 0, Math.PI*2);
+    ctx.fillStyle=COL.goggle;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=1.5;
+    ctx.stroke();
+    // 护目镜高光
+    ctx.beginPath();
+    ctx.ellipse(-3, hy, 3, 1.5, 0, 0, Math.PI*2);
+    ctx.fillStyle='rgba(255,255,255,.6)';
+    ctx.fill();
+  }
+
+  function drawTorso(bodyY, crouch){
+    var ty = -30 + bodyY;
+    ctx.beginPath();
+    ctx.moveTo(-13, ty);
+    ctx.lineTo(13, ty);
+    ctx.lineTo(11, ty+34);
+    ctx.lineTo(-11, ty+34);
+    ctx.closePath();
+    var g=ctx.createLinearGradient(-13,ty,13,ty+34);
+    g.addColorStop(0, COL.suitLight);
+    g.addColorStop(0.5, COL.suit);
+    g.addColorStop(1, COL.suitShade);
+    ctx.fillStyle=g;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=2;
+    ctx.stroke();
+    // 胸前拉链
+    ctx.beginPath();
+    ctx.moveTo(0, ty+4);
+    ctx.lineTo(0, ty+30);
+    ctx.strokeStyle='rgba(10,8,18,.4)';
+    ctx.lineWidth=1.5;
+    ctx.stroke();
+  }
+
+  function drawArm(side, bodyY, angle, pose, t){
+    var sx = side*12;
+    var sy = -26 + bodyY;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(side*angle);
+    // 上臂
+    ctx.beginPath();
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(4, 0);
+    ctx.lineTo(3, 18);
+    ctx.lineTo(-3, 18);
+    ctx.closePath();
+    ctx.fillStyle=COL.suitShade;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=1.8;
+    ctx.stroke();
+    // 前臂
+    ctx.beginPath();
+    ctx.moveTo(-3, 18);
+    ctx.lineTo(3, 18);
+    ctx.lineTo(2, 32);
+    ctx.lineTo(-2, 32);
+    ctx.closePath();
+    ctx.fillStyle=COL.suit;
+    ctx.fill();
+    ctx.stroke();
+    // 手（手套）
+    ctx.beginPath();
+    ctx.arc(0, 35, 4.5, 0, Math.PI*2);
+    ctx.fillStyle=COL.glove;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLeg(side, bodyY, spread, bend, t){
+    var hx = side*6;
+    var hy = 4 + bodyY;
+    ctx.save();
+    ctx.translate(hx, hy);
+    ctx.rotate(side*spread);
+    // 大腿
+    ctx.beginPath();
+    ctx.moveTo(-5, 0);
+    ctx.lineTo(5, 0);
+    ctx.lineTo(4, 20);
+    ctx.lineTo(-4, 20);
+    ctx.closePath();
+    ctx.fillStyle=COL.suitShade;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=1.8;
+    ctx.stroke();
+    // 小腿（屈膝）
+    ctx.save();
+    ctx.translate(0, 20);
+    ctx.rotate(-bend*0.5);
+    ctx.beginPath();
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(4, 0);
+    ctx.lineTo(3, 18);
+    ctx.lineTo(-3, 18);
+    ctx.closePath();
+    ctx.fillStyle=COL.suit;
+    ctx.fill();
+    ctx.stroke();
+    // 脚（靴子）
+    ctx.beginPath();
+    ctx.moveTo(-4, 18);
+    ctx.lineTo(4, 18);
+    ctx.lineTo(6, 24);
+    ctx.lineTo(-5, 24);
+    ctx.closePath();
+    ctx.fillStyle=COL.boot;
+    ctx.fill();
+    ctx.strokeStyle=COL.outline;
+    ctx.lineWidth=1.5;
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // 键盘
   document.addEventListener('keydown', function(e){
     if(e.code==='Space' || e.key===' '){
       e.preventDefault();
