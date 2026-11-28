@@ -1,0 +1,188 @@
+name: Evolve static site
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: Website change to make
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: midnight-arcade-evolve-main
+  queue: max
+
+jobs:
+  generate:
+    name: Generate and check site changes
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.snapshot.outputs.base }}
+      changed: ${{ steps.patch.outputs.changed }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Prepare an isolated site copy
+        id: snapshot
+        shell: bash
+        run: |
+          site="$RUNNER_TEMP/evolve-site"
+          mkdir "$site"
+          mapfile -t files < <(git ls-tree --name-only HEAD -- AGENTS.md index.html games css js)
+          git archive HEAD -- "${files[@]}" | tar -xf - -C "$site"
+          printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Gemini CLI container
+        shell: bash
+        run: |
+          docker build --tag midnight-arcade-gemini - <<'DOCKERFILE'
+          FROM node:24-bookworm-slim
+          RUN npm install --global --no-audit --no-fund @google/gemini-cli@0.71.0
+          COPY <<'SETTINGS' /etc/gemini-cli/settings.json
+          {
+            "context": { "fileName": "AGENTS.md" },
+            "general": { "enableAutoUpdate": false, "enableAutoUpdateNotification": false },
+            "security": { "auth": { "selectedType": "gemini-api-key" } },
+            "tools": { "core": ["list_directory", "glob", "grep_search", "read_file", "replace", "write_file"] }
+          }
+          SETTINGS
+          DOCKERFILE
+
+      - name: Run Gemini CLI
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SITE_PROMPT: ${{ inputs.prompt }}
+        run: |
+          : "${GEMINI_API_KEY:?Set the GEMINI_API_KEY repository secret}"
+          if [[ ! "$SITE_PROMPT" =~ [^[:space:]] ]]; then
+            printf '%s\n' 'The website change request is empty.' >&2
+            exit 1
+          fi
+
+          site="$RUNNER_TEMP/evolve-site"
+          command_token="$(cat /proc/sys/kernel/random/uuid)"
+          printf '::stop-commands::%s\n' "$command_token"
+          trap 'printf "::%s::\n" "$command_token"' EXIT
+
+          docker run --rm \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+            --env HOME=/tmp --env GEMINI_API_KEY \
+            --mount "type=bind,src=$site,dst=/site" \
+            --mount "type=bind,src=$site/AGENTS.md,dst=/site/AGENTS.md,readonly" \
+            --workdir /site midnight-arcade-gemini \
+            gemini --model gemini-3.8-flash --approval-mode auto_edit \
+            --prompt "Read AGENTS.md and apply this website change directly to the permitted files: $SITE_PROMPT"
+
+      - name: Validate scope and create a patch
+        id: patch
+        shell: bash
+        run: |
+          site="$RUNNER_TEMP/evolve-site"
+
+          # Reject unexpected paths before staging any generated content.
+          invalid="$(find "$site" -mindepth 1 -maxdepth 1 \
+            ! -name index.html ! -name AGENTS.md ! -name games ! -name css ! -name js -print -quit)"
+          unsafe="$(find "$site" -mindepth 1 \
+            \( -name '.*' -o -name node_modules -o -iname 'wrangler.*' \
+            -o ! \( -type f -o -type d \) \) -print -quit)"
+          if [[ -n "$invalid" || -n "$unsafe" || ! -f "$site/index.html" || ! -s "$site/index.html" ]]; then
+            printf '%s\n' 'The generated site has a disallowed path, file type, or missing home page.' >&2
+            exit 1
+          fi
+          cmp "$site/AGENTS.md" AGENTS.md
+
+          paths=(index.html)
+          for directory in games css js; do
+            if [[ -e "$site/$directory" && ! -d "$site/$directory" ]]; then
+              printf 'Expected a directory at %s.\n' "$directory" >&2
+              exit 1
+            fi
+            if [[ -d "$site/$directory" ]] || git cat-file -e "HEAD:$directory" 2>/dev/null; then
+              paths+=("$directory")
+            fi
+          done
+
+          find "$site" -type f \( -name '*.js' -o -name '*.mjs' \) -print0 \
+            | xargs -0 -r -n 1 node --check
+
+          # Compare the site copy with the original commit using a separate index.
+          export GIT_INDEX_FILE="$RUNNER_TEMP/evolve-index"
+          git read-tree HEAD
+          git -C "$site" --git-dir="$GITHUB_WORKSPACE/.git" --work-tree="$site" \
+            add -A -- "${paths[@]}"
+          git diff --cached --check
+          git diff --cached --binary --no-renames > "$RUNNER_TEMP/site.patch"
+
+          if [[ -s "$RUNNER_TEMP/site.patch" ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload checked patch
+        id: upload
+        if: steps.patch.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: evolve-site-patch-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/site.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Commit and push site changes
+    needs: generate
+    if: needs.generate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.generate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/evolve-patch
+
+      - name: Apply and verify checked patch
+        shell: bash
+        env:
+          BASE_COMMIT: ${{ needs.generate.outputs.base }}
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$BASE_COMMIT" ]]; then
+            printf '%s\n' 'main changed while Gemini was editing. Re-run the request on the new main.' >&2
+            exit 1
+          fi
+
+          git apply --index --whitespace=error "$RUNNER_TEMP/evolve-patch/site.patch"
+          changed_paths="$RUNNER_TEMP/evolve-changed-paths"
+          git diff --cached --no-renames --name-only -z > "$changed_paths"
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              index.html|games/*|css/*|js/*) ;;
+              *) printf '%s\n' 'Patch contains a path outside the static site.' >&2; exit 1 ;;
+            esac
+          done < "$changed_paths"
+
+      - name: Commit and push to main
+        shell: bash
+        run: |
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Update static site via Gemini'
+          git push origin HEAD:refs/heads/main

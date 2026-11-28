@@ -1,0 +1,8 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>贪吃蛇 — 深夜游戏厅</title><link rel="stylesheet" href="../css/style.css"></head><body>
+<header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a class="on" href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a></nav></div></header>
+<main class="wrap"><div class="game-head"><div><h1>🐍 贪吃蛇</h1><p>方向键或 WASD 控制，手机点下面的按钮。吃红点长大，别撞墙，别咬到自己，越吃越快。</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="stage"><div class="hud"><span id="score">分数：0</span><span id="best">最高分：0</span></div><canvas id="snake" width="400" height="400"></canvas>
+<div class="keys"><span></span><button data-dir="0,-1">↑</button><span></span><button data-dir="-1,0">←</button><button data-dir="0,1">↓</button><button data-dir="1,0">→</button></div>
+<div class="controls"><button class="btn" id="start">开始 / 重新开始</button></div><p class="note">先点“开始”，再按方向键。吃 1 个红点得 10 分。</p></div></main>
+<footer class="footer"><div class="wrap">深夜游戏厅 · 贪吃蛇</div></footer>
+<script src="../js/common.js"></script><script src="../js/snake.js"></script></body></html>

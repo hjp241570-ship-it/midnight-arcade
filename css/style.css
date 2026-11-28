@@ -1,0 +1,83 @@
+/* 深夜游戏厅 — 手写样式，零依赖，零框架 */
+:root{
+  --bg:#0f0e1a; --bg2:#171528; --card:#1e1c33; --card2:#262344;
+  --ink:#f4f1ff; --muted:#a9a3c7; --line:#322e52;
+  --orange:#ff8a3d; --teal:#2dd4bf; --pink:#f472b6; --yellow:#facc15; --green:#4ade80;
+  --radius:18px; --shadow:0 12px 32px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(900px 500px at 20% -10%,#2b2358 0,transparent 60%),radial-gradient(800px 500px at 90% 0%,#123f3a 0,transparent 55%),var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.65}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+.topbar{position:sticky;top:0;z-index:10;background:rgba(15,14,26,.88);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.topbar .wrap{display:flex;align-items:center;gap:18px;height:60px}
+.logo{font-weight:900;font-size:19px;letter-spacing:.5px}
+.logo b{color:var(--orange)}
+.nav{margin-left:auto;display:flex;gap:4px;flex-wrap:wrap}
+.nav a{padding:8px 12px;border-radius:999px;color:var(--muted);font-size:14px}
+.nav a:hover,.nav a.on{background:var(--card);color:var(--ink)}
+.hero{padding:56px 0 28px;text-align:center}
+.hero h1{font-size:clamp(34px,6vw,58px);line-height:1.15;margin:0 0 12px}
+.hero h1 span{color:var(--orange)}
+.hero p{color:var(--muted);max-width:680px;margin:0 auto 22px;font-size:17px}
+.pills{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.pill{font-size:13px;font-weight:700;padding:7px 13px;border-radius:999px;background:var(--card);border:1px solid var(--line)}
+.pill i{font-style:normal;margin-right:5px}
+.btn{display:inline-block;background:var(--orange);color:#1a0e02;font-weight:800;padding:12px 22px;border-radius:999px;border:0;cursor:pointer;font-size:16px}
+.btn.ghost{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.btn.small{padding:9px 16px;font-size:14px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:18px;padding:26px 0 40px}
+.card{background:linear-gradient(180deg,var(--card),var(--bg2));border:1px solid var(--line);border-radius:var(--radius);padding:22px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px}
+.card .emoji{font-size:42px;line-height:1}
+.card h3{margin:0;font-size:21px}
+.card p{margin:0;color:var(--muted);font-size:14.5px;flex:1}
+.meta{display:flex;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.meta span{background:#12101f;border:1px solid var(--line);padding:4px 9px;border-radius:999px}
+.card .row{display:flex;gap:10px;align-items:center}
+.best{font-size:13px;color:var(--yellow);font-weight:700}
+.section{padding:10px 0 34px}
+.section h2{font-size:26px;margin:0 0 6px}
+.section>p{color:var(--muted);margin:0 0 16px}
+.board{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px}
+.board table{width:100%;border-collapse:collapse;font-size:15px}
+.board th,.board td{padding:10px 8px;text-align:left;border-bottom:1px solid var(--line)}
+.board th{color:var(--muted);font-size:13px}
+.game-head{padding:34px 0 10px;display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.game-head h1{margin:0;font-size:34px}
+.game-head p{color:var(--muted);margin:6px 0 0;max-width:640px}
+.game-head .back{margin-left:auto}
+.stage{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px;margin:14px 0 26px;text-align:center}
+.hud{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-bottom:16px;font-weight:800}
+.hud span{background:#12101f;border:1px solid var(--line);padding:8px 14px;border-radius:999px}
+.hud b{color:var(--yellow)}
+.controls{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px}
+.keys{display:grid;grid-template-columns:repeat(3,54px);gap:6px;justify-content:center;margin:16px auto 0}
+.keys button{height:48px;font-size:20px;border-radius:12px;border:1px solid var(--line);background:#12101f;color:var(--ink);cursor:pointer}
+canvas{max-width:100%;height:auto;background:#0b0a16;border:1px solid var(--line);border-radius:14px}
+.note{color:var(--muted);font-size:14px;text-align:center}
+.footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--muted);font-size:13.5px;text-align:center}
+/* 2048 */
+.t2048{display:grid;grid-template-columns:repeat(4,76px);gap:8px;justify-content:center;margin:0 auto;width:max-content}
+.tile{width:76px;height:76px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:24px;background:#12101f;color:var(--muted)}
+.tile.n2{background:#2a2645}.tile.n4{background:#37315f}.tile.n8{background:#b45309}.tile.n16{background:#ea580c}.tile.n32{background:#dc2626}.tile.n64{background:#be185d}.tile.n128{background:#7c3aed;font-size:20px}.tile.n256{background:#0f766e;font-size:20px}.tile.n512{background:#15803d;font-size:20px}.tile.n1024{background:#ca8a04;font-size:18px}.tile.n2048{background:#facc15;color:#111;font-size:18px}
+/* 记忆翻牌 */
+.memory{display:grid;grid-template-columns:repeat(4,76px);gap:10px;justify-content:center}
+.mcard{width:76px;height:76px;border-radius:14px;border:1px solid var(--line);background:#12101f;font-size:34px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.mcard.open{background:#fff;color:#111}
+.mcard.done{background:#14532d;border-color:#22c55e;cursor:default}
+/* 打地鼠 */
+.holes{display:grid;grid-template-columns:repeat(3,96px);gap:12px;justify-content:center}
+.hole{width:96px;height:86px;border-radius:14px;background:#0b0a16;border:1px solid var(--line);font-size:42px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.hole.up{background:#3f2a12;border-color:var(--orange)}
+/* 反应测试 */
+.react-box{min-height:220px;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:900;cursor:pointer;background:#262344;border:1px solid var(--line);padding:20px}
+.react-box.wait{background:#7f1d1d}
+.react-box.go{background:#15803d}
+@media(max-width:640px){
+  .nav{display:none}
+  .t2048{grid-template-columns:repeat(4,64px)}.tile{width:64px;height:64px;font-size:20px}
+  .memory{grid-template-columns:repeat(4,64px)}.mcard{width:64px;height:64px;font-size:28px}
+  .holes{grid-template-columns:repeat(3,84px)}.hole{width:84px;height:78px}
+}

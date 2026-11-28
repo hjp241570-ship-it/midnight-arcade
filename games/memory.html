@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>记忆翻牌 — 深夜游戏厅</title><link rel="stylesheet" href="../css/style.css"></head><body>
+<header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html" class="on">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a></nav></div></header>
+<main class="wrap"><div class="game-head"><div><h1>🃏 记忆翻牌</h1><p>16 张牌，8 对图案。一次翻两张，相同就留下，不同就翻回去。步数越少得分越高。</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="stage"><div class="hud"><span id="score">步数：0 · 已配对 0/8</span><span id="best">最高分：0</span></div><div class="memory" id="board"></div>
+<div class="controls"><button class="btn" id="start">重新洗牌</button></div><p class="note">得分 = 1000 − 步数×10，最低 100 分。</p></div></main>
+<footer class="footer"><div class="wrap">深夜游戏厅 · 记忆翻牌</div></footer>
+<script src="../js/common.js"></script><script src="../js/memory.js"></script></body></html>
