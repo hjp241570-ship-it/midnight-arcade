@@ -21,7 +21,7 @@
   }
   function renderBoard(){
     var tb=document.getElementById('score-board'); if(!tb) return;
-    var names={snake:'贪吃蛇', n2048:'2048', memory:'记忆翻牌', whack:'打地鼠', reaction:'反应测试'};
+    var names={snake:'贪吃蛇', n2048:'2048', memory:'记忆翻牌', whack:'打地鼠', reaction:'反应测试', guess:'猜数字', racing:'赛车'};
     var rows=Object.keys(names).map(function(k){
       var v=getBest(k);
       return '<tr><td>'+names[k]+'</td><td>'+(v? (k==='reaction'? v+' ms' : v) : '—')+'</td><td>'+(v?'已记录':'来挑战')+'</td></tr>';
