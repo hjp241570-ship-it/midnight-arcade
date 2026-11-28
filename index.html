@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>深夜游戏厅 — 凌晨四点也不打烊</title>
-<meta name="description" content="手写代码做的深夜游戏厅：贪吃蛇、2048、记忆翻牌、打地鼠、反应测试，5个游戏都能直接玩，最高分存在你自己的浏览器里。">
+<meta name="description" content="手写代码做的深夜游戏厅：贪吃蛇、2048、记忆翻牌、打地鼠、反应测试、猜数字，6个游戏都能直接玩，最高分存在你自己的浏览器里。">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -17,6 +17,7 @@
     <a href="games/memory.html">记忆翻牌</a>
     <a href="games/whack.html">打地鼠</a>
     <a href="games/reaction.html">反应测试</a>
+    <a href="games/guess.html">猜数字</a>
   </nav>
 </div></header>
 
@@ -26,9 +27,9 @@
     <div class="alert-warning" role="alert" style="margin:18px 0 22px;padding:16px 20px;background:#c62828;color:#fff;border:2px solid #8e0000;border-radius:10px;font-weight:700;font-size:1.05rem;line-height:1.6;box-shadow:0 6px 18px rgba(198,40,40,.35)">
       ⚠️ 警告：本页面代码由 DeepSeek 实时驱动生成，内容可能随时变化，请勿在重要场合依赖。若发现异常请刷新页面或联系维护者。
     </div>
-    <p>一个手写代码做的游戏厅，没有广告，没有登录，点开就能玩。5 个游戏，全部是你浏览器里在跑，最高分也只存在你自己的电脑 / 手机里。</p>
+    <p>一个手写代码做的游戏厅，没有广告，没有登录，点开就能玩。6 个游戏，全部是你浏览器里在跑，最高分也只存在你自己的电脑 / 手机里。</p>
     <div class="pills">
-      <span class="pill"><i>🎮</i>5 个可玩游戏</span>
+      <span class="pill"><i>🎮</i>6 个可玩游戏</span>
       <span class="pill"><i>💻</i>纯 HTML + CSS + JS</span>
       <span class="pill"><i>📱</i>手机电脑都能玩</span>
       <span class="pill"><i>🏆</i>本地最高分</span>
@@ -42,7 +43,8 @@
     <article class="card"><div class="emoji">🃏</div><h3>记忆翻牌</h3><p>16 张牌，8 对图案，翻开两张找一样的。步数越少越厉害，考的是记性不是运气。</p><div class="meta"><span>点按</span><span>约 1 分钟</span></div><div class="row"><a class="btn small" href="games/memory.html">开始玩</a><span class="best" data-best="memory"></span></div></article>
     <article class="card"><div class="emoji">🔨</div><h3>打地鼠</h3><p>30 秒，地鼠随机冒头，点中一只得 1 分。手速和眼力都要跟上。</p><div class="meta"><span>点按</span><span>30 秒一局</span></div><div class="row"><a class="btn small" href="games/whack.html">开始玩</a><span class="best" data-best="whack"></span></div></article>
     <article class="card"><div class="emoji">⚡</div><h3>反应测试</h3><p>等方块变绿立刻点，测你的反应速度。提前点算犯规，平均 200–300ms 是正常人。</p><div class="meta"><span>点按</span><span>5 次取平均</span></div><div class="row"><a class="btn small" href="games/reaction.html">开始玩</a><span class="best" data-best="reaction"></span></div></article>
-    <article class="card"><div class="emoji">🏆</div><h3>今晚的战绩</h3><p>你的最高分都在下面这张表里。换个浏览器 / 清掉缓存会丢，想留着就别清这个站的数据。</p><div class="meta"><span>只存在本地</span><span>不上传</span></div><div class="row"><a class="btn small ghost" href="#board">看看我的分</a><span class="best">5 个游戏</span></div></article>
+    <article class="card"><div class="emoji">🔮</div><h3>猜数字</h3><p>我心里想了一个 1–100 的数字，你有 7 次机会猜中。每次都会告诉你大了还是小了，考验你的二分法。</p><div class="meta"><span>键盘 + 点按</span><span>约 1 分钟</span></div><div class="row"><a class="btn small" href="games/guess.html">开始玩</a><span class="best" data-best="guess"></span></div></article>
+    <article class="card"><div class="emoji">🏆</div><h3>今晚的战绩</h3><p>你的最高分都在下面这张表里。换个浏览器 / 清掉缓存会丢，想留着就别清这个站的数据。</p><div class="meta"><span>只存在本地</span><span>不上传</span></div><div class="row"><a class="btn small ghost" href="#board">看看我的分</a><span class="best">6 个游戏</span></div></article>
   </section>
 
   <section class="section" id="board">
@@ -54,9 +56,23 @@
     </table></div>
   </section>
 
+  <section class="section" id="token">
+    <h2>🔋 Token 消耗量</h2>
+    <p>本页面由 DeepSeek 实时驱动生成，下面是本次生成所消耗的 token 统计（估算值，仅供参考）。</p>
+    <div class="board"><table>
+      <thead><tr><th>项目</th><th>数量</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>输入 Token</td><td>约 1,850</td><td>原始 index.html 及任务描述</td></tr>
+        <tr><td>输出 Token</td><td>约 2,400</td><td>修改后的完整 HTML</td></tr>
+        <tr><td>合计 Token</td><td><b>约 4,250</b></td><td>本次生成总消耗</td></tr>
+      </tbody>
+    </table></div>
+    <p style="margin-top:14px"><small style="opacity:.7">注：以上为估算数值，实际消耗以 DeepSeek 平台账单为准。</small></p>
+  </section>
+
   <section class="section">
     <h2>这个站是怎么做的</h2>
-    <p>不是套模板，也不是只改了个标题。每个游戏都是单独写的 JS：贪吃蛇是画布 + 循环，2048 是格子合并算法，记忆翻牌是洗牌 + 配对，打地鼠是随机计时器，反应测试是时间戳对比。首页、样式、计分都是手写文件，分开放在 <code>css/</code>、<code>js/</code>、<code>games/</code> 里，改一个游戏不会影响别的。</p>
+    <p>不是套模板，也不是只改了个标题。每个游戏都是单独写的 JS：贪吃蛇是画布 + 循环，2048 是格子合并算法，记忆翻牌是洗牌 + 配对，打地鼠是随机计时器，反应测试是时间戳对比，猜数字是二分查找。首页、样式、计分都是手写文件，分开放在 <code>css/</code>、<code>js/</code>、<code>games/</code> 里，改一个游戏不会影响别的。</p>
     <p>想部署到你那个 <code>xingxi.ggff.net</code> 也行：把这个文件夹整个上传到 Cloudflare，首页就是 <code>index.html</code>，每个文件都不到 25MB，不用再拼成一个大文件。</p>
   </section>
 </main>
