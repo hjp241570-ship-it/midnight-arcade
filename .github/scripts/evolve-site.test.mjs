@@ -14,8 +14,9 @@ function setup(t, replies) {
   fs.mkdirSync(path.join(siteDir, "games"));
   fs.writeFileSync(path.join(siteDir, "games/old.html"), "<html>旧游戏</html>", "utf8");
   const requests = [];
+  const warnings = [];
   t.mock.method(console, "log", () => {});
-  t.mock.method(console, "warn", () => {});
+  t.mock.method(console, "warn", (warning) => warnings.push(warning));
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url, "https://api.deepseek.com/chat/completions");
     requests.push(JSON.parse(init.body));
@@ -28,6 +29,7 @@ function setup(t, replies) {
     path: (name) => path.join(siteDir, name),
     read: (name) => fs.readFileSync(path.join(siteDir, name), "utf8"),
     requests,
+    warnings,
   };
 }
 
@@ -81,17 +83,107 @@ test("a second truncation is reported clearly and leaves the snapshot intact", a
   assert.equal(f.read("index.html"), original);
 });
 
-test("missing, ambiguous, or overlapping anchors reject the entire plan", async (t) => {
+test("repair only requests missing and ambiguous fragments and keeps all valid edits", async (t) => {
+  const f = setup(t, [
+    response({
+      "games/new.html": "<html>其他文件的完整源代码</html>",
+      "./index.html": [
+        { before: "不存在", after: "新标题" },
+        { before: "html", after: '<html lang="zh-CN">' },
+        { before: "测试段落", after: "保留这条有效修改" },
+      ],
+    }),
+    response({
+      "index.html": [
+        { fragment: 2, before: "<html>", after: '<html lang="zh-CN">' },
+        { fragment: 1, before: "旧标题", after: "新标题" },
+      ],
+    }),
+  ]);
+  await f.run();
+  const repairInput = JSON.parse(f.requests[1].messages[1].content);
+  assert.deepEqual(Object.keys(repairInput.files), ["index.html"]);
+  assert.deepEqual(repairInput.files["index.html"].retainedAnchors, ["测试段落"]);
+  assert.deepEqual(repairInput.files["index.html"].rejected.map(({ issue }) => issue), [
+    "anchor_missing", "anchor_multiple_matches",
+  ]);
+  assert.equal(f.requests[1].max_tokens, 2048);
+  assert.match(f.warnings[0], /index\.html fragment 1 anchor_missing.*fragment 2 anchor_multiple_matches/);
+  assert.doesNotMatch(f.warnings[0], /不存在|旧标题|保留这条有效修改/);
+  assert.equal(f.read("games/new.html"), "<html>其他文件的完整源代码</html>");
+  assert.equal(f.read("index.html"), '<html lang="zh-CN"><title>新标题</title><p>保留这条有效修改</p></html>');
+});
+
+test("repair can distinguish the two identical slot link targets in the homepage", async (t) => {
+  const navigationLink = '<a href="games/slot.html">老虎机</a>';
+  const homepage = `<html><nav>${navigationLink}</nav><article><a href="games/slot.html">开始玩</a></article></html>`;
+  const correctedLink = navigationLink.replace(">老虎机<", ">像素老虎机<");
+  const f = setup(t, [
+    response({ "index.html": [{ before: 'href="games/slot.html"', after: 'href="games/slot.html"' }] }),
+    response({ "index.html": [{ fragment: 1, before: navigationLink, after: correctedLink }] }),
+  ]);
+  fs.writeFileSync(f.path("index.html"), homepage, "utf8");
+  await f.run();
+  assert.match(f.warnings[0], /index\.html fragment 1 anchor_multiple_matches/);
+  assert.equal(f.read("index.html"), homepage.replace(navigationLink, correctedLink));
+});
+
+test("truncation can be followed by a small repair for overlapping fragments", async (t) => {
+  const f = setup(t, [
+    { finish_reason: "length", message: { content: '{"files":' } },
+    response({
+      "games/new.html": "<html>新游戏</html>",
+      "index.html": [{ before: "<title>旧标题", after: "首段" }, { before: "旧标题</title>", after: "尾段" }],
+    }),
+    response({
+      "index.html": [
+        { fragment: 1, before: "<title>旧标题</title>", after: "<title>新标题</title>" },
+        { fragment: 2, before: "<p>测试段落</p>", after: '<a href="games/new.html">新游戏</a>' },
+      ],
+    }),
+  ]);
+  await f.run();
+  assert.deepEqual(f.requests.map(({ max_tokens }) => max_tokens), [8192, 16384, 2048]);
+  assert.match(f.warnings[1], /fragment 1 anchor_overlap.*fragment 2 anchor_overlap/);
+  assert.equal(f.read("games/new.html"), "<html>新游戏</html>");
+  assert.equal(f.read("index.html"), '<html><title>新标题</title><a href="games/new.html">新游戏</a></html>');
+});
+
+test("a repair that still fails validation stops before writing any files", async (t) => {
   const f = setup(t, [
     response({ "games/new.html": "<html>新游戏</html>", "index.html": [{ before: "不存在", after: "新标题" }] }),
-    response({ "index.html": [{ before: "html", after: "main" }] }),
-    response({ "index.html": [{ before: "<title>旧标题", after: "首段" }, { before: "旧标题</title>", after: "尾段" }] }),
+    response({ "index.html": [{ fragment: 1, before: "html", after: "main" }] }),
   ]);
-  await assert.rejects(f.run(), /match exactly once/);
-  await assert.rejects(f.run(), /match exactly once/);
-  await assert.rejects(f.run(), /Overlapping edit fragments/);
+  await assert.rejects(f.run(), /Site fragment repair failed: index\.html fragment 1 anchor_multiple_matches/);
+  assert.equal(f.requests.length, 2);
   assert.equal(fs.existsSync(f.path("games/new.html")), false);
   assert.equal(f.read("index.html"), original);
+});
+
+test("repair cannot change other files or a valid fragment in the same file", async (t) => {
+  const initial = response({
+    "games/new.html": "<html>新游戏</html>",
+    "index.html": [{ before: "不存在", after: "新标题" }, { before: "测试段落", after: "有效" }],
+  });
+  const f = setup(t, [
+    initial, response({ "games/new.html": "替换其他文件" }),
+    initial, response({ "index.html": [{ fragment: 2, before: "测试段落", after: "越出修复范围" }] }),
+  ]);
+  await assert.rejects(f.run(), /Fragment repair changed the fragment scope/);
+  await assert.rejects(f.run(), /Invalid or unexpected fragment number/);
+  assert.equal(fs.existsSync(f.path("games/new.html")), false);
+  assert.equal(f.read("index.html"), original);
+});
+
+test("a completed response with invalid JSON retries without raising the token cap", async (t) => {
+  const f = setup(t, [
+    { finish_reason: "stop", message: { content: '{"files":{"index.html":' } },
+    response({ "index.html": [{ before: "旧标题", after: "新标题" }] }),
+  ]);
+  await f.run();
+  assert.deepEqual(f.requests.map(({ max_tokens }) => max_tokens), [8192, 8192]);
+  assert.match(f.warnings[0], /invalid JSON/);
+  assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
 });
 
 test("out-of-scope files, hidden files, and deletion of the homepage are rejected", async (t) => {

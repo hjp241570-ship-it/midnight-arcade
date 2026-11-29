@@ -6,6 +6,8 @@ import { fetchModelCompletion } from "../../commander-worker/src/model-usage.mjs
 
 const model = "deepseek-flash";
 const outputLimits = [8192, 16384];
+const repairOutputLimit = 2048;
+const repairInputLimit = 48 * 1024;
 const editableRoots = new Set(["games", "css", "js"]);
 const systemPrompt = [
   "你维护 Midnight Arcade 静态游戏站。只能修改 index.html、games/、css/ 和 js/ 内的公开站点文件。",
@@ -16,6 +18,12 @@ const systemPrompt = [
   "新增文件或用户明确要求完整重写的文件，用完整源码字符串。明确删除已有文件时用 null，index.html 不能删除。",
   "不需要修改时用空对象 files。不要输出 Markdown 围栏。",
   '示例 {"summary":"更新首页标题","files":{"index.html":[{"before":"<title>旧标题</title>","after":"<title>新标题</title>"}]}}',
+].join("\n");
+const repairPrompt = [
+  "修复静态网站的局部编辑锚点。请根据实际 original 修正 rejected 中的片段，保持用户原本要求。",
+  "before 必须逐字复制原文并匹配一次。修复后的片段不得互相重叠，也不得与 retainedAnchors 重叠。",
+  '只返回 JSON {"files":{"index.html":[{"fragment":1,"before":"精确原文","after":"替换后"}]}}。',
+  "必须保留 rejected 中提供的文件名和 fragment 编号。每个编号返回一次，不得添加其他文件或片段。",
 ].join("\n");
 
 function isObject(value) {
@@ -48,28 +56,48 @@ function siteContext(siteDir) {
   return [paths, files];
 }
 
+function requestPlan(apiKey, instructions, prompt, maxTokens) {
+  return fetchModelCompletion("evolve", model, "https://api.deepseek.com/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: instructions },
+        { role: "user", content: prompt },
+      ],
+      response_format: { type: "json_object" },
+      thinking: { type: "disabled" },
+      max_tokens: maxTokens,
+      temperature: 0.25,
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(75_000),
+  });
+}
+
+class PlanOutputError extends Error {}
+
+function parsePlan(choice) {
+  if (choice?.finish_reason !== "stop") throw new Error("DeepSeek did not finish generating a site plan.");
+  const content = choice.message?.content;
+  if (typeof content !== "string" || !content.trim()) throw new PlanOutputError("DeepSeek returned an empty site plan.");
+  let plan;
+  try {
+    plan = JSON.parse(content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
+  } catch {
+    throw new PlanOutputError("DeepSeek finished but returned invalid JSON.");
+  }
+  if (!isObject(plan) || !isObject(plan.files)) throw new PlanOutputError("DeepSeek returned an invalid files object.");
+  return plan;
+}
+
 async function getSitePlan(apiKey, userPrompt) {
   let retryHint = "";
-  for (const maxTokens of outputLimits) {
-    const { response, data } = await fetchModelCompletion("evolve", model, "https://api.deepseek.com/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt + retryHint },
-        ],
-        response_format: { type: "json_object" },
-        thinking: { type: "disabled" },
-        max_tokens: maxTokens,
-        temperature: 0.25,
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(75_000),
-    });
-
-    const canRetry = maxTokens === outputLimits[0];
+  let maxTokens = outputLimits[0];
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const { response, data } = await requestPlan(apiKey, systemPrompt, userPrompt + retryHint, maxTokens);
+    const canRetry = attempt === 1;
     if (!response.ok) {
       if (!canRetry || response.status < 500) throw new Error("DeepSeek returned HTTP " + response.status + ".");
       console.warn("DeepSeek returned HTTP " + response.status + "; retrying once.");
@@ -83,17 +111,16 @@ async function getSitePlan(apiKey, userPrompt) {
         throw new Error("DeepSeek output exceeded " + maxTokens + " tokens. Split the request into smaller changes.");
       }
       console.warn("DeepSeek output reached " + maxTokens + " tokens; retrying with a larger limit.");
+      maxTokens = outputLimits[1];
       retryHint = "\n\n上一轮输出被截断。保留改动要求，尽量用短片段表达已有文件的修改，确保 JSON 完整。";
       continue;
     }
-    if (choice?.finish_reason !== "stop") throw new Error("DeepSeek did not finish generating a site plan.");
-
-    const content = choice.message?.content;
-    if (typeof content !== "string" || !content.trim()) throw new Error("DeepSeek returned an empty site plan.");
     try {
-      return JSON.parse(content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
-    } catch {
-      throw new Error("DeepSeek finished but returned invalid JSON.");
+      return parsePlan(choice);
+    } catch (error) {
+      if (!canRetry || !(error instanceof PlanOutputError)) throw error;
+      console.warn(error.message + " Retrying once.");
+      retryHint = "\n\n上一轮返回格式有误。请仅返回完整 JSON，优先用简短的局部修改片段。";
     }
   }
 }
@@ -120,30 +147,44 @@ function fileTarget(siteDir, relativePath) {
 
 function replaceFragments(original, edits, rel) {
   if (!edits.length) throw new Error("No edit fragments supplied for " + rel + ".");
-  const matched = edits.map((edit) => {
+  const matched = [];
+  const issues = new Map();
+  for (const [index, edit] of edits.entries()) {
     if (!isObject(edit) || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string") {
       throw new Error("Invalid edit fragment for " + rel + ".");
     }
     const start = original.indexOf(edit.before);
-    if (start < 0 || original.indexOf(edit.before, start + 1) >= 0) {
-      throw new Error("Edit fragment must match exactly once in " + rel + ".");
+    if (start < 0) {
+      issues.set(index, "anchor_missing");
+    } else if (original.indexOf(edit.before, start + 1) >= 0) {
+      issues.set(index, "anchor_multiple_matches");
+    } else {
+      matched.push({ index, start, end: start + edit.before.length, after: edit.after });
     }
-    return { start, end: start + edit.before.length, after: edit.after };
-  }).sort((a, b) => a.start - b.start);
+  }
+  matched.sort((a, b) => a.start - b.start);
+  let active;
+  for (const match of matched) {
+    if (active && match.start < active.end) {
+      issues.set(active.index, "anchor_overlap");
+      issues.set(match.index, "anchor_overlap");
+    }
+    if (!active || match.end > active.end) active = match;
+  }
+  if (issues.size) return { issues };
 
   let content = "";
   let previousEnd = 0;
   for (const { start, end, after } of matched) {
-    if (start < previousEnd) throw new Error("Overlapping edit fragments in " + rel + ".");
     content += original.slice(previousEnd, start) + after;
     previousEnd = end;
   }
-  return content + original.slice(previousEnd);
+  return { content: content + original.slice(previousEnd) };
 }
 
 function buildChanges(siteDir, plan) {
-  if (!isObject(plan) || !isObject(plan.files)) throw new Error("DeepSeek returned an invalid files object.");
   const changes = new Map();
+  const failures = new Map();
   for (const [name, change] of Object.entries(plan.files)) {
     const { rel, target, exists } = fileTarget(siteDir, name);
     if (changes.has(rel)) throw new Error("File is listed more than once: " + rel + ".");
@@ -152,7 +193,9 @@ function buildChanges(siteDir, plan) {
     if (change === null) {
       if (rel === "index.html") throw new Error("Deleting index.html is not allowed.");
     } else if (Array.isArray(change) && original !== null) {
-      next = replaceFragments(original, change, rel);
+      const result = replaceFragments(original, change, rel);
+      if (result.issues) failures.set(rel, { name, original, edits: change, issues: result.issues });
+      next = result.content;
     } else if (typeof change !== "string") {
       throw new Error("Invalid file change for " + rel + ".");
     }
@@ -163,7 +206,50 @@ function buildChanges(siteDir, plan) {
       if (changes.has(parent)) throw new Error("A site file cannot also be a directory: " + parent + ".");
     }
   }
-  return changes;
+  return { changes, failures };
+}
+
+function describeFailures(failures) {
+  return [...failures].flatMap(([rel, { issues }]) =>
+    [...issues].map(([index, issue]) => rel + " fragment " + (index + 1) + " " + issue)).join("; ");
+}
+
+async function repairFragments(apiKey, prompt, plan, failures) {
+  const feedback = Object.fromEntries([...failures].map(([rel, { original, edits, issues }]) => [rel, {
+    original,
+    retainedAnchors: edits.filter((_, index) => !issues.has(index)).map(({ before }) => before),
+    rejected: [...issues].map(([index, issue]) => ({
+      fragment: index + 1, issue, before: edits[index].before, after: edits[index].after,
+    })),
+  }]));
+  const repairInput = JSON.stringify({ request: prompt, files: feedback });
+  if (Buffer.byteLength(repairInput) > repairInputLimit) {
+    throw new Error("Fragment repair exceeded the input limit. Split the request into smaller changes.");
+  }
+  const { response, data } = await requestPlan(apiKey, repairPrompt, repairInput, repairOutputLimit);
+  if (!response.ok) throw new Error("DeepSeek fragment repair returned HTTP " + response.status + ".");
+  if (data?.choices?.[0]?.finish_reason === "length") {
+    throw new Error("Fragment repair exceeded " + repairOutputLimit + " output tokens. Split the request into smaller changes.");
+  }
+  const repair = parsePlan(data?.choices?.[0]);
+  if (Object.keys(repair.files).length !== failures.size) throw new Error("Fragment repair changed the file scope.");
+  const files = { ...plan.files };
+  for (const [rel, { name, edits, issues }] of failures) {
+    const fixes = repair.files[rel];
+    if (!Object.hasOwn(repair.files, rel) || !Array.isArray(fixes) || fixes.length !== issues.size) {
+      throw new Error("Fragment repair changed the fragment scope for " + rel + ".");
+    }
+    const pending = new Set(issues.keys());
+    const corrected = [...edits];
+    for (const fix of fixes) {
+      if (!isObject(fix) || !Number.isSafeInteger(fix.fragment) || !pending.delete(fix.fragment - 1)) {
+        throw new Error("Invalid or unexpected fragment number in repair for " + rel + ".");
+      }
+      corrected[fix.fragment - 1] = { before: fix.before, after: fix.after };
+    }
+    files[name] = corrected;
+  }
+  return { ...plan, files };
 }
 
 export async function evolveSite({ siteDir, prompt, apiKey }) {
@@ -174,7 +260,13 @@ export async function evolveSite({ siteDir, prompt, apiKey }) {
     "【用户指令】", prompt,
   ].join("\n");
   const plan = await getSitePlan(apiKey, userPrompt);
-  const changes = buildChanges(siteDir, plan);
+  let { changes, failures } = buildChanges(siteDir, plan);
+  if (failures.size) {
+    console.warn("Site fragment validation failed: " + describeFailures(failures));
+    const repaired = await repairFragments(apiKey, prompt, plan, failures);
+    ({ changes, failures } = buildChanges(siteDir, repaired));
+    if (failures.size) throw new Error("Site fragment repair failed: " + describeFailures(failures));
+  }
   const summary = (typeof plan.summary === "string" ? plan.summary.replace(/[\r\n]+/g, " ").trim() : "")
     .slice(0, 120) || "Auto evolve site via DeepSeek";
   let touched = 0;
