@@ -13,7 +13,7 @@
 .reel::before{top:0;background:linear-gradient(180deg,rgba(7,6,15,.95),transparent)}
 .reel::after{bottom:0;background:linear-gradient(0deg,rgba(7,6,15,.95),transparent)}
 .strip{position:absolute;left:0;right:0;top:0;will-change:transform}
-.sym{height:70px;display:flex;align-items:center;justify-content:center;font-size:40px;line-height:1;user-select:none}
+.sym{height:70px;display:flex;align-items:center;justify-content:center;font-size:40px;line-height:1;user-select:none;background:rgba(255,255,255,.03);border-bottom:1px solid rgba(140,130,200,.12);box-sizing:border-box}
 .sym svg{width:46px;height:46px;display:block;image-rendering:pixelated}
 .reel.win{box-shadow:0 0 0 2px var(--yellow),0 0 26px rgba(250,204,21,.65);animation:winflash .5s ease-in-out 4}
 @keyframes winflash{0%,100%{box-shadow:0 0 0 2px var(--yellow),0 0 26px rgba(250,204,21,.65)}50%{box-shadow:0 0 0 2px #fff,0 0 40px rgba(255,255,255,.9)}}
@@ -103,12 +103,14 @@
   var BETS = [10, 25, 50, 100];
   var REEL_COUNT = 3;
   var VISIBLE_ROWS = 3;
+  var CELL_H = 70;
+  var STRIP_REPEAT = 3; // 内容条循环拼接次数，保证首尾无缝
 
   var balance = START_BALANCE;
   var bet = BETS[0];
   var spinning = false;
   var soundOn = false;
-  // 每轴当前显示的三格符号 id
+  // 每轴当前显示的三格符号 id（中间格为结果）
   var reelState = [[], [], []];
   // 每轴最终结果 id
   var finalIds = [null, null, null];
@@ -160,38 +162,44 @@
     return id;
   }
 
-  // 唯一同步渲染函数：输入每轴结果数组，一次性生成每格符号 DOM
+  // 唯一同步渲染函数：输入每轴结果数组，一次性生成整条循环内容条 DOM
+  // 内容条结构：[重复 STRIP_REPEAT 次全部符号]，中间格对齐到 payline
   function renderReels(idsPerReel){
     for(var i=0;i<REEL_COUNT;i++){
       var ids = idsPerReel[i] || [];
       var strip = stripEls[i];
       strip.innerHTML = '';
-      for(var r=0;r<VISIBLE_ROWS;r++){
-        var id = ids[r] || randomId();
-        var cell = document.createElement('div');
-        cell.className = 'sym';
-        cell.setAttribute('data-sym', id);
-        cell.innerHTML = symSvg(id);
-        strip.appendChild(cell);
+      // 循环拼接全部符号，保证首尾无缝
+      for(var rep=0; rep<STRIP_REPEAT; rep++){
+        for(var s=0;s<SYMBOLS.length;s++){
+          var cell = document.createElement('div');
+          cell.className = 'sym';
+          cell.setAttribute('data-sym', SYMBOLS[s].id);
+          cell.innerHTML = symSvg(SYMBOLS[s].id);
+          strip.appendChild(cell);
+        }
       }
+      // 定位：让中间格（结果）落在 payline 中央
+      var midIndex = Math.floor(STRIP_REPEAT/2)*SYMBOLS.length + SYMBOLS.length/2;
+      var offset = midIndex*CELL_H - CELL_H; // 使中间格顶部对齐到 payline 上方一格
+      strip.style.transform = 'translateY(' + (-offset) + 'px)';
+      strip.style.filter = 'none';
     }
   }
 
-  // 兜底检查：每格必须有符号节点，为空则按当前结果重建该格
+  // 兜底检查：每格必须有符号节点，为空则按当前结果重建
   function ensureSymbols(){
     for(var i=0;i<REEL_COUNT;i++){
       var strip = stripEls[i];
       var cells = strip.children;
-      if(cells.length !== VISIBLE_ROWS){
+      if(cells.length < SYMBOLS.length){
         renderReels(reelState);
         return;
       }
-      for(var r=0;r<VISIBLE_ROWS;r++){
+      for(var r=0;r<cells.length;r++){
         var cell = cells[r];
         if(!cell || !cell.firstChild){
-          var id = (reelState[i] && reelState[i][r]) || randomId();
-          if(!reelState[i]) reelState[i] = [];
-          reelState[i][r] = id;
+          var id = (reelState[i] && reelState[i][r % VISIBLE_ROWS]) || randomId();
           cell.className = 'sym';
           cell.setAttribute('data-sym', id);
           cell.innerHTML = symSvg(id);
@@ -244,50 +252,38 @@
     }
   }
 
-  // 逐格切换符号的滚动动画（不使用整体位移复制层）
+  // 整条内容条匀速纵向位移滚动，停轮时减速缓出并回弹对齐到最终结果
   function spinReel(i, duration, onDone){
+    var strip = stripEls[i];
     var start = performance.now();
     var lastTick = 0;
-    var lastSwap = 0;
-    var swapInterval = 70;
+    var totalH = SYMBOLS.length * CELL_H;
+    var baseOffset = 0;
+    var speed = 900; // px/s
+    var pos = 0;
     function frame(now){
       var t = Math.min(1, (now - start) / duration);
-      // 缓停：越接近结束切换越慢
+      // 缓出：越接近结束越慢
       var ease = 1 - Math.pow(1 - t, 3);
-      var interval = swapInterval + ease * 260;
-      if(now - lastSwap >= interval){
-        lastSwap = now;
-        var ids = [randomId(), randomId(), randomId()];
-        reelState[i] = ids;
-        var strip = stripEls[i];
-        strip.innerHTML = '';
-        for(var r=0;r<VISIBLE_ROWS;r++){
-          var cell = document.createElement('div');
-          cell.className = 'sym';
-          cell.setAttribute('data-sym', ids[r]);
-          cell.innerHTML = symSvg(ids[r]);
-          strip.appendChild(cell);
-        }
-        ensureSymbols();
-        if(now - lastTick > 70){ lastTick = now; soundSpinTick(); }
-      }
+      var currentSpeed = speed * (1 - ease*0.85);
+      pos += currentSpeed * (1/60);
+      // 循环位移
+      var y = -(pos % totalH);
+      strip.style.transform = 'translateY(' + y + 'px)';
+      // 速度感：轻微纵向模糊
+      var blur = Math.min(2.5, currentSpeed/400);
+      strip.style.filter = blur > 0.3 ? 'blur(0 ' + blur.toFixed(2) + 'px)' : 'none';
+      if(now - lastTick > 70){ lastTick = now; soundSpinTick(); }
       if(t < 1){
         requestAnimationFrame(frame);
       } else {
+        // 停轮：回弹对齐到最终结果符号
         var finalId = randomId();
         finalIds[i] = finalId;
-        // 停轮后用最终结果重新渲染三格（中间格为结果）
         var ids2 = [randomId(), finalId, randomId()];
         reelState[i] = ids2;
-        var strip2 = stripEls[i];
-        strip2.innerHTML = '';
-        for(var r2=0;r2<VISIBLE_ROWS;r2++){
-          var cell2 = document.createElement('div');
-          cell2.className = 'sym';
-          cell2.setAttribute('data-sym', ids2[r2]);
-          cell2.innerHTML = symSvg(ids2[r2]);
-          strip2.appendChild(cell2);
-        }
+        // 重建内容条并定位到结果
+        renderReels(reelState);
         ensureSymbols();
         soundStop();
         onDone();
