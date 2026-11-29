@@ -6,9 +6,8 @@
 <title>像素老虎机 — 深夜游戏厅</title>
 <link rel="stylesheet" href="../css/style.css">
 <style>
-.slot-stage{position:relative}
-.slot-machine{max-width:520px;margin:0 auto;padding:18px;border-radius:20px;background:linear-gradient(180deg,#241d44,#120f22);border:1px solid var(--line);box-shadow:inset 0 0 40px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.03)}
-.reels{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:12px;border-radius:16px;background:#07060f;border:1px solid var(--line);box-shadow:inset 0 0 30px rgba(0,0,0,.8)}
+.slot-machine{max-width:520px;margin:0 auto;padding:18px;border-radius:20px;background:linear-gradient(180deg,#241d44,#120f22);border:1px solid var(--line);box-shadow:inset 0 0 40px rgba(0,0,0,.6)}
+.reels{position:relative;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:12px;border-radius:16px;background:#07060f;border:1px solid var(--line);box-shadow:inset 0 0 30px rgba(0,0,0,.8)}
 .reel{position:relative;height:210px;overflow:hidden;border-radius:12px;background:linear-gradient(180deg,#0d0b1a,#151228 50%,#0d0b1a);border:1px solid rgba(140,130,200,.22)}
 .reel::before,.reel::after{content:"";position:absolute;left:0;right:0;height:34px;z-index:3;pointer-events:none}
 .reel::before{top:0;background:linear-gradient(180deg,rgba(7,6,15,.95),transparent)}
@@ -71,7 +70,7 @@
       <button class="btn ghost" id="resetBtn">重置余额</button>
     </div>
     <p class="slot-msg" id="msg">选择下注档位，点击“开始”</p>
-    <div style="text-align:center"><button class="sound-toggle on" id="soundBtn">🔊 音效：开</button></div>
+    <div style="text-align:center"><button class="sound-toggle" id="soundBtn">🔇 音效：关</button></div>
   </div>
   <div class="pay-table">
     <div class="board"><table>
@@ -79,47 +78,36 @@
       <tbody id="payBody"></tbody>
     </table></div>
   </div>
-  <p class="note">中奖金额 = 下注 × 倍数。三同符号最赚，两同符号保底回本。</p>
+  <p class="note">中奖金额 = 下注 × 倍数。三同符号最赚，两同符号保底回本。空格键也能开始。</p>
 </div>
 </main>
 <footer class="footer"><div class="wrap">深夜游戏厅 · 像素老虎机</div></footer>
 <script src="../js/common.js"></script>
 <script>
 (function(){
-  // ===== 配置：符号与赔率 =====
-  // 每个符号用内联 SVG 像素图标绘制，不依赖外部图片
   var SYMBOLS = [
-    { id:'cherry', name:'樱桃', weight:6, svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="6" y="2" width="2" height="4" fill="#4ade80"/><rect x="8" y="3" width="2" height="3" fill="#22c55e"/><rect x="3" y="8" width="4" height="4" fill="#ef4444"/><rect x="4" y="7" width="2" height="1" fill="#f87171"/><rect x="9" y="9" width="4" height="4" fill="#ef4444"/><rect x="10" y="8" width="2" height="1" fill="#f87171"/><rect x="6" y="6" width="1" height="3" fill="#22c55e"/><rect x="9" y="7" width="1" height="3" fill="#22c55e"/></svg>' },
-    { id:'lemon', name:'柠檬', weight:6, svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="4" y="4" width="8" height="8" fill="#facc15"/><rect x="5" y="3" width="6" height="1" fill="#fde047"/><rect x="5" y="12" width="6" height="1" fill="#eab308"/><rect x="3" y="5" width="1" height="6" fill="#fde047"/><rect x="12" y="5" width="1" height="6" fill="#eab308"/><rect x="6" y="6" width="2" height="2" fill="#fef9c3"/></svg>' },
-    { id:'bell', name:'铃铛', weight:4, svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="6" y="2" width="4" height="2" fill="#facc15"/><rect x="4" y="4" width="8" height="6" fill="#f59e0b"/><rect x="3" y="10" width="10" height="2" fill="#d97706"/><rect x="7" y="12" width="2" height="2" fill="#facc15"/><rect x="5" y="5" width="2" height="2" fill="#fde68a"/></svg>' },
-    { id:'star', name:'星星', weight:3, svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="3" fill="#fde047"/><rect x="5" y="4" width="6" height="2" fill="#facc15"/><rect x="2" y="6" width="12" height="2" fill="#facc15"/><rect x="4" y="8" width="8" height="2" fill="#eab308"/><rect x="3" y="10" width="3" height="3" fill="#facc15"/><rect x="10" y="10" width="3" height="3" fill="#facc15"/><rect x="6" y="6" width="4" height="2" fill="#fef9c3"/></svg>' },
-    { id:'seven', name:'7', weight:2, svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="3" y="2" width="10" height="3" fill="#f472b6"/><rect x="9" y="5" width="3" height="3" fill="#ec4899"/><rect x="7" y="8" width="3" height="3" fill="#ec4899"/><rect x="6" y="11" width="3" height="3" fill="#db2777"/><rect x="4" y="3" width="2" height="1" fill="#fbcfe8"/></svg>' },
-    { id:'bar', name:'BAR', weight:2, svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="1" y="5" width="14" height="6" fill="#0f172a"/><rect x="2" y="6" width="12" height="4" fill="#38bdf8"/><rect x="3" y="7" width="2" height="2" fill="#e0f2fe"/><rect x="7" y="7" width="2" height="2" fill="#e0f2fe"/><rect x="11" y="7" width="2" height="2" fill="#e0f2fe"/></svg>' }
+    { id:'cherry', name:'樱桃', svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="6" y="2" width="2" height="4" fill="#4ade80"/><rect x="8" y="3" width="2" height="3" fill="#22c55e"/><rect x="3" y="8" width="4" height="4" fill="#ef4444"/><rect x="4" y="7" width="2" height="1" fill="#f87171"/><rect x="9" y="9" width="4" height="4" fill="#ef4444"/><rect x="10" y="8" width="2" height="1" fill="#f87171"/><rect x="6" y="6" width="1" height="3" fill="#22c55e"/><rect x="9" y="7" width="1" height="3" fill="#22c55e"/></svg>' },
+    { id:'lemon', name:'柠檬', svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="4" y="4" width="8" height="8" fill="#facc15"/><rect x="5" y="3" width="6" height="1" fill="#fde047"/><rect x="5" y="12" width="6" height="1" fill="#eab308"/><rect x="3" y="5" width="1" height="6" fill="#fde047"/><rect x="12" y="5" width="1" height="6" fill="#eab308"/><rect x="6" y="6" width="2" height="2" fill="#fef9c3"/></svg>' },
+    { id:'bell', name:'铃铛', svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="6" y="2" width="4" height="2" fill="#facc15"/><rect x="4" y="4" width="8" height="6" fill="#f59e0b"/><rect x="3" y="10" width="10" height="2" fill="#d97706"/><rect x="7" y="12" width="2" height="2" fill="#facc15"/><rect x="5" y="5" width="2" height="2" fill="#fde68a"/></svg>' },
+    { id:'star', name:'星星', svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="7" y="1" width="2" height="3" fill="#fde047"/><rect x="5" y="4" width="6" height="2" fill="#facc15"/><rect x="2" y="6" width="12" height="2" fill="#facc15"/><rect x="4" y="8" width="8" height="2" fill="#eab308"/><rect x="3" y="10" width="3" height="3" fill="#facc15"/><rect x="10" y="10" width="3" height="3" fill="#facc15"/><rect x="6" y="6" width="4" height="2" fill="#fef9c3"/></svg>' },
+    { id:'seven', name:'7', svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="3" y="2" width="10" height="3" fill="#f472b6"/><rect x="9" y="5" width="3" height="3" fill="#ec4899"/><rect x="7" y="8" width="3" height="3" fill="#ec4899"/><rect x="6" y="11" width="3" height="3" fill="#db2777"/><rect x="4" y="3" width="2" height="1" fill="#fbcfe8"/></svg>' },
+    { id:'bar', name:'BAR', svg:'<svg viewBox="0 0 16 16" shape-rendering="crispEdges"><rect x="1" y="5" width="14" height="6" fill="#0f172a"/><rect x="2" y="6" width="12" height="4" fill="#38bdf8"/><rect x="3" y="7" width="2" height="2" fill="#e0f2fe"/><rect x="7" y="7" width="2" height="2" fill="#e0f2fe"/><rect x="11" y="7" width="2" height="2" fill="#e0f2fe"/></svg>' }
   ];
-
-  // 三同符号赔率
   var TRIPLE_PAY = { seven:50, bar:30, star:20, bell:12, lemon:8, cherry:6 };
-  // 两同符号赔率（任意两同）
   var DOUBLE_PAY = 2;
-  // 特定组合小奖：三条滚轮各一个，顺序无关
   var SPECIAL = [
     { set:['cherry','lemon','bell'], pay:3, label:'樱桃 + 柠檬 + 铃铛' },
     { set:['star','seven','bar'], pay:5, label:'星星 + 7 + BAR' }
   ];
-
   var START_BALANCE = 1000;
   var BETS = [10, 25, 50, 100];
   var REEL_COUNT = 3;
-  var VISIBLE = 3;
-  var SYM_H = 70; // 与 CSS .sym 高度一致（桌面）
 
-  // ===== 状态 =====
   var balance = START_BALANCE;
   var bet = BETS[0];
   var spinning = false;
-  var soundOn = true;
-  var strips = [];
-  var positions = [0,0,0]; // 每条滚轮当前偏移（像素）
+  var soundOn = false;
+  var positions = [0,0,0];
   var results = [null,null,null];
 
   var balanceEl = document.getElementById('balance');
@@ -132,7 +120,6 @@
   var stage = document.getElementById('stage');
   var reelEls = [document.getElementById('strip0'), document.getElementById('strip1'), document.getElementById('strip2')];
 
-  // ===== 音效（WebAudio 合成，无外部资源） =====
   var audioCtx = null;
   function ensureAudio(){
     if(!audioCtx){
@@ -158,46 +145,36 @@
   function soundWin(){ beep(660,0.12,'square',0.07); setTimeout(function(){beep(880,0.12,'square',0.07);},110); setTimeout(function(){beep(1320,0.2,'square',0.07);},220); }
   function soundLose(){ beep(200,0.18,'sawtooth',0.05); }
 
-  // ===== 构建滚轮 =====
   function buildStrip(el){
-    // 生成足够长的符号序列，保证滚动时无缝
-    var seq = [];
-    for(var i=0;i<24;i++){
-      seq.push(SYMBOLS[Math.floor(Math.random()*SYMBOLS.length)]);
-    }
     el.innerHTML = '';
-    seq.forEach(function(sym){
+    for(var i=0;i<24;i++){
+      var sym = SYMBOLS[Math.floor(Math.random()*SYMBOLS.length)];
       var d = document.createElement('div');
       d.className = 'sym';
       d.innerHTML = sym.svg;
       el.appendChild(d);
-    });
-    return seq;
+    }
   }
 
   function symHeight(){
-    // 根据实际渲染高度自适应（移动端 .sym 高度变小）
     var first = reelEls[0].querySelector('.sym');
-    return first ? first.offsetHeight : SYM_H;
+    return first ? first.offsetHeight : 70;
   }
 
   function setStripOffset(i, offset){
     reelEls[i].style.transform = 'translateY(' + (-offset) + 'px)';
   }
 
-  // 初始化：每条滚轮随机初始位置，让中间行显示随机符号
   function initReels(){
     var h = symHeight();
     for(var i=0;i<REEL_COUNT;i++){
       buildStrip(reelEls[i]);
-      // 让中间可见行落在某个符号上
       var startIdx = Math.floor(Math.random()*20);
       positions[i] = startIdx * h;
       setStripOffset(i, positions[i]);
     }
   }
 
-  // ===== 下注档位 =====
   function buildBets(){
     betRow.innerHTML = '';
     BETS.forEach(function(b){
@@ -216,7 +193,6 @@
     });
   }
 
-  // ===== 赔率表 =====
   function symSvg(id){
     for(var i=0;i<SYMBOLS.length;i++) if(SYMBOLS[i].id===id) return SYMBOLS[i].svg;
     return '';
@@ -224,13 +200,10 @@
   function buildPayTable(){
     var body = document.getElementById('payBody');
     var rows = '';
-    // 三同
     SYMBOLS.slice().sort(function(a,b){ return TRIPLE_PAY[b.id]-TRIPLE_PAY[a.id]; }).forEach(function(s){
       rows += '<tr><td><div class="symcell">'+s.svg+s.svg+s.svg+'</div></td><td>三个 '+s.name+'</td><td class="mult">×'+TRIPLE_PAY[s.id]+'</td></tr>';
     });
-    // 两同
     rows += '<tr><td><div class="symcell">'+symSvg('cherry')+symSvg('cherry')+'</div></td><td>任意两个相同符号</td><td class="mult">×'+DOUBLE_PAY+'</td></tr>';
-    // 特定组合
     SPECIAL.forEach(function(sp){
       var icons = sp.set.map(function(id){ return symSvg(id); }).join('');
       rows += '<tr><td><div class="symcell">'+icons+'</div></td><td>'+sp.label+'</td><td class="mult">×'+sp.pay+'</td></tr>';
@@ -238,10 +211,7 @@
     body.innerHTML = rows;
   }
 
-  // ===== 余额与按钮状态 =====
-  function updateBalance(){
-    balanceEl.textContent = balance;
-  }
+  function updateBalance(){ balanceEl.textContent = balance; }
   function updateSpinState(){
     if(spinning){ spinBtn.disabled = true; return; }
     if(balance < bet){
@@ -253,27 +223,23 @@
     }
   }
 
-  // ===== 旋转动画：加速 → 匀速 → 减速 =====
   function spinReel(i, duration, onDone){
     var h = symHeight();
     var start = performance.now();
     var startPos = positions[i];
-    var totalDist = h * (18 + i*4); // 每条滚轮转的圈数不同
+    var totalDist = h * (18 + i*4);
     var accel = 0.18, decel = 0.35;
     var lastTick = 0;
     function frame(now){
       var t = Math.min(1, (now - start) / duration);
       var eased;
       if(t < accel){
-        // 加速段：二次曲线
         var k = t / accel;
         eased = 0.5 * k * k * accel;
       } else if(t < 1 - decel){
-        // 匀速段
         var k2 = (t - accel) / (1 - accel - decel);
         eased = 0.5 * accel + k2 * (1 - accel - decel);
       } else {
-        // 减速段：缓出
         var k3 = (t - (1 - decel)) / decel;
         var easeOut = 1 - Math.pow(1 - k3, 3);
         eased = 0.5 * accel + (1 - accel - decel) + easeOut * decel;
@@ -281,16 +247,13 @@
       var pos = startPos + totalDist * eased;
       positions[i] = pos;
       setStripOffset(i, pos);
-      // 转动音效
       if(now - lastTick > 70){ lastTick = now; soundSpinTick(); }
       if(t < 1){
         requestAnimationFrame(frame);
       } else {
-        // 对齐到符号格，确定最终符号
         var idx = Math.round(pos / h);
         positions[i] = idx * h;
         setStripOffset(i, positions[i]);
-        // 中间可见符号 = 索引 idx+1（因为顶部有 1 个可见）
         var symEls = reelEls[i].querySelectorAll('.sym');
         var midIdx = (idx + 1) % symEls.length;
         results[i] = symEls[midIdx].innerHTML;
@@ -301,40 +264,31 @@
     requestAnimationFrame(frame);
   }
 
-  // ===== 判定中奖 =====
   function symbolIdFromSvg(svg){
-    for(var i=0;i<SYMBOLS.length;i++){
-      if(SYMBOLS[i].svg === svg) return SYMBOLS[i].id;
-    }
-    return null;
-  }
-
-  function judge(ids){
-    // 三同
-    if(ids[0] === ids[1] && ids[1] === ids[2]){
-      var pay = TRIPLE_PAY[ids[0]] || 0;
-      if(pay > 0) return { mult: pay, type:'triple', label:'三个 '+nameOf(ids[0]) };
-    }
-    // 特定组合（顺序无关）
-    var sorted = ids.slice().sort().join(',');
-    for(var i=0;i<SPECIAL.length;i++){
-      var sp = SPECIAL[i];
-      if(sp.set.slice().sort().join(',') === sorted){
-        return { mult: sp.pay, type:'special', label: sp.label };
-      }
-    }
-    // 两同
-    if(ids[0] === ids[1] || ids[1] === ids[2] || ids[0] === ids[2]){
-      return { mult: DOUBLE_PAY, type:'double', label:'两个相同符号' };
-    }
+    for(var i=0;i<SYMBOLS.length;i++) if(SYMBOLS[i].svg === svg) return SYMBOLS[i].id;
     return null;
   }
   function nameOf(id){
     for(var i=0;i<SYMBOLS.length;i++) if(SYMBOLS[i].id===id) return SYMBOLS[i].name;
     return id;
   }
+  function judge(ids){
+    if(ids[0] === ids[1] && ids[1] === ids[2]){
+      var pay = TRIPLE_PAY[ids[0]] || 0;
+      if(pay > 0) return { mult: pay, label:'三个 '+nameOf(ids[0]) };
+    }
+    var sorted = ids.slice().sort().join(',');
+    for(var i=0;i<SPECIAL.length;i++){
+      if(SPECIAL[i].set.slice().sort().join(',') === sorted){
+        return { mult: SPECIAL[i].pay, label: SPECIAL[i].label };
+      }
+    }
+    if(ids[0] === ids[1] || ids[1] === ids[2] || ids[0] === ids[2]){
+      return { mult: DOUBLE_PAY, label:'两个相同符号' };
+    }
+    return null;
+  }
 
-  // ===== 飘字 =====
   function floatScore(text){
     var el = document.createElement('div');
     el.className = 'float-score';
@@ -343,23 +297,17 @@
     setTimeout(function(){ if(el.parentNode) el.parentNode.removeChild(el); }, 1200);
   }
 
-  // ===== 主流程 =====
   function spin(){
     if(spinning) return;
-    if(balance < bet){
-      updateSpinState();
-      return;
-    }
+    if(balance < bet){ updateSpinState(); return; }
     spinning = true;
     balance -= bet;
     updateBalance();
     spinBtn.disabled = true;
     msgEl.className = 'slot-msg';
     msgEl.textContent = '滚轮转动中…';
-    // 清除高亮
     Array.prototype.forEach.call(document.querySelectorAll('.reel'), function(r){ r.classList.remove('win'); });
     results = [null,null,null];
-
     var doneCount = 0;
     var durations = [1400, 1800, 2200];
     for(var i=0;i<REEL_COUNT;i++){
@@ -380,7 +328,6 @@
       var amount = bet * win.mult;
       balance += amount;
       updateBalance();
-      // 高亮对应滚轮
       Array.prototype.forEach.call(reels, function(r){ r.classList.add('win'); });
       msgEl.className = 'slot-msg win';
       msgEl.textContent = '🎉 ' + win.label + '！赢得 ' + amount + '（×' + win.mult + '）';
@@ -404,7 +351,6 @@
     updateSpinState();
   }
 
-  // ===== 事件绑定 =====
   spinBtn.addEventListener('click', spin);
   resetBtn.addEventListener('click', resetBalance);
   soundBtn.addEventListener('click', function(){
@@ -414,7 +360,6 @@
     if(soundOn) beep(660, 0.08, 'square', 0.05);
   });
 
-  // 空格键开始
   document.addEventListener('keydown', function(e){
     if(e.code === 'Space' || e.key === ' '){
       e.preventDefault();
@@ -422,19 +367,16 @@
     }
   });
 
-  // ===== 初始化 =====
   buildBets();
   buildPayTable();
   updateBalance();
   betShowEl.textContent = bet;
-  // 等布局完成后再初始化滚轮，确保能取到实际符号高度
   requestAnimationFrame(function(){
     initReels();
     updateSpinState();
   });
   window.addEventListener('resize', function(){
     if(spinning) return;
-    // 尺寸变化后重新对齐
     var h = symHeight();
     for(var i=0;i<REEL_COUNT;i++){
       positions[i] = Math.round(positions[i] / h) * h;
