@@ -13,14 +13,14 @@
 .range-tip{color:var(--muted);font-size:14px;margin:0 0 12px}
 </style></head><body>
 <header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a><a class="on" href="guess.html">猜数字</a><a href="racing.html">赛车</a></nav></div></header>
-<main class="wrap"><div class="game-head"><div><h1>🔮 猜数字</h1><p>我心里想了一个 1–100 的整数，你有 7 次机会猜中。每次都会告诉你“大了”还是“小了”，用二分法最稳。猜中越早，得分越高。</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<main class="wrap"><div class="game-head"><div><h1>🔮 猜数字</h1><p>7 次机会猜中 1–100</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
 <div class="stage"><div class="hud"><span id="score">剩余机会：7</span><span id="best">最高分：0</span></div>
 <p class="range-tip" id="rangeTip">当前范围：1 – 100</p>
 <div class="guess-row"><input id="guessInput" type="number" min="1" max="100" inputmode="numeric" placeholder="输入 1–100" autocomplete="off"><button id="guessBtn">猜！</button></div>
 <div class="hint" id="hint">输入一个数字，按回车或点“猜！”</div>
 <div class="history" id="history"></div>
-<div class="controls"><button class="btn" id="start">重新开始</button></div><p class="note">得分 = 猜中时剩余机会 × 100，7 次内没猜中就是 0 分。</p></div></main>
-<footer class="footer"><div class="wrap">深夜游戏厅 · 猜数字</div></footer>
+<div class="controls"><button class="btn" id="start">重新开始</button></div><p class="note">剩余机会 × 100 = 得分</p></div></main>
+<footer class="footer"><div class="wrap">深夜游戏厅</div></footer>
 <script src="../js/common.js"></script>
 <script>
 (function(){

@@ -33,7 +33,7 @@
 <body>
 <header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a><a href="guess.html">猜数字</a><a href="racing.html">赛车</a><a class="on" href="parachute.html">跳伞</a></nav></div></header>
 <main class="wrap">
-<div class="game-head"><div><h1>🪂 高空跳伞</h1><p>从高空自由落体，乘数随时间不断上涨。按空格或点“开伞”锁定当前乘数安全落地；犹豫太久直接摔地，本局归零。贪心与时机，你选哪个？</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="game-head"><div><h1>🪂 高空跳伞</h1><p>空格 / 开伞按钮锁定乘数</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
 <div class="stage">
   <div class="hud"><span id="score">本局得分：0</span><span id="best">最高分：0</span></div>
   <div class="para-stage" id="stage">
@@ -52,10 +52,10 @@
     <button class="btn" id="chuteBtn" disabled>🪂 开伞</button>
     <button class="btn ghost" id="restartBtn">重新开始</button>
   </div>
-  <p class="para-hint">键盘：空格开伞 · 手机：点“开伞”按钮。开伞后约 1 秒飘降落地结算。</p>
+  <p class="para-hint">空格开伞</p>
 </div>
 </main>
-<footer class="footer"><div class="wrap">深夜游戏厅 · 高空跳伞</div></footer>
+<footer class="footer"><div class="wrap">深夜游戏厅</div></footer>
 <script src="../js/common.js"></script>
 <script>
 (function(){
