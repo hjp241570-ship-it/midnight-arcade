@@ -104,15 +104,15 @@
   var REEL_COUNT = 3;
   var VISIBLE_ROWS = 3;
   var CELL_H = 70;
-  var STRIP_REPEAT = 3; // 内容条循环拼接次数，保证首尾无缝
+  var STRIP_REPEAT = 3;
+  var SYM_COUNT = SYMBOLS.length;
+  var LOOP_H = SYM_COUNT * CELL_H;
 
   var balance = START_BALANCE;
   var bet = BETS[0];
   var spinning = false;
   var soundOn = false;
-  // 每轴当前显示的三格符号 id（中间格为结果）
   var reelState = [[], [], []];
-  // 每轴最终结果 id
   var finalIds = [null, null, null];
 
   var balanceEl = document.getElementById('balance');
@@ -124,6 +124,8 @@
   var betRow = document.getElementById('betRow');
   var stage = document.getElementById('stage');
   var stripEls = [document.getElementById('strip0'), document.getElementById('strip1'), document.getElementById('strip2')];
+  var reelEls = [];
+  Array.prototype.forEach.call(document.querySelectorAll('.reel'), function(r){ reelEls.push(r); });
 
   var audioCtx = null;
   function ensureAudio(){
@@ -154,52 +156,65 @@
     return SYMBOLS[Math.floor(Math.random()*SYMBOLS.length)].id;
   }
   function symSvg(id){
-    for(var i=0;i<SYMBOLS.length;i++) if(SYMBOLS[i].id===id) return SYMBOLS[i].svg;
+    for(var i=0;i<SYM_COUNT;i++) if(SYMBOLS[i].id===id) return SYMBOLS[i].svg;
     return SYMBOLS[0].svg;
   }
   function nameOf(id){
-    for(var i=0;i<SYMBOLS.length;i++) if(SYMBOLS[i].id===id) return SYMBOLS[i].name;
+    for(var i=0;i<SYM_COUNT;i++) if(SYMBOLS[i].id===id) return SYMBOLS[i].name;
     return id;
   }
 
-  // 唯一同步渲染函数：输入每轴结果数组，一次性生成整条循环内容条 DOM
-  // 内容条结构：[重复 STRIP_REPEAT 次全部符号]，中间格对齐到 payline
+  // 同步构建整条循环内容条（只做一次，滚动期间不再重建 DOM）
+  function buildStrip(i){
+    var strip = stripEls[i];
+    strip.innerHTML = '';
+    for(var rep=0; rep<STRIP_REPEAT; rep++){
+      for(var s=0;s<SYM_COUNT;s++){
+        var cell = document.createElement('div');
+        cell.className = 'sym';
+        cell.setAttribute('data-sym', SYMBOLS[s].id);
+        cell.innerHTML = SYMBOLS[s].svg;
+        strip.appendChild(cell);
+      }
+    }
+  }
+
+  // 计算某轴结果符号在内容条中的索引（中间重复段），并返回对齐到 payline 的位移
+  function alignOffsetFor(i, resultId){
+    var idx = -1;
+    for(var s=0;s<SYM_COUNT;s++){ if(SYMBOLS[s].id===resultId){ idx = s; break; } }
+    if(idx < 0) idx = 0;
+    var midRep = Math.floor(STRIP_REPEAT/2);
+    var cellIndex = midRep*SYM_COUNT + idx;
+    // 让该格中心落在 payline 中心：payline 高 CELL_H，位于容器垂直中央
+    var reelH = CELL_H * VISIBLE_ROWS;
+    var centerY = reelH/2;
+    var cellCenter = cellIndex*CELL_H + CELL_H/2;
+    return centerY - cellCenter;
+  }
+
+  // 同步渲染：按各轴结果数组定位内容条，不重建 DOM
   function renderReels(idsPerReel){
     for(var i=0;i<REEL_COUNT;i++){
-      var ids = idsPerReel[i] || [];
       var strip = stripEls[i];
-      strip.innerHTML = '';
-      // 循环拼接全部符号，保证首尾无缝
-      for(var rep=0; rep<STRIP_REPEAT; rep++){
-        for(var s=0;s<SYMBOLS.length;s++){
-          var cell = document.createElement('div');
-          cell.className = 'sym';
-          cell.setAttribute('data-sym', SYMBOLS[s].id);
-          cell.innerHTML = symSvg(SYMBOLS[s].id);
-          strip.appendChild(cell);
-        }
-      }
-      // 定位：让中间格（结果）落在 payline 中央
-      var midIndex = Math.floor(STRIP_REPEAT/2)*SYMBOLS.length + SYMBOLS.length/2;
-      var offset = midIndex*CELL_H - CELL_H; // 使中间格顶部对齐到 payline 上方一格
-      strip.style.transform = 'translateY(' + (-offset) + 'px)';
+      if(strip.children.length !== SYM_COUNT*STRIP_REPEAT) buildStrip(i);
+      var resultId = (idsPerReel[i] && idsPerReel[i][1]) || randomId();
+      var offset = alignOffsetFor(i, resultId);
+      strip.style.transform = 'translateY(' + offset + 'px)';
       strip.style.filter = 'none';
     }
   }
 
-  // 兜底检查：每格必须有符号节点，为空则按当前结果重建
+  // 每帧兜底：任何空格立即按当前结果重建
   function ensureSymbols(){
     for(var i=0;i<REEL_COUNT;i++){
       var strip = stripEls[i];
       var cells = strip.children;
-      if(cells.length < SYMBOLS.length){
-        renderReels(reelState);
-        return;
-      }
+      if(cells.length !== SYM_COUNT*STRIP_REPEAT){ buildStrip(i); }
       for(var r=0;r<cells.length;r++){
         var cell = cells[r];
         if(!cell || !cell.firstChild){
-          var id = (reelState[i] && reelState[i][r % VISIBLE_ROWS]) || randomId();
+          var id = SYMBOLS[r % SYM_COUNT].id;
           cell.className = 'sym';
           cell.setAttribute('data-sym', id);
           cell.innerHTML = symSvg(id);
@@ -252,41 +267,47 @@
     }
   }
 
-  // 整条内容条匀速纵向位移滚动，停轮时减速缓出并回弹对齐到最终结果
-  function spinReel(i, duration, onDone){
+  // 单轴滚动：只位移整条内容，停轮时缓出并回弹对齐到本轴结果
+  function spinReel(i, duration, resultId, onDone){
     var strip = stripEls[i];
     var start = performance.now();
     var lastTick = 0;
-    var totalH = SYMBOLS.length * CELL_H;
-    var baseOffset = 0;
-    var speed = 900; // px/s
+    var speed = 900;
     var pos = 0;
+    var targetOffset = alignOffsetFor(i, resultId);
     function frame(now){
       var t = Math.min(1, (now - start) / duration);
-      // 缓出：越接近结束越慢
       var ease = 1 - Math.pow(1 - t, 3);
       var currentSpeed = speed * (1 - ease*0.85);
       pos += currentSpeed * (1/60);
-      // 循环位移
-      var y = -(pos % totalH);
-      strip.style.transform = 'translateY(' + y + 'px)';
-      // 速度感：轻微纵向模糊
-      var blur = Math.min(2.5, currentSpeed/400);
-      strip.style.filter = blur > 0.3 ? 'blur(0 ' + blur.toFixed(2) + 'px)' : 'none';
-      if(now - lastTick > 70){ lastTick = now; soundSpinTick(); }
+      var y = -(pos % LOOP_H);
       if(t < 1){
+        strip.style.transform = 'translateY(' + y + 'px)';
+        var blur = Math.min(2.5, currentSpeed/400);
+        strip.style.filter = blur > 0.3 ? 'blur(0 ' + blur.toFixed(2) + 'px)' : 'none';
+        if(now - lastTick > 70){ lastTick = now; soundSpinTick(); }
+        ensureSymbols();
         requestAnimationFrame(frame);
       } else {
-        // 停轮：回弹对齐到最终结果符号
-        var finalId = randomId();
-        finalIds[i] = finalId;
-        var ids2 = [randomId(), finalId, randomId()];
-        reelState[i] = ids2;
-        // 重建内容条并定位到结果
-        renderReels(reelState);
-        ensureSymbols();
-        soundStop();
-        onDone();
+        // 回弹对齐：从当前位移平滑过渡到目标对齐位移
+        var fromY = y;
+        var toY = targetOffset;
+        var t0 = performance.now();
+        var dur = 220;
+        (function settle(n){
+          var p = Math.min(1, (n - t0)/dur);
+          var e = 1 - Math.pow(1 - p, 3);
+          var cur = fromY + (toY - fromY)*e;
+          strip.style.transform = 'translateY(' + cur + 'px)';
+          strip.style.filter = 'none';
+          ensureSymbols();
+          if(p < 1){ requestAnimationFrame(settle); }
+          else {
+            strip.style.transform = 'translateY(' + toY + 'px)';
+            soundStop();
+            onDone();
+          }
+        })(t0);
       }
     }
     requestAnimationFrame(frame);
@@ -326,13 +347,16 @@
     spinBtn.disabled = true;
     msgEl.className = 'slot-msg';
     msgEl.textContent = '滚轮转动中…';
-    Array.prototype.forEach.call(document.querySelectorAll('.reel'), function(r){ r.classList.remove('win'); });
+    reelEls.forEach(function(r){ r.classList.remove('win'); });
     finalIds = [null,null,null];
+    // 三轴各自独立生成结果，互不共用
+    var results = [randomId(), randomId(), randomId()];
     var doneCount = 0;
     var durations = [1400, 1800, 2200];
     for(var i=0;i<REEL_COUNT;i++){
       (function(idx){
-        spinReel(idx, durations[idx], function(){
+        spinReel(idx, durations[idx], results[idx], function(){
+          finalIds[idx] = results[idx];
           doneCount++;
           if(doneCount === REEL_COUNT) finish();
         });
@@ -341,11 +365,11 @@
   }
 
   function finish(){
-    // 停轮后按最终结果数组重新渲染三轴
     var ids = finalIds.slice();
     for(var i=0;i<REEL_COUNT;i++){
       if(!ids[i]) ids[i] = randomId();
     }
+    // 按各轴自己的结果重建状态并同步渲染
     for(var j=0;j<REEL_COUNT;j++){
       var mid = ids[j];
       var top = randomId();
@@ -356,12 +380,11 @@
     ensureSymbols();
 
     var win = judge(ids);
-    var reels = document.querySelectorAll('.reel');
     if(win){
       var amount = bet * win.mult;
       balance += amount;
       updateBalance();
-      Array.prototype.forEach.call(reels, function(r){ r.classList.add('win'); });
+      reelEls.forEach(function(r){ r.classList.add('win'); });
       msgEl.className = 'slot-msg win';
       msgEl.textContent = '🎉 ' + win.label + '！赢得 ' + amount + '（×' + win.mult + '）';
       floatScore('+' + amount);
@@ -405,9 +428,10 @@
   updateBalance();
   betShowEl.textContent = bet;
 
-  // 初始态：用同步渲染函数一次性生成符号
+  // 初始态：同步构建内容条并渲染
   for(var i=0;i<REEL_COUNT;i++){
     reelState[i] = [randomId(), randomId(), randomId()];
+    buildStrip(i);
   }
   renderReels(reelState);
   ensureSymbols();
