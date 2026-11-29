@@ -25,7 +25,7 @@ function setup(t, replies) {
     return reply instanceof Response ? reply : Response.json({ choices: [reply] });
   });
   return {
-    run: () => evolveSite({ siteDir, prompt: "更新游戏站", apiKey: "fixture-key" }),
+    run: (prompt = "更新游戏站") => evolveSite({ siteDir, prompt, apiKey: "fixture-key" }),
     path: (name) => path.join(siteDir, name),
     read: (name) => fs.readFileSync(path.join(siteDir, name), "utf8"),
     requests,
@@ -184,6 +184,31 @@ test("a completed response with invalid JSON retries without raising the token c
   assert.deepEqual(f.requests.map(({ max_tokens }) => max_tokens), [8192, 8192]);
   assert.match(f.warnings[0], /invalid JSON/);
   assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
+});
+
+test("brief DeepSeek rate limits permit one retry and longer limits stop immediately", async (t) => {
+  const f = setup(t, [
+    new Response(null, { status: 429, headers: { "Retry-After": "0" } }),
+    response({ "index.html": [{ before: "旧标题", after: "新标题" }] }),
+    new Response(null, { status: 429, headers: { "Retry-After": "30" } }),
+  ]);
+  await f.run();
+  await assert.rejects(f.run(), /HTTP 429/);
+  assert.deepEqual(f.requests.map(({ max_tokens }) => max_tokens), [8192, 8192, 8192]);
+});
+
+test("large files must be included in model context before they can be rewritten", async (t) => {
+  const f = setup(t, [
+    response({ "games/large.html": "内容未提供时禁止替换" }),
+    response({ "games/large.html": [{ before: "OLD", after: "NEW" }] }),
+  ]);
+  const source = "OLD" + "a".repeat(40_000);
+  fs.writeFileSync(f.path("games/large.html"), source, "utf8");
+  await assert.rejects(f.run(), /source omitted/);
+  assert.equal(f.read("games/large.html"), source);
+  assert.match(f.requests[0].messages[1].content, /未提供源码的文件】\n\["games\/large\.html"\]/);
+  await f.run("更新 games/large.html");
+  assert.equal(f.read("games/large.html"), source.replace("OLD", "NEW"));
 });
 
 test("out-of-scope files, hidden files, and deletion of the homepage are rejected", async (t) => {

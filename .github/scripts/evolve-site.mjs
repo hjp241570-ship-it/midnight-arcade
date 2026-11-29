@@ -16,6 +16,7 @@ const systemPrompt = [
   "已有文件的局部修改必须返回 [{\"before\":\"原文\",\"after\":\"替换后\"}]。before 从文件原样复制，含空格和换行，在原文件中只能出现一次。",
   "同一文件可用多条片段，各自匹配原文件且互不重叠。插入内容时以稳定原文作锚点，删除片段时 after 设为空字符串。",
   "新增文件或用户明确要求完整重写的文件，用完整源码字符串。明确删除已有文件时用 null，index.html 不能删除。",
+  "文件清单可能包含未提供源码的文件。禁止猜测它们的原文或重写它们，请在 summary 说明无法完成的修改。",
   "不需要修改时用空对象 files。不要输出 Markdown 围栏。",
   '示例 {"summary":"更新首页标题","files":{"index.html":[{"before":"<title>旧标题</title>","after":"<title>新标题</title>"}]}}',
 ].join("\n");
@@ -30,10 +31,11 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function siteContext(siteDir) {
+function siteContext(siteDir, prompt) {
   const files = Object.create(null);
   const paths = [];
-  let totalBytes = 0;
+  const omitted = [];
+  const sourceFiles = [];
 
   function scan(dir) {
     const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -44,16 +46,26 @@ function siteContext(siteDir) {
       if (!entry.isFile()) continue;
       const rel = path.relative(siteDir, full).split(path.sep).join("/");
       paths.push(rel);
-      if (!/\.(html|css|js|mjs|md|json|svg)$/i.test(rel)) continue;
-      const { size } = fs.statSync(full);
-      if (size > 35 * 1024 || totalBytes + size > 120 * 1024) continue;
-      files[rel] = fs.readFileSync(full, "utf8");
-      totalBytes += size;
+      if (/\.(html|css|js|mjs|md|json|svg)$/i.test(rel)) {
+        const priority = rel === "index.html" ? 0 : prompt.includes(rel) ? 1 : 2;
+        sourceFiles.push({ rel, full, priority });
+      }
     }
   }
 
   scan(siteDir);
-  return [paths, files];
+  let totalBytes = 0;
+  sourceFiles.sort((a, b) => a.priority - b.priority);
+  for (const { rel, full, priority } of sourceFiles) {
+    const { size } = fs.statSync(full);
+    if (size > (priority < 2 ? 80 : 35) * 1024 || totalBytes + size > 120 * 1024) {
+      omitted.push(rel);
+      continue;
+    }
+    files[rel] = fs.readFileSync(full, "utf8");
+    totalBytes += size;
+  }
+  return { paths, files, omitted };
 }
 
 function requestPlan(apiKey, instructions, prompt, maxTokens) {
@@ -78,6 +90,13 @@ function requestPlan(apiKey, instructions, prompt, maxTokens) {
 
 class PlanOutputError extends Error {}
 
+function retryDelay(response) {
+  const header = response.headers.get("Retry-After");
+  if (!header) return response.status === 429 ? null : 3000;
+  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  return Number.isFinite(delay) && delay <= 5000 ? Math.max(0, delay) : null;
+}
+
 function parsePlan(choice) {
   if (choice?.finish_reason !== "stop") throw new Error("DeepSeek did not finish generating a site plan.");
   const content = choice.message?.content;
@@ -99,9 +118,10 @@ async function getSitePlan(apiKey, userPrompt) {
     const { response, data } = await requestPlan(apiKey, systemPrompt, userPrompt + retryHint, maxTokens);
     const canRetry = attempt === 1;
     if (!response.ok) {
-      if (!canRetry || response.status < 500) throw new Error("DeepSeek returned HTTP " + response.status + ".");
+      const delay = canRetry && (response.status === 429 || response.status >= 500) ? retryDelay(response) : null;
+      if (delay === null) throw new Error("DeepSeek returned HTTP " + response.status + ".");
       console.warn("DeepSeek returned HTTP " + response.status + "; retrying once.");
-      await setTimeout(3000);
+      await setTimeout(delay);
       continue;
     }
 
@@ -182,12 +202,13 @@ function replaceFragments(original, edits, rel) {
   return { content: content + original.slice(previousEnd) };
 }
 
-function buildChanges(siteDir, plan) {
+function buildChanges(siteDir, plan, omitted) {
   const changes = new Map();
   const failures = new Map();
   for (const [name, change] of Object.entries(plan.files)) {
     const { rel, target, exists } = fileTarget(siteDir, name);
     if (changes.has(rel)) throw new Error("File is listed more than once: " + rel + ".");
+    if (change !== null && omitted.has(rel)) throw new Error("Site source omitted from the model context: " + rel + ".");
     const original = exists ? fs.readFileSync(target, "utf8") : null;
     let next = change;
     if (change === null) {
@@ -253,18 +274,20 @@ async function repairFragments(apiKey, prompt, plan, failures) {
 }
 
 export async function evolveSite({ siteDir, prompt, apiKey }) {
-  const [paths, files] = siteContext(siteDir);
+  const { paths, files, omitted } = siteContext(siteDir, prompt);
   const userPrompt = [
     "【仓库现有文件列表】", JSON.stringify(paths, null, 2),
     "【现有文件内容】", JSON.stringify(files, null, 2),
+    "【因上下文限制未提供源码的文件】", JSON.stringify(omitted),
     "【用户指令】", prompt,
   ].join("\n");
   const plan = await getSitePlan(apiKey, userPrompt);
-  let { changes, failures } = buildChanges(siteDir, plan);
+  const unreadFiles = new Set(omitted);
+  let { changes, failures } = buildChanges(siteDir, plan, unreadFiles);
   if (failures.size) {
     console.warn("Site fragment validation failed: " + describeFailures(failures));
     const repaired = await repairFragments(apiKey, prompt, plan, failures);
-    ({ changes, failures } = buildChanges(siteDir, repaired));
+    ({ changes, failures } = buildChanges(siteDir, repaired, unreadFiles));
     if (failures.size) throw new Error("Site fragment repair failed: " + describeFailures(failures));
   }
   const summary = (typeof plan.summary === "string" ? plan.summary.replace(/[\r\n]+/g, " ").trim() : "")

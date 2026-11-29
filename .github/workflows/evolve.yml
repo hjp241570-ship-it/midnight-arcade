@@ -1,7 +1,13 @@
 name: Evolve static site
-run-name: ${{ inputs.task_id != '' && format('Telegram {0}', inputs.task_id) || 'Evolve static site' }}
+run-name: ${{ github.event_name == 'push' && 'Verify evolve automation' || (inputs.task_id != '' && format('Telegram {0}', inputs.task_id) || 'Evolve static site') }}
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/**'
+      - '.github/workflows/evolve.yml'
+      - 'commander-worker/src/model-usage.mjs'
   workflow_dispatch:
     inputs:
       prompt:
@@ -16,13 +22,30 @@ on:
 permissions: {}
 
 concurrency:
-  group: midnight-arcade-evolve-main
+  group: ${{ github.event_name == 'workflow_dispatch' && 'midnight-arcade-evolve-main' || 'midnight-arcade-evolve-checks' }}
   queue: max
 
 jobs:
+  verify:
+    name: Verify site automation without model calls
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test .github/scripts/evolve-site.test.mjs commander-worker/test/task-store.test.mjs
+      - run: python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
+      - run: python3 .github/scripts/validate-site.py . .
+
   generate:
     name: Generate and check site changes
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -78,39 +101,8 @@ jobs:
         run: |
           site="$RUNNER_TEMP/evolve-site"
 
-          # 1. 基础完整性检查：确保 index.html 存在且为有效 HTML
-          if [[ ! -s "$site/index.html" ]] || ! grep -qiE '<html|<!doctype' "$site/index.html"; then
-            echo "index.html is missing or invalid HTML." >&2
-            exit 1
-          fi
+          python3 .github/scripts/validate-site.py "$GITHUB_WORKSPACE" "$site"
 
-          # 2. 链接检查（改为仅警告，不阻断发布）
-          node - "$site" <<'CHECK_LINKS'
-          const fs = require('fs');
-          const path = require('path');
-          const siteDir = process.argv[2];
-          const html = fs.readFileSync(path.join(siteDir, 'index.html'), 'utf-8');
-          const regex = /(?:href|src)=["']((?:\.\/|\/)?(?:games|css|js)\/[^"'#?]+)["']/gi;
-          const missing = [];
-          let m;
-          while ((m = regex.exec(html)) !== null) {
-            const rel = m[1].replace(/^\.?\//, '');
-            if (!fs.existsSync(path.join(siteDir, rel))) {
-              missing.push(rel);
-            }
-          }
-          if (missing.length > 0) {
-            console.warn('Warning - missing local links in index.html:', missing);
-          } else {
-            console.log('All local links in index.html verified OK.');
-          }
-          CHECK_LINKS
-
-          # 3. JS 语法检查（仅警告，防止误杀浏览器模块语法）
-          find "$site" -type f \( -name '*.js' -o -name '*.mjs' \) -print0 \
-            | xargs -0 -r -n 1 node --check || echo "Warning: JS syntax check reported issues"
-
-          # 4. 生成补丁
           paths=(index.html)
           for directory in games css js; do
             if [[ -d "$site/$directory" ]] || git cat-file -e "HEAD:$directory" 2>/dev/null; then
@@ -121,6 +113,7 @@ jobs:
           export GIT_INDEX_FILE="$RUNNER_TEMP/evolve-index"
           git read-tree HEAD
           git -C "$site" --git-dir="$GITHUB_WORKSPACE/.git" --work-tree="$site" add -A -- "${paths[@]}"
+          python3 .github/scripts/validate-site.py --staged
           git diff --cached --binary --no-renames > "$RUNNER_TEMP/site.patch"
 
           if [[ -s "$RUNNER_TEMP/site.patch" ]]; then
@@ -153,6 +146,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: main
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
@@ -164,11 +158,12 @@ jobs:
         env:
           BASE_COMMIT: ${{ needs.generate.outputs.base }}
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$BASE_COMMIT" ]]; then
-            echo 'main changed while AI was editing. Re-run the request on the new main.' >&2
+          if ! git diff --quiet "$BASE_COMMIT" HEAD -- index.html games css js; then
+            echo 'The site changed while AI was editing. Submit the request again on the updated site.' >&2
             exit 1
           fi
-          git apply --index --whitespace=error "$RUNNER_TEMP/evolve-patch/site.patch"
+          git apply --index --whitespace=nowarn "$RUNNER_TEMP/evolve-patch/site.patch"
+          python3 .github/scripts/validate-site.py --staged
 
       - name: Commit and push to main
         id: push
@@ -180,7 +175,21 @@ jobs:
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m "$msg"
-          git push origin HEAD:refs/heads/main
+          if ! git push origin HEAD:refs/heads/main; then
+            git fetch origin main
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              parent="$(git rev-parse HEAD^)"
+              if [[ "$(git rev-parse origin/main)" == "$parent" ]] ||
+                 ! git diff --quiet "$parent" origin/main -- index.html games css js; then
+                echo 'The checked site patch could not be published on main.' >&2
+                exit 1
+              fi
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                rebase --onto origin/main "$parent"
+              git push origin HEAD:refs/heads/main
+            fi
+          fi
           printf 'commit_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   report:
@@ -205,6 +214,7 @@ jobs:
         run: |
           node --input-type=module - <<'NODE'
           import { createHmac } from "node:crypto";
+          import { setTimeout } from "node:timers/promises";
 
           const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, CHANGED,
                   COMMIT_SHA, SUMMARY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
@@ -233,16 +243,34 @@ jobs:
           const timestamp = String(Math.floor(Date.now() / 1000));
           const signature = createHmac("sha256", TASK_RESULT_SECRET)
             .update(timestamp + ".").update(body).digest("hex");
-          const response = await fetch(url, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Task-Timestamp": timestamp,
-              "X-Task-Signature": "sha256=" + signature,
-            },
-            body,
-            redirect: "error",
-            signal: AbortSignal.timeout(8000),
-          });
-          if (!response.ok) throw new Error("Worker rejected the result (HTTP " + response.status + ")");
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            let response;
+            try {
+              response = await fetch(url, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Task-Timestamp": timestamp,
+                  "X-Task-Signature": "sha256=" + signature,
+                },
+                body,
+                redirect: "error",
+                signal: AbortSignal.timeout(8000),
+              });
+            } catch {
+              if (attempt === 2) throw new Error("Could not deliver the task result to Worker.");
+            }
+            if (response?.ok) break;
+            if (response && (attempt === 2 || ![408, 429].includes(response.status) && response.status < 500)) {
+              throw new Error("Worker rejected the result (HTTP " + response.status + ")");
+            }
+            const retryAfter = response?.headers.get("Retry-After");
+            const delay = !retryAfter ? 1000 : /^\d+$/.test(retryAfter)
+              ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+            if (!Number.isFinite(delay) || delay > 10_000) {
+              throw new Error("Worker requested a retry outside the callback retry window.");
+            }
+            console.warn("Task result delivery was transiently unavailable; retrying once.");
+            await setTimeout(Math.max(0, delay));
+          }
           NODE
