@@ -17,7 +17,6 @@
 .sym svg{width:46px;height:46px;display:block;image-rendering:pixelated}
 .reel.win{box-shadow:0 0 0 2px var(--yellow),0 0 26px rgba(250,204,21,.65);animation:winflash .5s ease-in-out 4}
 @keyframes winflash{0%,100%{box-shadow:0 0 0 2px var(--yellow),0 0 26px rgba(250,204,21,.65)}50%{box-shadow:0 0 0 2px #fff,0 0 40px rgba(255,255,255,.9)}}
-.payline{position:absolute;left:8px;right:8px;top:50%;transform:translateY(-50%);border-top:1px dashed rgba(250,204,21,.35);border-bottom:1px dashed rgba(250,204,21,.35);pointer-events:none;z-index:2}
 .slot-hud{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:16px 0 4px;font-weight:800}
 .slot-hud span{background:rgba(255,255,255,.045);border:1px solid var(--line);padding:8px 15px;border-radius:999px;font-size:14.5px}
 .slot-hud b{color:var(--yellow)}
@@ -58,7 +57,6 @@
       <div class="reel"><div class="strip" id="strip0"></div></div>
       <div class="reel"><div class="strip" id="strip1"></div></div>
       <div class="reel"><div class="strip" id="strip2"></div></div>
-      <div class="payline"></div>
     </div>
     <div class="slot-hud"><span>余额：<b id="balance">1000</b></span><span>本局下注：<b id="betShow">10</b></span></div>
     <div class="bet-row" id="betRow"></div>
