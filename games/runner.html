@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>跑酷 — 深夜游戏厅</title>
+<link rel="stylesheet" href="../css/style.css">
+<style>
+.run-wrap{position:relative;display:inline-block;max-width:100%}
+#runner{display:block;width:100%;max-width:640px;height:auto;background:#0b0a16;border:1px solid var(--line);border-radius:14px;touch-action:none}
+.run-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(11,10,22,.78);border-radius:14px;text-align:center;padding:18px}
+.run-overlay.hide{display:none}
+.run-overlay h3{margin:0;font-size:22px}
+.run-overlay p{margin:0;color:var(--muted);font-size:14px;max-width:320px}
+.run-keys{display:grid;grid-template-columns:repeat(2,96px);gap:10px;justify-content:center;margin-top:16px}
+.run-keys button{height:56px;font-size:16px;font-weight:800;border-radius:14px;border:1px solid var(--line);background:#12101f;color:var(--ink);cursor:pointer}
+.run-keys button:active{background:var(--accent);color:var(--bg)}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a><a href="guess.html">猜数字</a><a href="racing.html">赛车</a><a href="parachute.html">跳伞</a><a href="slot.html">老虎机</a><a class="on" href="runner.html">跑酷</a></nav></div></header>
+<main class="wrap">
+<div class="game-head"><div><h1>🏃 跑酷</h1><p>空格 / ↑ 跳跃，空中再按一次二段跳</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="stage">
+  <div class="hud"><span id="score">得分：0</span><span id="best">最高分：0</span></div>
+  <div class="run-wrap">
+    <canvas id="runner" width="640" height="320"></canvas>
+    <div class="run-overlay" id="overlay">
+      <h3>准备好了吗？</h3>
+      <p>自动前进，跳过障碍、收集金币。速度会越来越快。</p>
+      <button class="btn" id="startBtn">开始奔跑</button>
+    </div>
+  </div>
+  <div class="run-keys"><button id="jumpBtn">跳跃</button><button id="pauseBtn">暂停</button></div>
+  <div class="controls"><button class="btn ghost" id="restart">重新开始</button></div>
+  <p class="note">金币 +10 · 躲过障碍 +5</p>
+</div>
+</main>
+<footer class="footer"><div class="wrap">深夜游戏厅</div></footer>
+<script src="../js/common.js"></script>
+<script>
+(function(){
+  var cv=document.getElementById('runner'), ctx=cv.getContext('2d');
+  var W=cv.width, H=cv.height;
+  var GROUND=H-56;
+  var scoreEl=document.getElementById('score'), bestEl=document.getElementById('best');
+  var overlay=document.getElementById('overlay'), startBtn=document.getElementById('startBtn'), restartBtn=document.getElementById('restart');
+  var jumpBtn=document.getElementById('jumpBtn'), pauseBtn=document.getElementById('pauseBtn');
+
+  var GRAV=1900, JUMP_V=-640, MAX_JUMPS=2;
+  var player, obstacles, coins, score, speed, spawnTimer, coinTimer, running, paused, rafId, lastTime, groundOffset, spawnGap;
+
+  function reset(){
+    player={x:90, y:GROUND, vy:0, w:34, h:46, jumps:0, onGround:true};
+    obstacles=[]; coins=[];
+    score=0; speed=260; spawnTimer=0.9; coinTimer=0.6; spawnGap=1.1;
+    running=false; paused=false; groundOffset=0; lastTime=0;
+    scoreEl.textContent='得分：0';
+    bestEl.textContent='最高分：'+Arcade.getBest('runner');
+    pauseBtn.textContent='暂停';
+    draw();
+  }
+
+  function start(){
+    reset();
+    running=true; paused=false;
+    overlay.classList.add('hide');
+    lastTime=performance.now();
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function gameOver(){
+    running=false;
+    cancelAnimationFrame(rafId);
+    Arcade.saveScore('runner', score);
+    bestEl.textContent='最高分：'+Arcade.getBest('runner');
+    overlay.querySelector('h3').textContent='撞到障碍了！';
+    overlay.querySelector('p').textContent='本局得分 '+score+' 分。再来一局？';
+    startBtn.textContent='再玩一次';
+    overlay.classList.remove('hide');
+  }
+
+  function jump(){
+    if(!running || paused) return;
+    if(player.jumps>=MAX_JUMPS) return;
+    player.vy=JUMP_V;
+    player.jumps++;
+    player.onGround=false;
+  }
+
+  function togglePause(){
+    if(!running) return;
+    paused=!paused;
+    pauseBtn.textContent=paused?'继续':'暂停';
+    if(paused){
+      cancelAnimationFrame(rafId);
+      overlay.querySelector('h3').textContent='已暂停';
+      overlay.querySelector('p').textContent='点“继续”或按 P 恢复游戏。';
+      startBtn.textContent='继续';
+      overlay.classList.remove('hide');
+    } else {
+      overlay.classList.add('hide');
+      lastTime=performance.now();
+      rafId=requestAnimationFrame(loop);
+    }
+  }
+
+  function spawnObstacle(){
+    var tall=Math.random()<0.35;
+    var w=tall?26:34;
+    var h=tall?58:38;
+    obstacles.push({x:W+20, w:w, h:h, passed:false});
+  }
+
+  function spawnCoin(){
+    var baseY=GROUND-40-Math.random()*90;
+    coins.push({x:W+20, y:baseY, r:9, taken:false});
+  }
+
+  function loop(now){
+    if(!running || paused) return;
+    var dt=Math.min(50, now-lastTime)/1000;
+    lastTime=now;
+
+    speed=Math.min(620, 260 + score*0.35);
+    groundOffset=(groundOffset + speed*dt) % 40;
+
+    // 玩家物理
+    player.vy += GRAV*dt;
+    player.y += player.vy*dt;
+    if(player.y>=GROUND){
+      player.y=GROUND; player.vy=0; player.jumps=0; player.onGround=true;
+    }
+
+    // 生成障碍
+    spawnTimer-=dt;
+    if(spawnTimer<=0){
+      spawnObstacle();
+      spawnGap=Math.max(0.55, 1.15 - score/1200);
+      spawnTimer=spawnGap + Math.random()*0.35;
+    }
+
+    // 生成金币
+    coinTimer-=dt;
+    if(coinTimer<=0){
+      spawnCoin();
+      coinTimer=0.7 + Math.random()*0.9;
+    }
+
+    // 障碍移动与碰撞
+    for(var i=obstacles.length-1;i>=0;i--){
+      var o=obstacles[i];
+      o.x -= speed*dt;
+      if(!o.passed && o.x + o.w < player.x){
+        o.passed=true;
+        score+=5;
+        scoreEl.textContent='得分：'+score;
+      }
+      if(o.x + o.w < -40){ obstacles.splice(i,1); continue; }
+      // AABB 碰撞
+      var px=player.x-player.w/2, py=player.y-player.h;
+      if(px < o.x+o.w && px+player.w > o.x && py < GROUND && py+player.h > GROUND-o.h){
+        draw();
+        gameOver();
+        return;
+      }
+    }
+
+    // 金币移动与拾取
+    for(var j=coins.length-1;j>=0;j--){
+      var c=coins[j];
+      c.x -= speed*dt;
+      if(c.x < -30){ coins.splice(j,1); continue; }
+      var cx=player.x, cy=player.y-player.h/2;
+      var dx=c.x-cx, dy=c.y-cy;
+      if(dx*dx+dy*dy < (c.r+22)*(c.r+22)){
+        coins.splice(j,1);
+        score+=10;
+        scoreEl.textContent='得分：'+score;
+      }
+    }
+
+    draw();
+    rafId=requestAnimationFrame(loop);
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function draw(){
+    // 天空
+    var sky=ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0,'#0b0a16');
+    sky.addColorStop(1,'#14122a');
+    ctx.fillStyle=sky;
+    ctx.fillRect(0,0,W,H);
+
+    // 远景星点
+    ctx.fillStyle='rgba(232,232,240,.18)';
+    for(var s=0;s<26;s++){
+      var sx=(s*97 + groundOffset*0.3) % W;
+      var sy=(s*53) % (GROUND-60);
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+
+    // 地面
+    ctx.fillStyle='#1b1830';
+    ctx.fillRect(0,GROUND,W,H-GROUND);
+    ctx.fillStyle='#2dd4bf';
+    ctx.fillRect(0,GROUND,W,3);
+    ctx.strokeStyle='rgba(244,241,255,.18)';
+    ctx.lineWidth=2;
+    for(var gx=-groundOffset; gx<W; gx+=40){
+      ctx.beginPath();
+      ctx.moveTo(gx,GROUND+14);
+      ctx.lineTo(gx+18,GROUND+14);
+      ctx.stroke();
+    }
+
+    // 障碍
+    obstacles.forEach(function(o){
+      ctx.fillStyle='#f472b6';
+      roundRect(o.x, GROUND-o.h, o.w, o.h, 6);
+      ctx.fill();
+      ctx.fillStyle='rgba(10,12,24,.35)';
+      ctx.fillRect(o.x+4, GROUND-o.h+6, o.w-8, 4);
+    });
+
+    // 金币
+    coins.forEach(function(c){
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.r, 0, Math.PI*2);
+      ctx.fillStyle='#facc15';
+      ctx.fill();
+      ctx.strokeStyle='#fde68a';
+      ctx.lineWidth=2;
+      ctx.stroke();
+    });
+
+    // 玩家
+    var px=player.x-player.w/2, py=player.y-player.h;
+    ctx.fillStyle='#4ade80';
+    roundRect(px, py, player.w, player.h, 8);
+    ctx.fill();
+    // 眼睛
+    ctx.fillStyle='#0b0a16';
+    ctx.fillRect(px+player.w-14, py+10, 5, 5);
+    // 地面阴影
+    if(player.y<GROUND){
+      ctx.fillStyle='rgba(0,0,0,.28)';
+      ctx.beginPath();
+      ctx.ellipse(player.x, GROUND+4, 18, 5, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+
+  // 键盘
+  document.addEventListener('keydown', function(e){
+    if(e.code==='Space' || e.key===' ' || e.key==='ArrowUp' || e.key==='w' || e.key==='W'){
+      e.preventDefault();
+      if(!running) start();
+      else jump();
+    } else if(e.key==='p' || e.key==='P'){
+      togglePause();
+    } else if(e.key==='Enter' && !running){
+      start();
+    }
+  });
+
+  // 触屏：点击或上滑跳跃
+  var touchStartX=null, touchStartY=null;
+  cv.addEventListener('touchstart', function(e){
+    touchStartX=e.touches[0].clientX;
+    touchStartY=e.touches[0].clientY;
+  }, {passive:true});
+  cv.addEventListener('touchend', function(e){
+    if(touchStartX===null) return;
+    var dx=e.changedTouches[0].clientX-touchStartX;
+    var dy=e.changedTouches[0].clientY-touchStartY;
+    if(!running){ start(); }
+    else if(dy < -24 && Math.abs(dy) > Math.abs(dx)){ jump(); }
+    else if(Math.abs(dx) < 16 && Math.abs(dy) < 16){ jump(); }
+    touchStartX=null; touchStartY=null;
+  }, {passive:true});
+
+  // 鼠标点击画布也可跳跃
+  cv.addEventListener('click', function(){
+    if(!running) start();
+    else jump();
+  });
+
+  jumpBtn.addEventListener('click', function(){
+    if(!running) start();
+    else jump();
+  });
+  pauseBtn.addEventListener('click', togglePause);
+  startBtn.addEventListener('click', function(){
+    if(paused) togglePause();
+    else start();
+  });
+  restartBtn.addEventListener('click', start);
+
+  reset();
+})();
+</script>
+</body>
+</html>
