@@ -169,6 +169,70 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(self.comfy.submits), 1)
         self.assertEqual(self.journal.get(TASK)["state"], "running")
 
+    def test_worker_json_uses_explicit_user_agent_without_losing_signed_headers(self):
+        class Response(io.BytesIO):
+            status = 200
+            headers = {"Content-Type": "application/json"}
+        client = bridge.WorkerClient(self.config)
+        response = Response(b'{"ok":true}')
+        with patch.object(bridge.urllib.request, "build_opener") as make_opener:
+            make_opener.return_value.open.return_value = response
+            result = client.json("/bridge/images/heartbeat", {"agent_id": bridge.AGENT_ID})
+            request = make_opener.return_value.open.call_args.args[0]
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["user-agent"], "commander-local-image-bridge/1.0")
+        self.assertEqual(headers["content-type"], "application/json")
+        self.assertEqual(json.loads(request.data), {"agent_id": bridge.AGENT_ID})
+        timestamp = headers["x-bridge-timestamp"]
+        expected = hmac.new(SECRET.encode(), (timestamp + "./bridge/images/heartbeat.").encode() + request.data, hashlib.sha256).hexdigest()
+        self.assertEqual(headers["x-bridge-signature"], "sha256=" + expected)
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.payload, {"ok": True})
+
+    def test_multipart_upload_keeps_content_type_hmac_and_user_agent_on_cloudflare_rejection(self):
+        class Response(io.BytesIO):
+            status = 403
+            headers = {"Content-Type": "text/plain"}
+        client = bridge.WorkerClient(self.config)
+        metadata = {"agent_id": bridge.AGENT_ID, "task_id": TASK, "lease_token": TASK_DATA["lease_token"], "status": "completed", "seed": 123}
+        expected_body, expected_type = bridge.result_multipart(TASK, metadata, png())
+        with patch.object(bridge.urllib.request, "build_opener") as make_opener:
+            make_opener.return_value.open.return_value = Response(b"error code: 1010")
+            result = client.result(TASK_DATA, metadata, png())
+            request = make_opener.return_value.open.call_args.args[0]
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["user-agent"], "commander-local-image-bridge/1.0")
+        self.assertEqual(headers["content-type"], expected_type)
+        self.assertEqual(request.data, expected_body)
+        timestamp = headers["x-bridge-timestamp"]
+        expected = hmac.new(SECRET.encode(), (timestamp + "./bridge/images/result.").encode() + expected_body, hashlib.sha256).hexdigest()
+        self.assertEqual(headers["x-bridge-signature"], "sha256=" + expected)
+        self.assertEqual(result.status, 403)
+        self.assertEqual(result.payload, {})
+        self.assertNotIn("error code: 1010", self.output.getvalue())
+
+    def test_heartbeat_http_rejection_logs_status_without_sensitive_response_then_connects_once(self):
+        self.agent.active = {**TASK_DATA, "prompt_id": PROMPT}
+        reflected = {"ok": False, "error": SECRET + TASK_DATA["lease_token"] + TASK_DATA["prompt"]}
+        with patch.object(self.worker, "json", return_value=bridge.HttpResult(403, reflected, {"x-sensitive": SECRET})):
+            self.assertFalse(self.agent.pulse())
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        rejection = events[-1]
+        self.assertEqual(rejection["event"], "worker_heartbeat_rejected")
+        self.assertEqual(rejection["http_status"], 403)
+        self.assertEqual(set(rejection), {"time", "event", "http_status"})
+        for sensitive in (SECRET, TASK_DATA["lease_token"], TASK_DATA["prompt"], "x-sensitive"):
+            self.assertNotIn(sensitive, self.output.getvalue())
+        self.assertNotIn("worker_connected", self.output.getvalue())
+        with patch.object(self.worker, "json", return_value=bridge.HttpResult(200, {"ok": True})) as accepted:
+            self.assertTrue(self.agent.pulse())
+            self.clock.advance(bridge.HEARTBEAT_SECONDS)
+            self.assertTrue(self.agent.pulse())
+            self.assertEqual(accepted.call_count, 2)
+        events = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        self.assertEqual(sum(event["event"] == "worker_connected" for event in events), 1)
+        self.assertEqual(sum(event["event"] == "worker_heartbeat_rejected" for event in events), 1)
+
     def test_signature_covers_exact_unicode_body_path_and_timestamp(self):
         body = '{"prompt":"一只猫"}'.encode()
         headers = bridge.signature_headers(SECRET, "/bridge/images/claim", body, 1800000000)

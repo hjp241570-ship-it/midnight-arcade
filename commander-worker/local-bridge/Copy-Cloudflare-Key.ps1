@@ -1,4 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
+# Select built-in modules from this PowerShell installation, even when launched from PowerShell 7.
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
 $secretPath = Join-Path $PSScriptRoot 'state\secret.dpapi'
 if (-not (Test-Path -LiteralPath $secretPath)) { throw '请先运行 install.ps1 -GenerateSecret 生成配对密钥。' }
 $secure = ConvertTo-SecureString ([IO.File]::ReadAllText($secretPath))

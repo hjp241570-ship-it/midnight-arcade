@@ -107,7 +107,8 @@ def bounded_read(response, maximum: int) -> bytes:
 
 
 def http_request(url: str, data: bytes | None, headers: dict, timeout: int, *, maximum: int = MAX_JSON_BYTES, binary: bool = False) -> HttpResult:
-    req = urllib.request.Request(url, data=data, headers=headers)
+    request_headers = {"User-Agent": "commander-local-image-bridge/1.0", **headers}
+    req = urllib.request.Request(url, data=data, headers=request_headers)
     # A redirect must never carry the bridge signature to another host.
     opener = urllib.request.build_opener(NoRedirect())
     try:
@@ -448,7 +449,10 @@ class Bridge:
                     payload["comfy_prompt_id"] = active["prompt_id"]
             result = self.worker.json("/bridge/images/heartbeat", payload)
             if not (result.status == 200 and isinstance(result.payload, dict) and result.payload.get("ok")):
+                log("worker_heartbeat_rejected", http_status=result.status)
                 return False
+            if self.last_heartbeat == float("-inf"):
+                log("worker_connected")
             self.last_heartbeat = now
             return True
 

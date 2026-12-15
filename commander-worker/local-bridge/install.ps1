@@ -1,5 +1,8 @@
 ﻿param([switch]$GenerateSecret)
 $ErrorActionPreference = 'Stop'
+# Select built-in modules from this PowerShell installation, even when launched from PowerShell 7.
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
 $bridgeDir = $PSScriptRoot
 $stateDir = Join-Path $bridgeDir 'state'
 $secretPath = Join-Path $stateDir 'secret.dpapi'
