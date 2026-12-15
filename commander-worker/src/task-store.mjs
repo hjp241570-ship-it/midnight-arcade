@@ -1,4 +1,5 @@
 import { Conversation } from "./conversation.mjs";
+import { ImageTasks } from "./image-tasks.mjs";
 
 const workflowPath = "/actions/workflows/evolve.yml";
 const dispatchTimeoutMs = 8_000;
@@ -36,6 +37,7 @@ export class TaskStore {
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS runs_due ON runs(notify_due_at)");
+    this.images = new ImageTasks(this);
     this.conversation = new Conversation(this);
   }
 
@@ -44,6 +46,7 @@ export class TaskStore {
   }
 
   async fetch(request) {
+    if (new URL(request.url).pathname.startsWith("/bridge/images/")) return this.images.fetch(request);
     const data = await request.json();
     switch (new URL(request.url).pathname) {
       case "/telegram-update": {

@@ -9,6 +9,7 @@ const cancelledReply = "已取消待确认修改。";
 const helpReply = [
   "我是 Midnight Arcade 助手。可以聊游戏点子、回答问题，或者帮你起草网站修改。",
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
+  "本地生图：/draw 中文画面描述，例如 /draw 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
 
@@ -62,6 +63,8 @@ export class Conversation {
     if (kind === "callback") {
       return this.confirmOrCancel(update, chat, update.action);
     }
+    const draw = /^\/draw(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
+    if (draw) return this.store.images.enqueue(update, (draw[1] ?? "").trim());
 
     switch (update.text) {
       case "/push":
@@ -145,6 +148,7 @@ export class Conversation {
       proposal ? "待确认提案：" + proposal.summary : "当前没有待确认提案。",
       ...(counts.length ? counts.map(({ dispatch_state, count }) => labels[dispatch_state] + "：" + count + " 项")
         : ["当前没有正在执行的任务。"]),
+      this.store.images.status(chat.chat_id),
     ].join("\n");
   }
 

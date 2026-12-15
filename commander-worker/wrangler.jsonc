@@ -20,4 +20,5 @@
   // GITHUB_DISPATCH_TOKEN, GITHUB_WEBHOOK_SECRET, TASK_RESULT_SECRET, DEEPSEEK_API_KEY
   // Optional vars: LLM_BASE_URL (https://api.deepseek.com/v1), LLM_MODEL (deepseek-flash)
   // ALLOWED_TG_CHAT_ID is optional and defaults to ALLOWED_TG_ID.
+  // Local image bridge Secret: LOCAL_IMAGE_SECRET; optional var LOCAL_IMAGE_AGENT_ID (home-pc).
 }

@@ -15,21 +15,21 @@ function telegramSecretMatches(received, expected) {
   return left.length === right.length && crypto.subtle.timingSafeEqual(left, right);
 }
 
-async function readBody(request) {
-  if (Number(request.headers.get("Content-Length")) > maxBodyBytes) {
+async function readBody(request, limit = maxBodyBytes) {
+  if (Number(request.headers.get("Content-Length")) > limit) {
     throw new RangeError("Body too large");
   }
 
   const reader = request.body?.getReader();
   if (!reader) return new Uint8Array();
 
-  const body = new Uint8Array(maxBodyBytes);
+  const body = new Uint8Array(limit);
   let length = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) return body.subarray(0, length);
-      if (length + value.length > maxBodyBytes) {
+      if (length + value.length > limit) {
         await reader.cancel();
         throw new RangeError("Body too large");
       }
@@ -164,7 +164,8 @@ function handleGitHub(request, payload, env) {
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
-    if (!["/telegram", "/callbacks/task-result", "/callbacks/github"].includes(path)) {
+    const bridge = ["/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result"].includes(path);
+    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/github"].includes(path)) {
       return error(404, "Not found");
     }
     if (request.method !== "POST") return error(405, "Method not allowed", { Allow: "POST" });
@@ -172,7 +173,16 @@ export default {
     let signature;
     let secret;
     let prefix;
-    if (path === "/telegram") {
+    if (bridge) {
+      secret = env.LOCAL_IMAGE_SECRET;
+      if (!secret) return error(503, "Image bridge unavailable");
+      const timestamp = request.headers.get("X-Bridge-Timestamp") ?? "";
+      if (!/^\d{10}$/.test(timestamp) || Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) {
+        return error(401, "Invalid bridge timestamp");
+      }
+      signature = request.headers.get("X-Bridge-Signature");
+      prefix = timestamp + "." + path + ".";
+    } else if (path === "/telegram") {
       if (!telegramConfigurationReady(env)) return error(503, "Telegram intake unavailable");
       if (!telegramSecretMatches(
         request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET,
@@ -194,11 +204,16 @@ export default {
 
     let body;
     try {
-      body = await readBody(request);
+      body = await readBody(request, path === "/bridge/images/result" ? 9 * 1024 * 1024 : maxBodyBytes);
     } catch (cause) {
       return cause instanceof RangeError ? error(413, "Body too large") : error(400, "Unreadable body");
     }
     if (secret && !await verifyHmac(body, signature, secret, prefix)) return error(401, "Unauthorized");
+    if (bridge) {
+      return env.TASK_STORE.getByName("midnight-arcade").fetch("https://task-store.internal" + path, {
+        method: "POST", headers: { "Content-Type": request.headers.get("Content-Type") || "application/json" }, body,
+      });
+    }
 
     let payload;
     try {

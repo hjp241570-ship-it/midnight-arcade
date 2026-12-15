@@ -47,6 +47,7 @@ function fixture(t, options = {}) {
   const lookups = [];
   const messages = [];
   const edits = [];
+  const photos = [];
   const modelRequests = [];
   const effects = [];
   const env = {
@@ -59,6 +60,7 @@ function fixture(t, options = {}) {
     DEEPSEEK_API_KEY: "fixture-model",
     TASK_RESULT_SECRET: "fixture-result-signature",
     GITHUB_WEBHOOK_SECRET: "fixture-webhook-signature",
+    LOCAL_IMAGE_SECRET: "fixture-local-image",
     SITE_URL: "https://xingxi.ggff.net/",
     ...options.env,
     TASK_STORE: {
@@ -91,6 +93,11 @@ function fixture(t, options = {}) {
       });
     }
     assert.equal(url.hostname, "api.telegram.org");
+    if (url.pathname.endsWith("/sendPhoto")) {
+      photos.push(init.body);
+      if (options.photo) return options.photo(init.body);
+      return Response.json({ ok: true, result: { message_id: 1000 + photos.length } });
+    }
     if (url.pathname.endsWith("/editMessageReplyMarkup")) {
       edits.push(JSON.parse(init.body));
       return Response.json({ ok: true, result: true });
@@ -169,9 +176,46 @@ function fixture(t, options = {}) {
     await store.alarm();
   }
 
+  async function bridge(path, payload, options = {}) {
+    const timestamp = options.timestamp ?? String(Math.floor(now / 1000));
+    let bytes, contentType;
+    if (payload instanceof FormData) {
+      const encoded = new Request("https://fixture.invalid", { method: "POST", body: payload });
+      bytes = new Uint8Array(await encoded.arrayBuffer());
+      contentType = encoded.headers.get("Content-Type");
+    } else {
+      bytes = new TextEncoder().encode(JSON.stringify(payload));
+      contentType = "application/json";
+    }
+    const signature = createHmac("sha256", options.secret ?? env.LOCAL_IMAGE_SECRET ?? "unconfigured")
+      .update(timestamp + "." + (options.signedPath ?? path) + ".").update(bytes).digest("hex");
+    if (options.tamper) bytes = new TextEncoder().encode("{}");
+    return worker.fetch(new Request("https://commander.example" + path, {
+      method: "POST", body: bytes, headers: {
+        "Content-Type": contentType, "X-Bridge-Timestamp": timestamp,
+        "X-Bridge-Signature": "sha256=" + signature, ...options.headers,
+      },
+    }), env, { waitUntil: (promise) => effects.push(promise) });
+  }
+
+  function imageResult(task, options = {}) {
+    const form = new FormData();
+    const metadata = { agent_id: "home-pc", task_id: task.task_id, lease_token: task.lease_token,
+      status: options.status ?? "completed", ...options.metadata };
+    form.set("metadata", JSON.stringify(metadata));
+    if (metadata.status === "completed") {
+      const bytes = options.bytes ?? Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/gT8AAAAASUVORK5CYII=", "base64");
+      form.set("image", new Blob([bytes], { type: options.type ?? "image/png" }), "image.png");
+    }
+    return bridge("/bridge/images/result", form, options);
+  }
+
   return {
     db, task, run, chat, seedTask, sendText, callback, report, completed, tick,
-    dispatches, lookups, messages, modelRequests, edits,
+    dispatches, lookups, messages, modelRequests, edits, photos, bridge, imageResult,
+    image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
+    images: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid").all(),
+    advance: (ms) => { now += ms; },
     finishEffects: () => Promise.all(effects.splice(0)),
     restart: () => { store = new TaskStore({ storage }, env); },
     hasAlarm: () => alarmAt !== undefined,
@@ -802,4 +846,208 @@ test("Actions telemetry separates known cache counts from unknown usage and pres
   assert.equal(events[3].outcome, "invalid_response_json");
   assert.equal(events[4].outcome, "timeout");
   assert.equal(events[4].truncated, null);
+});
+
+test("local image commands never use the model or dispatch and offline PCs do not queue", async (t) => {
+  const f = fixture(t, { env: { DEEPSEEK_API_KEY: undefined, GITHUB_DISPATCH_TOKEN: undefined } });
+  assert.match((await (await f.sendText("/draw", 100)).json()).text, /用法/);
+  assert.match((await (await f.sendText("/draw 雨窗边的橘猫", 101)).json()).text, /离线/);
+  assert.equal(f.images().length, 0);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  assert.match((await (await f.sendText("/help", 102)).json()).text, /\/draw/);
+  assert.match((await (await f.sendText("/status", 103)).json()).text, /生图电脑：在线/);
+  assert.match((await (await f.sendText("/draw 雨窗边的橘猫", 104)).json()).text, /已入队/);
+  assert.deepEqual(await (await f.sendText("/draw 雨窗边的橘猫", 104)).json(), { ok: true });
+  assert.equal(f.images().length, 1);
+  assert.equal(f.image().prompt, "雨窗边的橘猫");
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.hasAlarm(), false);
+});
+
+test("image commands retain the existing private chat and sender allowlist", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  for (const response of [
+    await f.sendText("/draw 橘猫", 100, chatId + 1),
+    await f.sendText("/draw 橘猫", 101, chatId, undefined, { id: chatId + 1, type: "private" }),
+    await f.sendText("/draw 橘猫", 102, chatId, undefined, { id: chatId, type: "group" }),
+  ]) assert.deepEqual(await response.json(), { ok: true, ignored: true });
+  assert.equal(f.images().length, 0);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("image bridge authenticates the exact body, route and timestamp and refuses missing secrets", async (t) => {
+  const f = fixture(t);
+  const path = "/bridge/images/claim";
+  const payload = { agent_id: "home-pc" };
+  assert.equal((await f.bridge(path, payload, { secret: "wrong" })).status, 401);
+  assert.equal((await f.bridge(path, payload, { timestamp: "1000000000" })).status, 401);
+  assert.equal((await f.bridge(path, payload, { tamper: true })).status, 401);
+  assert.equal((await f.bridge(path, payload, { signedPath: "/bridge/images/heartbeat" })).status, 401);
+  assert.equal((await f.bridge(path, payload, { headers: { "Content-Length": String(128 * 1024 + 1) } })).status, 413);
+  assert.equal((await f.bridge(path, { agent_id: "another-pc" })).status, 403);
+  assert.deepEqual(await (await f.bridge(path, payload)).json(), { ok: true, task: null });
+  assert.equal(f.photos.length, 0);
+});
+
+test("a bridge without LOCAL_IMAGE_SECRET remains disabled", async (t) => {
+  const f = fixture(t, { env: { LOCAL_IMAGE_SECRET: undefined } });
+  assert.equal((await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).status, 503);
+  assert.match((await (await f.sendText("/draw 橘猫")).json()).text, /尚未配置/);
+  assert.equal(f.images().length, 0);
+});
+
+test("image claims resume the same persisted task and token after a long disconnect", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 橘猫");
+  await f.sendText("/draw 雪山", 101);
+  const fresh = await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json();
+  assert.equal(fresh.newly_claimed, true);
+  const first = fresh.task;
+  const resumed = await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json();
+  assert.equal(resumed.newly_claimed, false);
+  assert.deepEqual(resumed.task, first);
+  f.advance(6 * 60 * 60 * 1000);
+  f.restart();
+  const recovered = await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json();
+  assert.deepEqual(recovered.task, first);
+  assert.equal(recovered.newly_claimed, false);
+  assert.equal(f.images().filter(({ state }) => state === "claimed").length, 1);
+  assert.equal(f.images()[1].state, "expired");
+  assert.equal((await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc", task_id: first.task_id,
+    lease_token: "00000000-0000-0000-0000-000000000000" })).status, 403);
+  const promptId = "11111111-1111-1111-1111-111111111111";
+  assert.equal((await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc", task_id: first.task_id,
+    lease_token: first.lease_token, comfy_prompt_id: promptId })).status, 200);
+  assert.equal((await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task.comfy_prompt_id, promptId);
+  assert.equal((await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc", task_id: first.task_id,
+    lease_token: first.lease_token, comfy_prompt_id: "22222222-2222-2222-2222-222222222222" })).status, 409);
+});
+
+test("the image queue is bounded and unclaimed tasks expire", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  for (let id = 100; id < 103; id++) await f.sendText("/draw 一只猫", id);
+  assert.match((await (await f.sendText("/draw 一只狗", 103)).json()).text, /队列已满/);
+  assert.equal(f.images().length, 3);
+  f.advance(10 * 60 * 1000 + 1);
+  assert.deepEqual(await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json(), { ok: true, task: null });
+  assert.ok(f.images().every(({ state, prompt }) => state === "expired" && prompt === null));
+  await f.sendText("/draw 新任务", 104);
+  assert.equal(f.images().filter(({ state }) => state === "queued").length, 1);
+});
+
+test("duplicate concurrent image results send one photo to the stored chat only", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 雨窗边的橘猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  const replies = await Promise.all([f.imageResult(task), f.imageResult(task), f.imageResult(task)]);
+  const states = await Promise.all(replies.map((r) => r.json()));
+  assert.ok(states.every(({ state }) => ["sent", "delivery_unknown"].includes(state)));
+  assert.equal(f.photos.length, 1);
+  assert.equal(f.photos[0].get("chat_id"), String(chatId));
+  assert.equal(f.photos[0].get("photo").type, "image/png");
+  assert.equal(f.image().state, "sent");
+  assert.equal(f.image().prompt, null);
+  f.restart();
+  assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "sent" });
+  assert.equal(f.photos.length, 1);
+  assert.deepEqual(await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json(), { ok: true, task: null });
+});
+
+test("image result ownership, image signatures and caller supplied chat IDs are checked", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  assert.equal((await f.imageResult({ ...task, lease_token: "00000000-0000-0000-0000-000000000000" })).status, 403);
+  assert.equal((await f.imageResult(task, { metadata: { chat_id: chatId + 1 } })).status, 400);
+  assert.equal((await f.imageResult(task, { bytes: new TextEncoder().encode("not an image") })).status, 400);
+  assert.equal((await f.imageResult(task, { type: "text/html" })).status, 400);
+  assert.equal((await f.imageResult(task, { bytes: new Uint8Array(8 * 1024 * 1024 + 1) })).status, 400);
+  assert.equal(f.photos.length, 0);
+});
+
+test("failed generation reports a fixed safe message without exposing local errors", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  const options = { status: "failed", metadata: { error: "private-local-error-token" } };
+  assert.deepEqual(await (await f.imageResult(task, options)).json(), { ok: true, state: "failed" });
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0].text, /本地生图失败/);
+  assert.ok(!f.messages[0].text.includes("private-local-error-token"));
+  assert.equal(f.photos.length, 0);
+  await f.imageResult(task, options);
+  assert.equal(f.messages.length, 1);
+});
+
+test("known Telegram image 429 retries only after the advertised interval", async (t) => {
+  let tries = 0;
+  const f = fixture(t, { photo: () => ++tries === 1
+    ? Response.json({ ok: false, parameters: { retry_after: 3 } }, { status: 429 })
+    : Response.json({ ok: true, result: { message_id: 4000 } }) });
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  const limited = await f.imageResult(task);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("Retry-After"), "3");
+  assert.equal((await f.imageResult(task)).status, 429);
+  assert.equal(f.photos.length, 1);
+  f.advance(3001);
+  assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "sent" });
+  assert.equal(f.photos.length, 2);
+  await f.imageResult(task);
+  assert.equal(f.photos.length, 2);
+});
+
+test("ambiguous Telegram image timeouts never automatically resend across restarts", async (t) => {
+  const f = fixture(t, { photo: () => { throw new DOMException("fixture timeout", "TimeoutError"); } });
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "delivery_unknown" });
+  f.restart();
+  assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "delivery_unknown" });
+  assert.equal(f.photos.length, 1);
+  assert.match((await (await f.sendText("/status", 101)).json()).text, /发送结果待核实/);
+});
+
+test("a DO restart with a reserved image delivery cannot issue a second send", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  f.db.prepare("UPDATE image_tasks SET state = 'sending' WHERE task_id = ?").run(task.task_id);
+  f.restart();
+  assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "delivery_unknown" });
+  assert.equal(f.photos.length, 0);
+});
+
+test("Telegram image 5xx results remain ambiguous rather than repeating an upload", async (t) => {
+  const f = fixture(t, { photo: () => Response.json({ ok: false }, { status: 502 }) });
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "delivery_unknown" });
+  await f.imageResult(task);
+  assert.equal(f.photos.length, 1);
+});
+
+test("terminal image metadata is pruned after seven days while active work is retained", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  await f.imageResult(task);
+  f.advance(8 * 24 * 60 * 60 * 1000);
+  await f.bridge("/bridge/images/claim", { agent_id: "home-pc" });
+  assert.equal(f.images().length, 0);
 });

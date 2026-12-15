@@ -1,0 +1,405 @@
+import binascii
+import contextlib
+import copy
+import hashlib
+import hmac
+import io
+import json
+import os
+import struct
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest.mock import patch
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bridge
+
+TASK = "e6f7bd5e-9e59-4e5c-8703-8644c89e241f"
+PROMPT = "e5e9cde7-06c4-4b80-badc-a25d978373d0"
+TASK_DATA = {"task_id": TASK, "prompt": "雨窗边的一只橘猫", "lease_token": "lease-test-" + "x" * 36, "state": "claimed"}
+SECRET = "s" * 64
+
+
+def png():
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", binascii.crc32(name + data) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1800000000.0
+    def __call__(self):
+        return self.now
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class FakeWorker:
+    def __init__(self):
+        self.requests = []
+        self.results = []
+        self.task = copy.deepcopy(TASK_DATA)
+        self.newly_claimed = True
+        self.responses = []
+    def json(self, path, payload):
+        self.requests.append((path, copy.deepcopy(payload)))
+        return bridge.HttpResult(200, {"ok": True, "newly_claimed": self.newly_claimed, "task": copy.deepcopy(self.task)} if path.endswith("claim") else {"ok": True})
+    def result(self, task, metadata, image):
+        self.results.append((copy.deepcopy(metadata), image))
+        response = self.responses.pop(0) if self.responses else bridge.HttpResult(200, {"ok": True, "state": "sent" if image else "failed"})
+        if isinstance(response, Exception):
+            raise response
+        if response.status == 200:
+            self.task = None
+        return response
+
+
+class FakeComfy:
+    def __init__(self):
+        self.available = True
+        self.busy = False
+        self.submits = []
+        self.recovery = None
+        self.submit_error = None
+        self.history_value = None
+        self.image = png()
+    def online(self):
+        return self.available
+    def idle(self):
+        return not self.busy
+    def submit(self, task):
+        self.submits.append(copy.deepcopy(task))
+        if self.submit_error:
+            raise self.submit_error
+        return PROMPT
+    def recover(self, task_id):
+        return self.recovery
+    def history(self, prompt_id):
+        if prompt_id != PROMPT:
+            raise AssertionError("Wrong history selected")
+        return self.history_value
+    def download(self, task_id, history):
+        return self.image
+    def success(self):
+        self.history_value = {"status": {"completed": True, "status_str": "success"}, "outputs": {"9": {"images": [{"filename": TASK + "_00001_.png", "subfolder": "telegram-draw", "type": "output"}]}}}
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config = bridge.Config("https://commander.example", "http://127.0.0.1:8189", SECRET, Path(self.temp.name))
+        self.worker = FakeWorker()
+        self.comfy = FakeComfy()
+        self.clock = FakeClock()
+        self.journal = bridge.Journal(self.config.state_dir)
+        self.addCleanup(lambda: self.journal.close())
+        self.agent = bridge.Bridge(self.config, worker=self.worker, comfy=self.comfy, journal=self.journal, clock=self.clock)
+        self.output = io.StringIO()
+        self.captured = contextlib.redirect_stdout(self.output)
+        self.captured.__enter__()
+        self.addCleanup(lambda: self.captured.__exit__(None, None, None))
+
+    def test_missing_local_journal_uses_worker_prompt_id_and_never_submits(self):
+        self.worker.task["comfy_prompt_id"] = PROMPT
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "running")
+        self.assertEqual(self.journal.get(TASK)["prompt_id"], PROMPT)
+        self.assertFalse(self.comfy.submits)
+
+    def test_missing_journal_recovers_comfy_marker_before_first_post(self):
+        self.comfy.recovery = PROMPT
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "running")
+        self.assertFalse(self.comfy.submits)
+
+    def test_success_restores_seed_from_comfy_history(self):
+        self.worker.task["comfy_prompt_id"] = PROMPT
+        self.agent.tick()
+        self.comfy.success()
+        self.comfy.history_value["prompt"] = [0, PROMPT, {"7": {"inputs": {"seed": 7654321}}}]
+        self.agent.tick()
+        self.agent.tick()
+        self.assertEqual(self.worker.results[0][0]["seed"], 7654321)
+        self.assertFalse(self.comfy.submits)
+
+    def test_missing_artifact_is_reported_without_regeneration(self):
+        self.agent.tick()
+        self.comfy.success()
+        self.agent.tick()
+        image = self.journal.results / self.journal.get(TASK)["image_file"]
+        image.unlink()
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["error"], "image_unavailable")
+        self.agent.tick()
+        self.assertEqual(self.worker.results[0][0]["status"], "failed")
+        self.assertEqual(len(self.comfy.submits), 1)
+
+    def test_invalid_image_status_pair_is_rejected_locally(self):
+        for metadata, image in [({"task_id": TASK, "status": "completed"}, None), ({"task_id": TASK, "status": "failed"}, png())]:
+            with self.assertRaises(ValueError):
+                bridge.result_multipart(TASK, metadata, image)
+
+    def test_recovered_cloud_claim_without_local_journal_never_submits_blindly(self):
+        self.worker.newly_claimed = False
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "recovering")
+        self.assertFalse(self.comfy.submits)
+        self.clock.advance(bridge.RECOVERY_SECONDS + 1)
+        self.agent.tick()
+        self.agent.tick()
+        self.assertEqual(self.worker.results[0][0]["error"], "submission_unknown")
+        self.assertFalse(self.comfy.submits)
+
+    def test_recovered_claim_marker_is_used_without_a_new_submission(self):
+        self.worker.newly_claimed = False
+        self.comfy.recovery = PROMPT
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "running")
+        self.assertFalse(self.comfy.submits)
+
+    def test_local_queued_proof_allows_first_submission_after_restart(self):
+        self.journal.admit(TASK_DATA, self.clock(), newly_claimed=True)
+        self.worker.newly_claimed = False
+        self.agent.tick()
+        self.assertEqual(len(self.comfy.submits), 1)
+        self.assertEqual(self.journal.get(TASK)["state"], "running")
+
+    def test_signature_covers_exact_unicode_body_path_and_timestamp(self):
+        body = '{"prompt":"一只猫"}'.encode()
+        headers = bridge.signature_headers(SECRET, "/bridge/images/claim", body, 1800000000)
+        expected = hmac.new(SECRET.encode(), b"1800000000./bridge/images/claim." + body, hashlib.sha256).hexdigest()
+        self.assertEqual(headers["X-Bridge-Signature"], "sha256=" + expected)
+        changed = bridge.signature_headers(SECRET, "/bridge/images/heartbeat", body, 1800000000)
+        self.assertNotEqual(headers, changed)
+        self.assertNotIn(SECRET, repr(self.config))
+
+    def test_unsafe_origins_rejected_before_secret_can_be_sent(self):
+        workers = ["http://example.com", "https://user:password@example.com", "https://example.com/path", "https://example.com?key=value", "https://example.com/#x", "https://example.com\\@evil.example", "https://example.com:0", "https://example.com\n"]
+        for url in workers:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                bridge.Config(url, "http://127.0.0.1:8189", SECRET, self.config.state_dir)
+        for url in ["http://0.0.0.0:8189", "http://192.168.1.1:8189", "http://127.0.0.1.evil.example", "https://127.0.0.1", "http://user@localhost"]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                bridge.validate_url(url, local=True)
+        self.assertEqual(bridge.validate_url("http://[::1]:8189/", local=True), "http://[::1]:8189")
+
+    def test_redirect_handler_never_creates_a_followup_request(self):
+        self.assertIsNone(bridge.NoRedirect().redirect_request(None, None, 307, "redirect", {}, "https://evil.example"))
+
+    def test_workflow_input_cannot_change_models_dimensions_or_output_path(self):
+        graph = bridge.build_workflow(TASK, "一个纸鹤", 12)
+        second = bridge.build_workflow(TASK, "一棵树", 13)
+        graph["4"]["inputs"]["text"] = second["4"]["inputs"]["text"]
+        graph["7"]["inputs"]["seed"] = second["7"]["inputs"]["seed"]
+        self.assertEqual(graph, second)
+        self.assertEqual(graph["1"]["inputs"]["unet_name"], bridge.MODEL_FILE)
+        self.assertEqual(graph["6"]["inputs"], {"width": 1024, "height": 1024, "batch_size": 1})
+        self.assertEqual(graph["9"]["inputs"]["filename_prefix"], "telegram-draw/" + TASK)
+        with self.assertRaises(ValueError):
+            bridge.build_workflow("../../file", "猫", 12)
+
+    def test_comfy_submission_contains_recovery_marker(self):
+        client = bridge.ComfyClient(self.config)
+        with patch.object(client, "json", return_value={"prompt_id": PROMPT}) as call:
+            task = {**TASK_DATA, "seed": 14}
+            self.assertEqual(client.submit(task), PROMPT)
+            self.assertEqual(call.call_args.args[1]["extra_data"], {"local_image_task_id": TASK})
+            self.assertEqual(call.call_args.args[1]["prompt"]["4"]["inputs"]["text"], task["prompt"])
+
+    def test_offline_comfy_does_not_heartbeat_claim_or_submit(self):
+        self.comfy.available = False
+        self.agent.tick()
+        self.assertEqual(self.worker.requests, [])
+        self.assertEqual(self.comfy.submits, [])
+
+    def test_heartbeat_interval_and_offline_transition(self):
+        self.worker.task = None
+        self.agent.tick()
+        self.clock.advance(10)
+        self.agent.tick()
+        pulses = lambda: [p for p in self.worker.requests if p[0].endswith("heartbeat")]
+        self.assertEqual(len(pulses()), 1)
+        self.clock.advance(10)
+        self.agent.tick()
+        self.assertEqual(len(pulses()), 2)
+        self.comfy.available = False
+        self.clock.advance(20)
+        self.agent.tick()
+        self.assertEqual(len(pulses()), 2)
+
+    def test_busy_comfy_keeps_claim_without_submitting(self):
+        self.comfy.busy = True
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "queued")
+        self.assertFalse(self.comfy.submits)
+        self.clock.advance(20)
+        self.agent.tick()
+        self.assertTrue(any(p.get("task_id") == TASK for _, p in self.worker.requests))
+
+    def test_restart_reuses_persisted_prompt_id_without_second_submit(self):
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["prompt_id"], PROMPT)
+        replacement = bridge.Bridge(self.config, worker=self.worker, comfy=self.comfy, journal=self.journal, clock=self.clock)
+        replacement.tick()
+        self.assertEqual(len(self.comfy.submits), 1)
+        self.assertEqual(replacement.active["prompt_id"], PROMPT)
+
+    def test_ambiguous_submission_looks_up_marker_instead_of_posting_again(self):
+        self.comfy.submit_error = TimeoutError("not logged")
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "submitting")
+        self.comfy.recovery = PROMPT
+        replacement = bridge.Bridge(self.config, worker=self.worker, comfy=self.comfy, journal=self.journal, clock=self.clock)
+        replacement.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "running")
+        self.assertEqual(len(self.comfy.submits), 1)
+
+    def test_unresolved_submission_reports_failure_without_regeneration(self):
+        self.comfy.submit_error = TimeoutError("secret error message")
+        self.agent.tick()
+        self.clock.advance(bridge.RECOVERY_SECONDS + 1)
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["error"], "submission_unknown")
+        self.agent.tick()
+        self.assertEqual(len(self.comfy.submits), 1)
+        self.assertEqual(self.worker.results[0][0]["status"], "failed")
+        self.assertEqual(self.worker.results[0][0]["error"], "submission_unknown")
+        self.assertIsNone(self.worker.results[0][1])
+        self.assertNotIn("secret error message", self.output.getvalue())
+        self.assertNotIn(TASK_DATA["prompt"], self.output.getvalue())
+
+    def test_recovery_reads_own_queue_marker_and_recent_history_only(self):
+        client = bridge.ComfyClient(self.config)
+        queue = {"queue_running": [[1, PROMPT, {}, {"local_image_task_id": TASK}]], "queue_pending": []}
+        history = {PROMPT: {"prompt": [1, PROMPT, {}, {"local_image_task_id": TASK}]}, "unrelated": {"prompt": [0, "unrelated", {}, {}]}}
+        with patch.object(client, "json", side_effect=[queue, history]) as call:
+            self.assertEqual(client.recover(TASK), PROMPT)
+            self.assertEqual(call.call_args_list[1].args[0], "/history?max_items=100")
+
+    def test_multiple_recovery_matches_are_not_guessed(self):
+        client = bridge.ComfyClient(self.config)
+        second = "22852598-48da-445b-8578-c5ce8722fb56"
+        queue = {"queue_running": [[1, PROMPT, {}, {"local_image_task_id": TASK}]], "queue_pending": [[2, second, {}, {"local_image_task_id": TASK}]]}
+        with patch.object(client, "json", side_effect=[queue, {}]), self.assertRaises(ValueError):
+            client.recover(TASK)
+
+    def test_success_retains_image_and_terminal_state_prevents_duplicate_generation(self):
+        self.agent.tick()
+        self.comfy.success()
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "upload_pending")
+        self.agent.tick()
+        row = self.journal.get(TASK)
+        self.assertEqual(row["state"], "sent")
+        self.assertIsNone(row["prompt"])
+        self.assertEqual(row["lease_token"], "")
+        self.assertTrue((self.journal.results / row["image_file"]).is_file())
+        self.worker.task = copy.deepcopy(TASK_DATA)
+        self.agent.tick()
+        self.assertEqual(len(self.comfy.submits), 1)
+        self.assertEqual(len(self.worker.results), 1)
+
+    def test_upload_rate_limit_waits_retry_after_without_regeneration(self):
+        self.agent.tick()
+        self.comfy.success()
+        self.agent.tick()
+        self.worker.responses = [bridge.HttpResult(429, {}, {"retry-after": "74"}), bridge.HttpResult(200, {"ok": True, "state": "sent"})]
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["next_upload_at"], self.clock() + 74)
+        self.clock.advance(73)
+        self.agent.tick()
+        self.assertEqual(len(self.worker.results), 1)
+        self.clock.advance(1)
+        self.agent.tick()
+        self.assertEqual(len(self.worker.results), 2)
+        self.assertEqual(len(self.comfy.submits), 1)
+
+    def test_upload_timeout_retries_same_result_and_unknown_is_terminal(self):
+        self.agent.tick()
+        self.comfy.success()
+        self.agent.tick()
+        self.worker.responses = [TimeoutError("ignored"), bridge.HttpResult(200, {"ok": True, "state": "delivery_unknown"})]
+        self.agent.tick()
+        self.clock.advance(20)
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "delivery_unknown")
+        self.assertEqual(self.worker.results[0], self.worker.results[1])
+        self.assertEqual(len(self.comfy.submits), 1)
+        self.assertNotIn("image_delivered", self.output.getvalue())
+
+    def test_failure_result_is_signed_multipart_without_an_image_or_fail_route(self):
+        task = self.journal.admit(TASK_DATA, self.clock())
+        metadata = {"agent_id": bridge.AGENT_ID, "task_id": TASK, "lease_token": task["lease_token"], "status": "failed", "error": "generation_failed"}
+        worker = bridge.WorkerClient(self.config)
+        with patch.object(worker, "send", return_value=bridge.HttpResult(200, {"ok": True, "state": "failed"})) as call:
+            worker.result(task, metadata, None)
+            path, body, content_type = call.call_args.args
+            self.assertEqual(path, "/bridge/images/result")
+            self.assertIn(b'name="metadata"', body)
+            self.assertNotIn(b'name="image"', body)
+            self.assertIn(b'"status":"failed"', body)
+            self.assertTrue(content_type.startswith("multipart/form-data; boundary="))
+            self.assertEqual(bridge.result_multipart(TASK, metadata, None)[0], body)
+
+    def test_worker_lease_rejection_does_not_regenerate(self):
+        self.agent.tick()
+        self.comfy.success()
+        self.agent.tick()
+        self.worker.responses = [bridge.HttpResult(409, {"ok": False})]
+        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "abandoned")
+        self.agent.tick()
+        self.assertEqual(len(self.comfy.submits), 1)
+
+    def test_timed_out_generation_reports_failure_without_interrupting_comfy(self):
+        self.agent.tick()
+        self.clock.advance(bridge.GENERATION_SECONDS + 1)
+        self.agent.tick()
+        self.agent.tick()
+        self.assertEqual(self.worker.results[0][0]["error"], "generation_timeout")
+        self.assertEqual(len(self.comfy.submits), 1)
+
+    def test_download_rejects_other_tasks_and_path_traversal(self):
+        client = bridge.ComfyClient(self.config)
+        for filename, subfolder, kind in [("../private.png", "telegram-draw", "output"), (TASK + "_00001_.png", "private", "output"), (TASK + "_00001_.png", "telegram-draw", "input")]:
+            history = {"outputs": {"9": {"images": [{"filename": filename, "subfolder": subfolder, "type": kind}]}}}
+            with self.subTest(filename=filename, subfolder=subfolder), patch.object(bridge, "http_request") as call, self.assertRaises(bridge.InvalidImage):
+                client.download(TASK, history)
+            call.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.journal.load_image("../tasks.sqlite3")
+
+    def test_oversized_or_non_image_payload_is_rejected(self):
+        with self.assertRaises(bridge.InvalidImage):
+            bridge.image_mime(b"not an image")
+        with self.assertRaises(bridge.InvalidImage):
+            bridge.image_mime(b"x" * (bridge.MAX_IMAGE_BYTES + 1))
+
+    def test_two_instances_cannot_acquire_same_lock_and_release_allows_restart(self):
+        path = self.config.state_dir / "bridge.lock"
+        with bridge.ProcessLock(path):
+            with self.assertRaises(RuntimeError):
+                with bridge.ProcessLock(path):
+                    self.fail("Second process acquired the lock")
+        with bridge.ProcessLock(path):
+            pass
+
+    def test_journal_is_reopened_and_rejects_changed_task_lease(self):
+        task = self.journal.admit(TASK_DATA, self.clock())
+        self.journal.update(TASK, state="running", prompt_id=PROMPT, started_at=self.clock())
+        self.journal.close()
+        self.journal = bridge.Journal(self.config.state_dir)
+        restored = self.journal.admit(TASK_DATA, self.clock())
+        self.assertEqual(restored["seed"], task["seed"])
+        self.assertEqual(restored["prompt_id"], PROMPT)
+        with self.assertRaises(ValueError):
+            self.journal.admit({**TASK_DATA, "lease_token": "another-lease-token"}, self.clock())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
