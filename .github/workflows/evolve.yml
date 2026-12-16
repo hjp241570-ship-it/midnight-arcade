@@ -47,7 +47,7 @@ jobs:
     name: Generate and check site changes
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:

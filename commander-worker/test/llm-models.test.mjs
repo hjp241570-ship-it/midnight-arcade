@@ -15,7 +15,7 @@ test("chat model registry resolves only approved aliases without exposing creden
   for (const [id, model] of [["sol", "gpt-6.1-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
     assert.equal(normalizeChatModel(model), id);
     assert.equal(chatModelConfig(env, id).model, model);
-    assert.equal(chatModelConfig(env, id).timeoutMs, id === "astra" ? 120_000 : 60_000);
+    assert.equal(chatModelConfig(env, id).timeoutMs, id === "sol" ? 60_000 : 120_000);
   }
   assert.equal(chatModelConfig(env).timeoutMs, 12_000);
   assert.equal(normalizeChatModel("arbitrary-model"), null);
@@ -37,13 +37,14 @@ test("model endpoint selection rejects unsafe bases before any request", () => {
 
 test("each Jarvis model uses Responses streaming and its dedicated credential with bounded context", async (t) => {
   const requests = [];
+  const usageEvents = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     requests.push({ url, init, payload: JSON.parse(init.body) });
     return completed();
   });
-  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "log", (event) => usageEvents.push(event));
   for (const id of ["sol", "astra", "astra63"]) {
-    assert.deepEqual(await draftReply(env, "新问题", [{ user: "前一个问题", assistant: "先前回复" }], null, 100, id), reply);
+    assert.deepEqual(await draftReply(env, "新问题", [{ user: "前一个问题", assistant: "先前回复" }], null, 100, id, 321), reply);
     const request = requests.at(-1);
     assert.equal(request.url.href, "https://jarvisai.to/v1/responses");
     assert.equal(request.init.headers.Authorization, "Bearer fixture-jarvis");
@@ -58,22 +59,29 @@ test("each Jarvis model uses Responses streaming and its dedicated credential wi
     assert.equal(request.payload.response_format, undefined);
     assert.ok(request.payload.input.some((message) => message.content === "前一个问题"));
     assert.match(request.payload.instructions, /proposal/);
+    assert.doesNotMatch(JSON.stringify(request.payload), /update_id|queue_wait_ms/);
   }
+  assert.deepEqual(usageEvents.map(({ update_id, queue_wait_ms }) => [update_id, queue_wait_ms]),
+    [[100, 321], [100, 321], [100, 321]]);
 });
 
 test("switching back to DeepSeek preserves the original chat completion contract", async (t) => {
   let request;
+  const usageEvents = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     request = { url, init, payload: JSON.parse(init.body) };
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(reply) } }] });
   });
-  t.mock.method(console, "log", () => {});
-  assert.deepEqual(await draftReply(env, "你好", [], null, 100), reply);
+  t.mock.method(console, "log", (event) => usageEvents.push(event));
+  assert.deepEqual(await draftReply(env, "你好", [], null, 100, "deepseek", 654), reply);
   assert.equal(request.url.href, "https://api.deepseek.com/v1/chat/completions");
   assert.equal(request.init.headers.Authorization, "Bearer fixture-deepseek");
   assert.equal(request.payload.model, "deepseek-flash");
   assert.equal(request.payload.response_format.type, "json_object");
   assert.deepEqual(request.payload.thinking, { type: "disabled" });
+  assert.equal(usageEvents[0].update_id, 100);
+  assert.equal(usageEvents[0].queue_wait_ms, 654);
+  assert.doesNotMatch(JSON.stringify(usageEvents), /你好|fixture/);
 });
 
 test("missing Jarvis credentials fail locally without borrowing the DeepSeek key", async (t) => {

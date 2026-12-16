@@ -9,6 +9,9 @@ const outputLimits = [8192, 16384];
 const maximumPlanRequests = 4;
 const repairOutputLimit = 2048;
 const repairInputLimit = 48 * 1024;
+const maximumBatchBytes = 32 * 1024;
+const maximumBatchContextBytes = 72 * 1024;
+const maximumBatchCount = 8;
 const editableRoots = new Set(["games", "css", "js"]);
 const systemPrompt = [
   "你维护 Midnight Arcade 静态游戏站。只能修改 index.html、games/、css/ 和 js/ 内的公开站点文件。",
@@ -21,15 +24,53 @@ const systemPrompt = [
   "不需要修改时用空对象 files。不要输出 Markdown 围栏。",
   '示例 {"summary":"更新首页标题","files":{"index.html":[{"before":"<title>旧标题</title>","after":"<title>新标题</title>"}]}}',
 ].join("\n");
+const scopePrompt = [
+  "你负责为 Midnight Arcade 网站修改任务选择源码文件。根据用户请求，从清单选择必须检查或修改的文件。",
+  "全站或逐个游戏的请求必须列出所有相关页面与共享资源。新增文件可以提出一个位于 index.html、games/、css/ 或 js/ 下的源码路径。",
+  "只返回 JSON 对象 {\"files\":[\"index.html\"]}。files 必须是路径字符串数组，不要摘要、Markdown 或其他键。",
+].join("\n");
 const repairPrompt = [
   "修复静态网站的局部编辑锚点。请根据实际 original 修正 rejected 中的片段，保持用户原本要求。",
   "before 必须逐字复制原文并匹配一次。修复后的片段不得互相重叠，也不得与 retainedAnchors 重叠。",
   '只返回 JSON {"files":{"index.html":[{"fragment":1,"before":"精确原文","after":"替换后"}]}}。',
   "必须保留 rejected 中提供的文件名和 fragment 编号。每个编号返回一次，不得添加其他文件或片段。",
 ].join("\n");
+const batchPromptRules = [
+  "这是分批编辑任务。JSON 必须包含 summary、files 和 skipped 三项。",
+  "files 只放实际改动。skipped 是数组，每项为 {\"path\":\"本批文件路径\",\"reason\":\"不改的具体原因\"}。",
+  "本批允许修改的每个路径必须且只能出现在 files 或 skipped 其中一处；不得遗漏，不得增加本批之外的路径。",
+].join("\n");
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function sourcePath(value) {
+  return typeof value === "string" && /\.(html|css|js|mjs|md|json|svg)$/i.test(value);
+}
+
+function isBroadSiteRequest(prompt) {
+  return /全站|所有|全部|逐个|每款|每个游戏|各游戏/u.test(prompt);
+}
+
+function referencedFiles(rel, content, available) {
+  const refs = new Set();
+  const patterns = rel.endsWith(".html")
+    ? [/src\s*=\s*["']([^"']+)["']/gi, /href\s*=\s*["']([^"']+\.(?:css|js|mjs|json|svg)(?:[?#][^"']*)?)["']/gi]
+    : rel.endsWith(".css")
+      ? [/url\(\s*["']?([^"')]+)["']?\s*\)/gi, /@import\s+["']([^"']+)["']/gi]
+      : [/(?:from\s*["']|import\s*\(["'])([^"']+)["']/gi];
+  for (const pattern of patterns) {
+    for (const match of content.matchAll(pattern)) {
+      let reference = match[1].trim().split(/[?#]/, 1)[0];
+      if (!reference || /^(?:[a-z]+:|\/\/|#)/i.test(reference)) continue;
+      try { reference = decodeURIComponent(reference); } catch { continue; }
+      const resolved = path.posix.normalize(reference.startsWith("/")
+        ? reference.slice(1) : path.posix.join(path.posix.dirname(rel), reference));
+      if (available.has(resolved) && sourcePath(resolved)) refs.add(resolved);
+    }
+  }
+  return [...refs].sort();
 }
 
 function siteContext(siteDir, prompt) {
@@ -48,8 +89,9 @@ function siteContext(siteDir, prompt) {
       const rel = path.relative(siteDir, full).split(path.sep).join("/");
       paths.push(rel);
       if (/\.(html|css|js|mjs|md|json|svg)$/i.test(rel)) {
+        const { size } = fs.statSync(full);
         const priority = rel === "index.html" ? 0 : prompt.includes(rel) ? 1 : 2;
-        sourceFiles.push({ rel, full, priority });
+        sourceFiles.push({ rel, full, priority, size });
       }
     }
   }
@@ -57,16 +99,135 @@ function siteContext(siteDir, prompt) {
   scan(siteDir);
   let totalBytes = 0;
   sourceFiles.sort((a, b) => a.priority - b.priority);
-  for (const { rel, full, priority } of sourceFiles) {
-    const { size } = fs.statSync(full);
+  const sourceContents = new Map();
+  for (const { rel, full, priority, size } of sourceFiles) {
+    if (size <= 96 * 1024) sourceContents.set(rel, fs.readFileSync(full, "utf8"));
     if (size > (priority < 2 ? 80 : 35) * 1024 || totalBytes + size > 120 * 1024) {
       omitted.push(rel);
       continue;
     }
-    files[rel] = fs.readFileSync(full, "utf8");
+    files[rel] = sourceContents.get(rel) ?? fs.readFileSync(full, "utf8");
     totalBytes += size;
   }
-  return { paths, files, omitted };
+  const available = new Set(sourceFiles.map(({ rel }) => rel));
+  const catalog = sourceFiles.map(({ rel, size }) => ({
+    path: rel,
+    bytes: size,
+    references: sourceContents.has(rel) ? referencedFiles(rel, sourceContents.get(rel), available) : [],
+  }));
+  return { siteDir, paths, files, omitted, catalog, sourceContents };
+}
+
+async function selectBatchTargets(apiKey, prompt, catalog, paths, siteDir) {
+  const manifest = JSON.stringify({ request: prompt, paths, source_files: catalog }, null, 2);
+  let userPrompt = manifest;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const { response, data } = await requestPlan(apiKey, scopePrompt, userPrompt, 2048);
+    if (!response.ok) throw new Error("DeepSeek could not plan site file batches (HTTP " + response.status + ").");
+    const choice = data?.choices?.[0];
+    try {
+      if (choice?.finish_reason !== "stop") throw new PlanOutputError("The file scope was incomplete.");
+      const parsed = JSON.parse(choice.message?.content ?? "");
+      if (!isObject(parsed) || !Array.isArray(parsed.files) || parsed.files.some((entry) => !sourcePath(entry))) {
+        throw new PlanOutputError("The file scope was invalid.");
+      }
+      const selected = [...new Set(parsed.files)];
+      const known = new Set(catalog.map(({ path: name }) => name));
+      for (const name of selected) {
+        const target = fileTarget(siteDir, name);
+        if (target.rel !== name) throw new PlanOutputError("The planner returned a non-canonical path.");
+        if (!known.has(target.rel) && target.exists) throw new PlanOutputError("The planner selected an unknown file.");
+      }
+      return selected;
+    } catch (error) {
+      if (attempt === 2) throw new Error("DeepSeek could not select a valid site file scope.");
+      const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
+      userPrompt = manifest + "\n\n上一次文件清单无效，请只返回合法 JSON {\"files\":[\"路径\"]}。上次输出：\n" + content;
+    }
+  }
+  return [];
+}
+
+function targetBatches(targets, catalog) {
+  const sizes = new Map(catalog.map(({ path: name, bytes }) => [name, bytes]));
+  const batches = [];
+  let batch = [];
+  let bytes = 0;
+  for (const name of targets) {
+    const size = sizes.get(name) ?? 0;
+    if (batch.length && bytes + size > maximumBatchBytes) {
+      batches.push(batch);
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(name);
+    bytes += size;
+  }
+  if (batch.length) batches.push(batch);
+  if (batches.length > maximumBatchCount) throw new Error("Site change is too broad for one run. Split it into smaller requests.");
+  return batches;
+}
+
+function batchSource(siteDir, batch, catalog, sourceContents, paths, prompt) {
+  const entries = new Map(catalog.map((entry) => [entry.path, entry]));
+  const writable = new Set(batch);
+  const newFiles = batch.filter((name) => !entries.has(name));
+  const readonly = new Set(batch.flatMap((name) => entries.get(name)?.references ?? [])
+    .filter((name) => !writable.has(name)));
+  const files = Object.create(null);
+  let totalBytes = 0;
+  for (const name of [...batch.filter((entry) => entries.has(entry)), ...readonly]) {
+    const entry = entries.get(name);
+    const content = sourceContents.get(name);
+    if (!entry || typeof content !== "string") {
+      throw new Error("Selected site source is too large to safely include: " + name + ".");
+    }
+    totalBytes += entry.bytes;
+    if (totalBytes > maximumBatchContextBytes) {
+      throw new Error("Site batch context is too large. Split the request into smaller changes.");
+    }
+    files[name] = content;
+  }
+  return [
+    "【网站现有路径】", JSON.stringify(paths),
+    "【本批允许修改的文件】", JSON.stringify(batch),
+    "【本批新文件路径】", JSON.stringify(newFiles),
+    "【只读依赖文件】", JSON.stringify([...readonly]),
+    "【本批源码】", JSON.stringify(files, null, 2),
+    "【用户指令】", prompt,
+    "只可写入本批允许修改的文件。只读依赖用于理解引用关系，不得修改。",
+  ].join("\n");
+}
+
+async function getBatchedSitePlan(apiKey, prompt, context) {
+  const targets = isBroadSiteRequest(prompt)
+    ? context.catalog.map(({ path: name }) => name).filter((name) =>
+      (name === "index.html" || /^(?:games|css|js)\//.test(name)) &&
+      /\.(?:html|css|js|mjs|json|svg)$/i.test(name))
+    : await selectBatchTargets(apiKey, prompt, context.catalog, context.paths, context.siteDir);
+  const files = Object.create(null);
+  const summaries = [];
+  const batches = targetBatches(targets, context.catalog);
+  let skippedCount = 0;
+  console.log("Site edit scope selected " + targets.length + " file(s) in " + batches.length + " batch(es).");
+  for (const batch of batches) {
+    const batchPrompt = batchSource(context.siteDir, batch, context.catalog, context.sourceContents,
+      context.paths, prompt);
+    const plan = await getSitePlan(apiKey, batchPrompt, new Set(batch));
+    skippedCount += plan.skipped.length;
+    const allowed = new Set(batch);
+    for (const [name, change] of Object.entries(plan.files)) {
+      const target = fileTarget(context.siteDir, name);
+      if (!allowed.has(target.rel)) throw new Error("Model changed a file outside its planned batch: " + target.rel + ".");
+      if (Object.hasOwn(files, target.rel)) throw new Error("Site file appeared in more than one batch: " + target.rel + ".");
+      files[target.rel] = change;
+    }
+    if (typeof plan.summary === "string" && plan.summary.trim()) summaries.push(plan.summary.trim());
+  }
+  console.log("Site edit batches complete", {
+    selected_files: targets.length, changed_files: Object.keys(files).length, skipped_files: skippedCount,
+  });
+  return { summary: summaries.join("；").slice(0, 120), files };
 }
 
 function requestPlan(apiKey, instructions, prompt, maxTokens) {
@@ -112,7 +273,25 @@ function parsePlan(choice) {
   return plan;
 }
 
-async function getSitePlan(apiKey, userPrompt) {
+function validateBatchCoverage(plan, allowedPaths) {
+  if (!Array.isArray(plan.skipped)) throw new PlanOutputError("The batch omitted its per-file decisions.");
+  const decided = new Set();
+  for (const name of Object.keys(plan.files)) {
+    if (!allowedPaths.has(name) || decided.has(name)) throw new PlanOutputError("The batch changed an unplanned file.");
+    decided.add(name);
+  }
+  for (const entry of plan.skipped) {
+    if (!isObject(entry) || Object.keys(entry).length !== 2 || typeof entry.path !== "string" ||
+        typeof entry.reason !== "string" || !entry.reason.trim() || entry.reason.length > 240 ||
+        !allowedPaths.has(entry.path) || decided.has(entry.path)) {
+      throw new PlanOutputError("The batch returned an invalid skipped-file decision.");
+    }
+    decided.add(entry.path);
+  }
+  if (decided.size !== allowedPaths.size) throw new PlanOutputError("The batch omitted one or more selected files.");
+}
+
+async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
   let retryHint = "";
   let maxTokens = outputLimits[0];
   let requestCount = 0;
@@ -121,7 +300,8 @@ async function getSitePlan(apiKey, userPrompt) {
   let httpRetried = false;
   for (; requestCount < maximumPlanRequests;) {
     const attempt = ++requestCount;
-    const { response, data } = await requestPlan(apiKey, systemPrompt, userPrompt + retryHint, maxTokens);
+    const instructions = allowedPaths ? systemPrompt + "\n" + batchPromptRules : systemPrompt;
+    const { response, data } = await requestPlan(apiKey, instructions, userPrompt + retryHint, maxTokens);
     if (!response.ok) {
       const delay = !httpRetried && (response.status === 429 || response.status >= 500) ? retryDelay(response) : null;
       if (delay === null) throw new Error("DeepSeek returned HTTP " + response.status + ".");
@@ -143,7 +323,9 @@ async function getSitePlan(apiKey, userPrompt) {
       continue;
     }
     try {
-      return parsePlan(choice);
+      const plan = parsePlan(choice);
+      if (allowedPaths) validateBatchCoverage(plan, allowedPaths);
+      return plan;
     } catch (error) {
       if (formatRetried || !(error instanceof PlanOutputError)) throw error;
       formatRetried = true;
@@ -293,15 +475,19 @@ async function repairFragments(apiKey, prompt, plan, failures) {
 }
 
 export async function evolveSite({ siteDir, prompt, apiKey }) {
-  const { paths, files, omitted } = siteContext(siteDir, prompt);
+  const context = siteContext(siteDir, prompt);
+  const { paths, files, omitted } = context;
   const userPrompt = [
     "【仓库现有文件列表】", JSON.stringify(paths, null, 2),
     "【现有文件内容】", JSON.stringify(files, null, 2),
     "【因上下文限制未提供源码的文件】", JSON.stringify(omitted),
     "【用户指令】", prompt,
   ].join("\n");
-  const plan = await getSitePlan(apiKey, userPrompt);
-  const unreadFiles = new Set(omitted);
+  const batched = omitted.length > 0 || isBroadSiteRequest(prompt);
+  const plan = batched
+    ? await getBatchedSitePlan(apiKey, prompt, context)
+    : await getSitePlan(apiKey, userPrompt);
+  const unreadFiles = batched ? new Set() : new Set(omitted);
   let { changes, failures } = buildChanges(siteDir, plan, unreadFiles);
   if (failures.size) {
     console.warn("Site fragment validation failed: " + describeFailures(failures));

@@ -258,8 +258,9 @@ export class Conversation {
     let output = null;
     let failureReply;
     try {
+      const queueWaitMs = Math.max(0, Date.now() - job.received_at);
       output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id,
-        job.model_id ?? defaultChatModel);
+        job.model_id ?? defaultChatModel, queueWaitMs);
     } catch (error) {
       let issue = "request_failed";
       if (error instanceof ModelReplyError) {

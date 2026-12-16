@@ -70,7 +70,7 @@ function parseReply(choice) {
   return { output: { reply, proposal: { summary, prompt } } };
 }
 
-export async function draftReply(env, text, history, previous, updateId, modelId = "deepseek") {
+export async function draftReply(env, text, history, previous, updateId, modelId = "deepseek", queueWaitMs = 0) {
   const config = chatModelConfig(env, modelId);
   if (!config.apiKey?.trim()) {
     throw new ModelReplyError("missing_api_key", "对话服务尚未配置 " + config.secretName + "。");
@@ -124,7 +124,7 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       body: JSON.stringify(payload),
       redirect: "manual",
       signal,
-      }));
+      }, { updateId, queueWaitMs }));
     } catch (error) {
       if (responsesApi && error?.name === "ResponsesProtocolError") {
         throw new ModelReplyError("responses_protocol_error", "模型响应未完整收到或格式不兼容，请稍后重试或切换模型。");

@@ -21,7 +21,16 @@ function contentTypeClass(response) {
   return "other";
 }
 
-export async function fetchModelCompletion(source, requestedModel, url, init) {
+function requestContext(context) {
+  const updateId = count(context?.updateId);
+  const queueWaitMs = count(context?.queueWaitMs);
+  return {
+    ...(updateId !== null ? { update_id: updateId } : {}),
+    ...(queueWaitMs !== null ? { queue_wait_ms: queueWaitMs } : {}),
+  };
+}
+
+export async function fetchModelCompletion(source, requestedModel, url, init, context = {}) {
   const started = performance.now();
   let response;
   let data;
@@ -51,6 +60,7 @@ export async function fetchModelCompletion(source, requestedModel, url, init) {
     const event = {
       event: "model_usage",
       source,
+      ...requestContext(context),
       requested_model: label(requestedModel),
       response_model: label(data?.model),
       outcome,
@@ -70,7 +80,7 @@ export async function fetchModelCompletion(source, requestedModel, url, init) {
   }
 }
 
-export async function fetchResponsesCompletion(source, requestedModel, url, init) {
+export async function fetchResponsesCompletion(source, requestedModel, url, init, context = {}) {
   const started = performance.now();
   let response;
   let data;
@@ -111,7 +121,8 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
     const hit = count(usage?.prompt_tokens_details?.cached_tokens);
     const finishReason = label(data?.choices?.[0]?.finish_reason);
     const event = {
-      event: "model_usage", source, requested_model: label(requestedModel), response_model: label(data?.model),
+      event: "model_usage", source, ...requestContext(context),
+      requested_model: label(requestedModel), response_model: label(data?.model),
       outcome, http_status: response?.status ?? null, elapsed_ms: Math.round(performance.now() - started),
       prompt_tokens: promptTokens, prompt_cache_hit_tokens: hit,
       prompt_cache_miss_tokens: remaining(promptTokens, hit),

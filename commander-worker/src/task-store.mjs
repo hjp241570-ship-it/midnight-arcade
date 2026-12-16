@@ -5,6 +5,8 @@ const workflowPath = "/actions/workflows/evolve.yml";
 const dispatchTimeoutMs = 8_000;
 const reconcileDelaysMs = [5_000, 10_000, 20_000, 30_000, 60_000];
 const resultGraceMs = 5_000;
+const terminalTaskRetentionMs = 90 * 24 * 60 * 60 * 1000;
+const terminalCleanupBatchSize = 100;
 
 export function validTaskId(value) {
   return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
@@ -36,6 +38,7 @@ export class TaskStore {
       "PRIMARY KEY (task_id, attempt), UNIQUE (run_id, attempt))",
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_retention ON tasks(created_at, dispatch_state)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS runs_due ON runs(notify_due_at)");
     this.images = new ImageTasks(this);
     this.conversation = new Conversation(this);
@@ -48,6 +51,7 @@ export class TaskStore {
   async fetch(request) {
     if (new URL(request.url).pathname.startsWith("/bridge/images/")) return this.images.fetch(request);
     const data = await request.json();
+    this.storage.transactionSync(() => this.cleanupTerminalTasks());
     switch (new URL(request.url).pathname) {
       case "/telegram-update": {
         const result = this.storage.transactionSync(() => this.conversation.receive(data));
@@ -72,6 +76,25 @@ export class TaskStore {
       "VALUES (?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING RETURNING task_id",
       crypto.randomUUID(), chatId, updateId, Date.now(), prompt, Date.now(),
     );
+  }
+
+  cleanupTerminalTasks(now = Date.now()) {
+    const cutoff = now - terminalTaskRetentionMs;
+    const candidates = this.sql.exec(
+      "SELECT t.task_id FROM tasks t WHERE t.created_at < ? " +
+      "AND t.dispatch_state IN ('dispatched', 'failed') " +
+      "AND EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.task_id) " +
+      "AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.task_id AND (" +
+      "r.conclusion IS NULL OR r.notify_state IS NULL OR " +
+      "r.notify_state NOT IN ('sent', 'failed', 'uncertain') OR r.notify_due_at IS NOT NULL)) " +
+      "ORDER BY t.created_at LIMIT ?", cutoff, terminalCleanupBatchSize,
+    ).toArray();
+    for (const { task_id: taskId } of candidates) {
+      this.sql.exec("DELETE FROM runs WHERE task_id = ?", taskId);
+      this.sql.exec("DELETE FROM tasks WHERE task_id = ? AND created_at < ?", taskId, cutoff);
+    }
+    if (candidates.length) console.log("Pruned terminal GitHub task history", candidates.length);
+    return candidates.length;
   }
 
   async schedule() {
@@ -288,6 +311,7 @@ export class TaskStore {
 
   async alarm() {
     try {
+      this.storage.transactionSync(() => this.cleanupTerminalTasks());
       const run = this.first(
         "SELECT runs.*, tasks.chat_id FROM runs JOIN tasks USING(task_id) " +
         "WHERE notify_due_at <= ? ORDER BY notify_due_at LIMIT 1", Date.now(),

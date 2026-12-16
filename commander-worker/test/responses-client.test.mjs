@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readResponsesCompletion, ResponsesProtocolError } from "../src/responses-client.mjs";
-import { fetchResponsesCompletion } from "../src/model-usage.mjs";
+import { fetchModelCompletion, fetchResponsesCompletion } from "../src/model-usage.mjs";
 
 const encoder = new TextEncoder();
 const reply = JSON.stringify({ reply: "你好，雨窗边的橘猫。", proposal: null });
@@ -226,6 +226,32 @@ test("Responses usage telemetry maps cache and reasoning counts while preserving
   assert.equal(events[0].finish_reason, "stop");
   assert.equal(events[0].truncated, false);
   assert.doesNotMatch(JSON.stringify(events), /橘猫|proposal|fixture/);
+});
+
+test("Telegram model telemetry correlates update IDs and queue delay without logging content", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (entry) => events.push(entry));
+  let call = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (call++ === 0) return stream([
+      event("response.completed", { response: completed() }),
+    ]);
+    return Response.json({ model: "deepseek-flash", usage: { prompt_tokens: 2, completion_tokens: 1 }, choices: [
+      { finish_reason: "stop", message: { content: "private-reply" } },
+    ] });
+  });
+
+  await fetchResponsesCompletion("telegram", "gpt-6.1-sol", "https://fixture.invalid/v1/responses", {
+    body: "private-prompt",
+  }, { updateId: 296618924, queueWaitMs: 431 });
+  await fetchModelCompletion("telegram", "deepseek-flash", "https://fixture.invalid/v1/chat/completions", {
+    body: "private-prompt",
+  }, { updateId: 296618925, queueWaitMs: 932 });
+
+  assert.deepEqual(events.map(({ update_id, queue_wait_ms }) => [update_id, queue_wait_ms]), [
+    [296618924, 431], [296618925, 932],
+  ]);
+  assert.doesNotMatch(JSON.stringify(events), /private-prompt|private-reply|fixture/);
 });
 
 test("Responses timing telemetry records safe phase markers and event categories", async (t) => {

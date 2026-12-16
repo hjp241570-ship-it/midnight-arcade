@@ -37,6 +37,16 @@ function response(files, summary = "更新游戏站") {
   return { finish_reason: "stop", message: { content: JSON.stringify({ summary, files }) } };
 }
 
+function scope(files) {
+  return { finish_reason: "stop", message: { content: JSON.stringify({ files }) } };
+}
+
+function batchResponse(paths, files = {}, summary = "更新网站") {
+  const changed = new Set(Object.keys(files));
+  const skipped = paths.filter((name) => !changed.has(name)).map((name) => ({ path: name, reason: "本批检查后无需改动" }));
+  return { finish_reason: "stop", message: { content: JSON.stringify({ summary, files, skipped }) } };
+}
+
 test("a small edit uses original anchors and can be combined with creating and deleting files", async (t) => {
   const f = setup(t, [response({
     "index.html": [
@@ -238,6 +248,78 @@ test("a completed response with invalid JSON retries without raising the token c
   assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
 });
 
+test("oversized site context is scoped and generated in batches before any write", async (t) => {
+  const first = "<main><p>OLD_A</p>" + "a".repeat(36 * 1024);
+  const second = "<main><p>OLD_B</p>" + "b".repeat(36 * 1024);
+  const f = setup(t, [
+    batchResponse(["index.html"]),
+    batchResponse(["games/a.html"], { "games/a.html": [{ before: "OLD_A", after: "NEW_A" }] }),
+    batchResponse(["games/b.html"], { "games/b.html": [{ before: "OLD_B", after: "NEW_B" }] }),
+    batchResponse(["games/old.html"]),
+  ]);
+  fs.writeFileSync(f.path("games/a.html"), first, "utf8");
+  fs.writeFileSync(f.path("games/b.html"), second, "utf8");
+
+  await f.run("全面升级所有游戏");
+
+  assert.equal(f.requests.length, 4);
+  assert.match(f.requests[0].messages[1].content, /index\.html/);
+  assert.match(f.requests[1].messages[1].content, /games\/a\.html/);
+  assert.doesNotMatch(f.requests[1].messages[1].content, /NEW_B/);
+  assert.match(f.requests[2].messages[1].content, /games\/b\.html/);
+  assert.match(f.requests[3].messages[1].content, /games\/old\.html/);
+  assert.equal(f.read("games/a.html"), first.replace("OLD_A", "NEW_A"));
+  assert.equal(f.read("games/b.html"), second.replace("OLD_B", "NEW_B"));
+});
+
+test("a failed later site batch leaves earlier batch changes unapplied", async (t) => {
+  const first = "<main><p>OLD_A</p>" + "a".repeat(36 * 1024);
+  const second = "<main><p>OLD_B</p>" + "b".repeat(36 * 1024);
+  const f = setup(t, [
+    batchResponse(["index.html"]),
+    batchResponse(["games/a.html"], { "games/a.html": [{ before: "OLD_A", after: "NEW_A" }] }),
+    batchResponse(["games/b.html"]),
+    { finish_reason: "stop", message: { content: "not json" } },
+    { finish_reason: "stop", message: { content: "still not json" } },
+  ]);
+  fs.writeFileSync(f.path("games/a.html"), first, "utf8");
+  fs.writeFileSync(f.path("games/b.html"), second, "utf8");
+
+  await assert.rejects(f.run("全面升级所有游戏"), /invalid JSON/);
+  assert.equal(f.read("games/a.html"), first);
+  assert.equal(f.read("games/b.html"), second);
+});
+
+test("broad requests stop before model calls when the bounded batch limit is exceeded", async (t) => {
+  const f = setup(t, []);
+  const sources = [];
+  for (let index = 0; index < 9; index++) {
+    const rel = `games/bulk-${index}.html`;
+    const source = `<main>${index}</main>` + "x".repeat(33 * 1024);
+    fs.writeFileSync(f.path(rel), source, "utf8");
+    sources.push([rel, source]);
+  }
+
+  await assert.rejects(f.run("全面升级所有游戏"), /too broad for one run/);
+  assert.equal(f.requests.length, 0);
+  for (const [rel, source] of sources) assert.equal(f.read(rel), source);
+});
+
+test("batched planning can create a new allowed site file", async (t) => {
+  const large = "<main><p>OLD</p>" + "x".repeat(36 * 1024);
+  const f = setup(t, [
+    response(["games/new.html", "games/large.html"]),
+    batchResponse(["games/new.html"], { "games/new.html": "<main>新游戏</main>" }),
+    batchResponse(["games/large.html"], { "games/large.html": [{ before: "OLD", after: "NEW" }] }),
+  ]);
+  fs.writeFileSync(f.path("games/large.html"), large, "utf8");
+
+  await f.run("升级游戏并增加一个新游戏页面");
+
+  assert.equal(f.read("games/new.html"), "<main>新游戏</main>");
+  assert.equal(f.read("games/large.html"), large.replace("OLD", "NEW"));
+});
+
 test("brief DeepSeek rate limits permit one retry and longer limits stop immediately", async (t) => {
   const f = setup(t, [
     new Response(null, { status: 429, headers: { "Retry-After": "0" } }),
@@ -249,17 +331,17 @@ test("brief DeepSeek rate limits permit one retry and longer limits stop immedia
   assert.deepEqual(f.requests.map(({ max_tokens }) => max_tokens), [8192, 8192, 8192]);
 });
 
-test("large files must be included in model context before they can be rewritten", async (t) => {
+test("omitted files are selected and passed in bounded batches before edits are accepted", async (t) => {
   const f = setup(t, [
-    response({ "games/large.html": "内容未提供时禁止替换" }),
-    response({ "games/large.html": [{ before: "OLD", after: "NEW" }] }),
+    scope(["games/large.html"]),
+    batchResponse(["games/large.html"], { "games/large.html": [{ before: "OLD", after: "NEW" }] }),
   ]);
   const source = "OLD" + "a".repeat(40_000);
   fs.writeFileSync(f.path("games/large.html"), source, "utf8");
-  await assert.rejects(f.run(), /source omitted/);
-  assert.equal(f.read("games/large.html"), source);
-  assert.match(f.requests[0].messages[1].content, /未提供源码的文件】\n\["games\/large\.html"\]/);
-  await f.run("更新 games/large.html");
+  await f.run("优化猜数字游戏");
+  assert.equal(f.requests.length, 2);
+  assert.match(f.requests[0].messages[1].content, /games\/large\.html/);
+  assert.ok(f.requests[1].messages[1].content.includes(source));
   assert.equal(f.read("games/large.html"), source.replace("OLD", "NEW"));
 });
 

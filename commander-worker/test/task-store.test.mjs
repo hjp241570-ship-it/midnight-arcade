@@ -231,6 +231,7 @@ function fixture(t, options = {}) {
 
   return {
     db, task, run, chat, seedTask, sendText, callback, report, completed, tick,
+    get store() { return store; },
     dispatches, lookups, messages, modelRequests, edits, photos, progressEdits, bridge, imageResult,
     image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
     images: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid").all(),
@@ -1400,4 +1401,61 @@ test("claiming a task prevents its queued cancel button from interrupting genera
   const response = await (await f.callback("img_cancel", { id: row.task_id, messageId: row.progress_message_id }, 101)).json();
   assert.match(response.text, /不能取消/);
   assert.equal(f.image().state, "claimed");
+});
+
+test("old terminal task history is pruned while active and pending work is retained", async (t) => {
+  const f = fixture(t);
+  const now = Date.now();
+  const old = now - 100 * 24 * 60 * 60 * 1000;
+  function insertTask(updateId, dispatchState, runRows = []) {
+    const inserted = f.store.enqueueTask(updateId, chatId, "historical prompt");
+    const taskId = inserted.task_id;
+    const runIdForTask = 50_000_000 + updateId;
+    f.db.prepare("UPDATE tasks SET created_at=?,dispatch_state=?,dispatch_due_at=NULL,run_id=? WHERE task_id=?")
+      .run(old, dispatchState, runIdForTask, taskId);
+    for (const [attempt, conclusion, notifyState, dueAt] of runRows) {
+      f.db.prepare("INSERT INTO runs(task_id,run_id,attempt,conclusion,changed,commit_sha,summary,notify_state,notify_due_at) " +
+        "VALUES(?,?,?,?,?,?,?,?,?)")
+        .run(taskId, runIdForTask, attempt, conclusion, 1, commit, "历史摘要", notifyState, dueAt);
+    }
+    return taskId;
+  }
+
+  const delivered = insertTask(501, "dispatched", [[1, "success", "sent", null]]);
+  const oldQueued = insertTask(502, "queued");
+  const oldChecking = insertTask(503, "checking");
+  const notificationPending = insertTask(504, "dispatched", [[1, "success", "queued", now + 10_000]]);
+  const notificationInFlight = insertTask(505, "dispatched", [[1, "failure", "sending", null]]);
+  const runIncomplete = insertTask(506, "dispatched", [[1, null, null, null]]);
+
+  await f.sendText("/status", 507);
+
+  const exists = (taskId) => Boolean(f.db.prepare("SELECT task_id FROM tasks WHERE task_id=?").get(taskId));
+  assert.equal(exists(delivered), false);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM runs WHERE task_id=?").get(delivered).count, 0);
+  for (const taskId of [oldQueued, oldChecking, notificationPending, notificationInFlight, runIncomplete]) {
+    assert.equal(exists(taskId), true, "active or unnotified task must be kept");
+  }
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM runs WHERE task_id=?").get(notificationPending).count, 1);
+});
+
+test("terminal task retention cleanup deletes at most one bounded batch per call", async (t) => {
+  const f = fixture(t);
+  const old = Date.now() - 100 * 24 * 60 * 60 * 1000;
+  for (let index = 0; index < 103; index++) {
+    const inserted = f.store.enqueueTask(600 + index, chatId, "done");
+    const taskId = inserted.task_id;
+    const runIdForTask = 60_000_000 + index;
+    f.db.prepare("UPDATE tasks SET created_at=?,dispatch_state='dispatched',dispatch_due_at=NULL,run_id=? WHERE task_id=?")
+      .run(old, runIdForTask, taskId);
+    f.db.prepare("INSERT INTO runs(task_id,run_id,attempt,conclusion,changed,commit_sha,summary,notify_state) " +
+      "VALUES(?,?,1,'success',1,?,'done','sent')").run(taskId, runIdForTask, commit);
+  }
+
+  const pruned = f.store.storage.transactionSync(() => f.store.cleanupTerminalTasks());
+  assert.equal(pruned, 100);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM tasks").get().count, 3);
+  const next = f.store.storage.transactionSync(() => f.store.cleanupTerminalTasks());
+  assert.equal(next, 3);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM tasks").get().count, 0);
 });
