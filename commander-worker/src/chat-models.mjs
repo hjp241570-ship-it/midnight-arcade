@@ -6,7 +6,9 @@ const aliases = new Map([
 ]);
 
 const jarvisModels = { sol: "gpt-6.1-sol", astra: "gpt-6-astra", astra63: "gpt-6.3-astra" };
-export const defaultChatModel = "deepseek";
+// Keep DeepSeek available as an explicit choice, but avoid unexpected charges
+// for new chats that have not selected a model yet.
+export const defaultChatModel = "sol";
 
 export function normalizeChatModel(value) {
   return typeof value === "string" ? aliases.get(value.trim().toLowerCase()) ?? null : null;

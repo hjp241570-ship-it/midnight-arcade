@@ -1,5 +1,6 @@
 import { Conversation } from "./conversation.mjs";
 import { ImageTasks } from "./image-tasks.mjs";
+import { chatModelLabel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram, sendTelegramReview } from "./telegram.mjs";
 
 const workflowPath = "/actions/workflows/evolve.yml";
@@ -35,9 +36,14 @@ export class TaskStore {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS tasks (" +
       "task_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, update_id INTEGER NOT NULL UNIQUE, " +
-      "created_at INTEGER NOT NULL, prompt TEXT, run_id INTEGER UNIQUE, " +
+      "created_at INTEGER NOT NULL, prompt TEXT, model_id TEXT, run_id INTEGER UNIQUE, " +
       "dispatch_state TEXT NOT NULL, dispatch_due_at INTEGER, checks INTEGER NOT NULL DEFAULT 0)",
     );
+    if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some(({ name }) => name === "model_id")) {
+      // Existing queued tasks have no reliable model snapshot. Leave them NULL
+      // so dispatch can fail closed instead of silently charging another provider.
+      this.sql.exec("ALTER TABLE tasks ADD COLUMN model_id TEXT");
+    }
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS runs (" +
       "task_id TEXT NOT NULL REFERENCES tasks(task_id), run_id INTEGER, attempt INTEGER NOT NULL, " +
@@ -88,12 +94,14 @@ export class TaskStore {
         if (result.error) return Response.json({ ok: false, error: result.error }, { status: result.status });
         if (result.existing) return Response.json({ ok: true, duplicate: true });
         const review = result.review;
+        const taskModelId = this.first("SELECT model_id FROM tasks WHERE task_id=?", review.task_id)?.model_id;
+        const model = normalizeChatModel(taskModelId) ? chatModelLabel(this.env, taskModelId) : "模型未绑定";
         const paths = JSON.parse(review.files);
         const shown = paths.slice(0, 12).map((name) => "• " + name.slice(0, 80));
         if (paths.length > shown.length) shown.push("…以及另外 " + (paths.length - shown.length) + " 个文件");
         const listing = shown.join("\n");
         const delivery = await sendTelegramReview(this.env, review.chat_id,
-          "网站补丁需要你审核后才会发布。\n摘要：" + review.summary +
+          "网站补丁需要你审核后才会发布。\n模型：" + model + "\n摘要：" + review.summary +
           "\n涉及文件：\n" + listing +
           "\n补丁预览：\n" + review.preview +
           "\n源运行：https://github.com/" + this.repo + "/actions/runs/" + review.source_run_id +
@@ -122,11 +130,13 @@ export class TaskStore {
     }
   }
 
-  enqueueTask(updateId, chatId, prompt) {
+  enqueueTask(updateId, chatId, prompt, modelId) {
+    const selectedModel = normalizeChatModel(modelId);
+    if (!selectedModel) throw new TypeError("A supported model must be selected for every site task");
     return this.first(
-      "INSERT INTO tasks (task_id, chat_id, update_id, created_at, prompt, dispatch_state, dispatch_due_at) " +
-      "VALUES (?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING RETURNING task_id",
-      crypto.randomUUID(), chatId, updateId, Date.now(), prompt, Date.now(),
+      "INSERT INTO tasks (task_id, chat_id, update_id, created_at, prompt, model_id, dispatch_state, dispatch_due_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING RETURNING task_id",
+      crypto.randomUUID(), chatId, updateId, Date.now(), prompt, selectedModel, Date.now(),
     );
   }
 
@@ -373,16 +383,20 @@ export class TaskStore {
       "WHERE task_id=? AND notify_state='queued' RETURNING task_id", review.task_id);
     if (!claimed) return;
     const runUrl = review.publish_run_id ? "https://github.com/" + this.repo + "/actions/runs/" + review.publish_run_id : null;
+    const model = normalizeChatModel(review.model_id)
+      ? chatModelLabel(this.env, review.model_id) : "模型未绑定";
+    const modelLine = "模型：" + model + "\n";
     let text;
     if (review.publish_conclusion === "success") {
       text = review.changed === 1
-        ? "补丁已审核并推送，通常约 20–30 秒生效。\n" + (review.publish_summary || review.summary) +
+        ? modelLine + "补丁已审核并推送，通常约 20–30 秒生效。\n" + (review.publish_summary || review.summary) +
           "\n站点：" + this.env.SITE_URL + "\n提交：" + (review.commit_sha ?? "").slice(0, 12) + "\n运行记录：" + runUrl
-        : "补丁发布工作流成功，提交摘要暂不可用，站点通常约 20–30 秒生效。\n站点：" +
+        : modelLine + "补丁发布工作流成功，提交摘要暂不可用，站点通常约 20–30 秒生效。\n站点：" +
           this.env.SITE_URL + "\n运行记录：" + runUrl;
     } else {
       const labels = { failure: "失败", cancelled: "已取消", timed_out: "超时" };
-      text = "已审核补丁的发布任务" + (labels[review.publish_conclusion] ?? "未完成") + "。\n运行记录：" + (runUrl ?? "请查看 GitHub Actions");
+      text = modelLine + "已审核补丁的发布任务" + (labels[review.publish_conclusion] ?? "未完成") +
+        "。\n运行记录：" + (runUrl ?? "请查看 GitHub Actions");
     }
     const delivery = await sendTelegram(this.env, review.chat_id, text);
     const sent = Number.isSafeInteger(delivery.result?.message_id);
@@ -410,6 +424,20 @@ export class TaskStore {
   }
 
   async dispatch(task) {
+    const modelId = normalizeChatModel(task.model_id);
+    if (!modelId) {
+      this.sql.exec(
+        "UPDATE tasks SET dispatch_state = 'failed', prompt = NULL, dispatch_due_at = NULL WHERE task_id = ?",
+        task.task_id,
+      );
+      this.sql.exec(
+        "INSERT INTO runs (task_id, attempt, conclusion, summary, notify_state, notify_due_at) " +
+        "VALUES (?, 0, 'dispatch_failed', ?, 'queued', ?) ON CONFLICT(task_id, attempt) DO NOTHING",
+        task.task_id, "模型选择缺失，请重新确认任务。", Date.now(),
+      );
+      await this.schedule();
+      return;
+    }
     // Persist the ambiguous state before POST. A crash here must lead to a lookup, never another POST.
     this.sql.exec(
       "UPDATE tasks SET dispatch_state = 'checking', prompt = NULL, dispatch_due_at = ? WHERE task_id = ?",
@@ -421,7 +449,7 @@ export class TaskStore {
     try {
       response = await this.githubRequest("/dispatches", {
         method: "POST",
-        body: JSON.stringify({ ref: "main", inputs: { prompt: task.prompt, task_id: task.task_id } }),
+        body: JSON.stringify({ ref: "main", inputs: { prompt: task.prompt, task_id: task.task_id, model_id: modelId } }),
       });
     } catch {
       return; // The scheduled lookup handles an unknown POST outcome.
@@ -491,19 +519,22 @@ export class TaskStore {
 
   notification(run) {
     const runUrl = "https://github.com/" + this.repo + "/actions/runs/" + run.run_id;
-    if (run.conclusion === "dispatch_failed") return "GitHub 派发失败（" + run.summary + "）。";
+    const model = normalizeChatModel(run.task_model_id)
+      ? chatModelLabel(this.env, run.task_model_id) : "模型未绑定";
+    const modelLine = "模型：" + model + "\n";
+    if (run.conclusion === "dispatch_failed") return modelLine + "GitHub 派发失败（" + run.summary + "）。";
     if (run.conclusion === "success") {
-      if (run.changed === 0) return "本次无改动。\n运行记录：" + runUrl;
+      if (run.changed === 0) return modelLine + "本次无改动。\n运行记录：" + runUrl;
       if (run.changed === 1) {
-        return "代码已推送，通常约 20–30 秒生效。\n" +
+        return modelLine + "代码已推送，通常约 20–30 秒生效。\n" +
           (run.summary || "摘要暂不可用") + "\n站点：" + this.env.SITE_URL +
           "\n提交：" + run.commit_sha.slice(0, 12) + "\n运行记录：" + runUrl;
       }
-      return "GitHub Actions 已成功，改动摘要暂不可用。\n运行记录：" + runUrl;
+      return modelLine + "GitHub Actions 已成功，改动摘要暂不可用。\n运行记录：" + runUrl;
     }
 
     const descriptions = { failure: "失败", cancelled: "已取消", timed_out: "超时" };
-    return "GitHub Actions " + (descriptions[run.conclusion] ?? run.conclusion) + "。\n运行记录：" + runUrl;
+    return modelLine + "GitHub Actions " + (descriptions[run.conclusion] ?? run.conclusion) + "。\n运行记录：" + runUrl;
   }
 
   async sendNotification(run) {
@@ -557,13 +588,13 @@ export class TaskStore {
     try {
       this.storage.transactionSync(() => this.cleanupTerminalTasks());
       const run = this.first(
-        "SELECT runs.*, tasks.chat_id FROM runs JOIN tasks USING(task_id) " +
+        "SELECT runs.*, tasks.chat_id, tasks.model_id AS task_model_id FROM runs JOIN tasks USING(task_id) " +
         "WHERE notify_due_at <= ? ORDER BY notify_due_at LIMIT 1", Date.now(),
       );
       if (run) await this.sendNotification(run);
 
       const reviewNotice = this.first(
-        "SELECT site_reviews.*, tasks.chat_id FROM site_reviews JOIN tasks USING(task_id) " +
+        "SELECT site_reviews.*, tasks.chat_id, tasks.model_id FROM site_reviews JOIN tasks USING(task_id) " +
         "WHERE site_reviews.notify_due_at <= ? AND site_reviews.notify_state='queued' " +
         "ORDER BY site_reviews.notify_due_at LIMIT 1", Date.now(),
       );

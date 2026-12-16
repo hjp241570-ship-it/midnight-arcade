@@ -6,11 +6,11 @@
 
 新增三个服务商模型 ID：`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.3-astra`。这些是用户提供的 Jarvis 网关模型名称，真实可用性与权限以服务商账户为准，不作为 OpenAI 官方型号声明。
 
-首次只需到 Cloudflare 的 **commander-worker → Settings → Variables and Secrets** 添加 **Secret `JARVIS_API_KEY`**，值填自己的 API Key，保存并部署。不要把 Key 写进仓库、发送到聊天或粘贴到浏览器地址栏。
+Cloudflare Worker 的 **commander-worker → Settings → Variables and Secrets** 需要 **Secret `JARVIS_API_KEY`**，值填自己的 API Key，保存并部署。还要在 GitHub 仓库 **Settings → Secrets and variables → Actions** 添加同一服务商账户的 **Secret `JARVIS_API_KEY`**，供确认后的改码任务使用。DeepSeek 仍是可选项；要继续选择它，GitHub 也需配置 **Secret `DEEPSEEK_API_KEY`**。如果 Worker 设置过自定义 `JARVIS_BASE_URL`、`LLM_BASE_URL` 或 `LLM_MODEL`，需在 GitHub Actions Variables 中设置相同值。不要把 Key 写进仓库、发送到聊天或粘贴到浏览器地址栏。
 
-可选普通变量 `JARVIS_BASE_URL` 默认 `https://jarvisai.to/v1`。Jarvis 走 `/responses` 与 `stream: true`，不使用 `/chat/completions`；现有 DeepSeek 仍使用 `DEEPSEEK_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`。不用修改 Telegram Webhook、Bot Token 或 GitHub Secrets。未配置 Jarvis Secret 时，其选项会提示配置要求，现有模型仍可使用。
+可选普通变量 `JARVIS_BASE_URL` 默认 `https://jarvisai.to/v1`。Jarvis 走 `/responses` 与 `stream: true`，不使用 `/chat/completions`；DeepSeek 使用 `DEEPSEEK_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`。新聊天默认使用 Sol，DeepSeek 需显式选择。网站提案确认后的改码任务会固定使用生成提案时选中的同一模型；缺少该模型的 GitHub Secret 时任务会失败回执，不会回退到 DeepSeek。GitHub Actions 与 Cloudflare Worker 的 Secrets 分开保存。无需修改 Telegram Webhook 或 Bot Token。
 
-切换聊天模型会携带最近对话历史；切换到不同模型时，旧的待确认提案和未发送回复失效，防止迟到的旧模型回复恢复可执行草案。模型输出仍校验固定 JSON，网站修改仍须用户确认。`/draw` 使用固定的本地生图模型；GitHub Actions 的网站执行模型单独配置，不随 `/model` 改变。
+切换聊天模型会携带最近对话历史；切换到不同模型时，旧的待确认提案和未发送回复失效，防止迟到的旧模型回复恢复可执行草案。网站任务在确认时将提案模型快照写入 Durable Object，并传给 GitHub Actions；运行中切换模型不会改变已入队任务。模型输出仍校验固定 JSON，网站修改仍须用户确认。`/draw` 使用固定的本地生图模型，不受聊天模型选择影响。
 
 Jarvis 的 `sol` 最多等待 60 秒，`astra` 与 `astra63` 最多等待 120 秒，输出预算上限 4096 tokens。Responses 请求不会因错误自动换供应商或重发付费请求。流读取有长度和事件数上限，未完整收到成功终态的回复不能成为提案。Worker 日志记录模型名、更新 ID、排队等待时间、流阶段计时及 token 数，不记录密钥、提示词或回复正文。
 

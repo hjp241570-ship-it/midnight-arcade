@@ -17,7 +17,7 @@ test("chat model registry resolves only approved aliases without exposing creden
     assert.equal(chatModelConfig(env, id).model, model);
     assert.equal(chatModelConfig(env, id).timeoutMs, id === "sol" ? 60_000 : 120_000);
   }
-  assert.equal(chatModelConfig(env).timeoutMs, 12_000);
+  assert.equal(chatModelConfig(env).timeoutMs, 60_000);
   assert.equal(normalizeChatModel("arbitrary-model"), null);
   assert.throws(() => chatModelConfig(env, "arbitrary-model"));
   const options = chatModelOptions(env);
@@ -32,7 +32,8 @@ test("model endpoint selection rejects unsafe bases before any request", () => {
     assert.throws(() => chatModelEndpoint(chatModelConfig({ ...env, JARVIS_BASE_URL: base }, "sol")));
   }
   assert.equal(chatModelEndpoint(chatModelConfig(env, "sol")).href, "https://jarvisai.to/v1/responses");
-  assert.equal(chatModelEndpoint(chatModelConfig({ ...env, LLM_BASE_URL: "https://example.invalid/api/v1/" })).href, "https://example.invalid/api/v1/chat/completions");
+  assert.equal(chatModelEndpoint(chatModelConfig({ ...env, LLM_BASE_URL: "https://example.invalid/api/v1/" }, "deepseek")).href,
+    "https://example.invalid/api/v1/chat/completions");
 });
 
 test("each Jarvis model uses Responses streaming and its dedicated credential with bounded context", async (t) => {

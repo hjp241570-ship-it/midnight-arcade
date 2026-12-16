@@ -24,9 +24,15 @@ function contentTypeClass(response) {
 function requestContext(context) {
   const updateId = count(context?.updateId);
   const queueWaitMs = count(context?.queueWaitMs);
+  const callIndex = count(context?.callIndex);
+  const taskId = typeof context?.taskId === "string" &&
+    /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(context.taskId)
+    ? context.taskId.toLowerCase() : null;
   return {
     ...(updateId !== null ? { update_id: updateId } : {}),
     ...(queueWaitMs !== null ? { queue_wait_ms: queueWaitMs } : {}),
+    ...(taskId ? { task_id: taskId } : {}),
+    ...(callIndex !== null ? { call_index: callIndex } : {}),
   };
 }
 

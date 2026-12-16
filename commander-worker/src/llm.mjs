@@ -1,5 +1,5 @@
 import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
-import { chatModelConfig, chatModelEndpoint } from "./chat-models.mjs";
+import { chatModelConfig, chatModelEndpoint, defaultChatModel } from "./chat-models.mjs";
 
 export const modelTimeoutMs = 12_000;
 
@@ -70,7 +70,7 @@ function parseReply(choice) {
   return { output: { reply, proposal: { summary, prompt } } };
 }
 
-export async function draftReply(env, text, history, previous, updateId, modelId = "deepseek", queueWaitMs = 0) {
+export async function draftReply(env, text, history, previous, updateId, modelId = defaultChatModel, queueWaitMs = 0) {
   const config = chatModelConfig(env, modelId);
   if (!config.apiKey?.trim()) {
     throw new ModelReplyError("missing_api_key", "对话服务尚未配置 " + config.secretName + "。");

@@ -7,7 +7,7 @@ import { evolveSite } from "./evolve-site.mjs";
 
 const original = "<html><title>旧标题</title><p>测试段落</p></html>";
 
-function setup(t, replies) {
+function setup(t, replies, options = {}) {
   const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), "evolve-site-test-"));
   t.after(() => fs.rmSync(siteDir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(siteDir, "index.html"), original, "utf8");
@@ -18,14 +18,19 @@ function setup(t, replies) {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "warn", (warning) => warnings.push(warning));
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(url, "https://api.deepseek.com/chat/completions");
+    assert.equal(String(url), options.modelId && options.modelId !== "deepseek"
+      ? "https://jarvisai.to/v1/responses" : "https://api.deepseek.com/v1/chat/completions");
     requests.push(JSON.parse(init.body));
     assert.ok(replies.length, "Unexpected additional model request");
     const reply = replies.shift();
     return reply instanceof Response ? reply : Response.json({ choices: [reply] });
   });
   return {
-    run: (prompt = "更新游戏站") => evolveSite({ siteDir, prompt, apiKey: "fixture-key" }),
+    run: (prompt = "更新游戏站", modelId = options.modelId ?? "deepseek", budgetLimits) => evolveSite({
+      siteDir, prompt, modelId, taskId: "11111111-1111-4111-8111-111111111111",
+      budgetLimits,
+      env: { DEEPSEEK_API_KEY: "fixture-key", JARVIS_API_KEY: "fixture-jarvis", ...options.env },
+    }),
     path: (name) => path.join(siteDir, name),
     read: (name) => fs.readFileSync(path.join(siteDir, name), "utf8"),
     requests,
@@ -42,9 +47,14 @@ function scope(files) {
 }
 
 function batchResponse(paths, files = {}, summary = "更新网站") {
-  const changed = new Set(Object.keys(files));
-  const skipped = paths.filter((name) => !changed.has(name)).map((name) => ({ path: name, reason: "本批检查后无需改动" }));
-  return { finish_reason: "stop", message: { content: JSON.stringify({ summary, files, skipped }) } };
+  void paths;
+  return { finish_reason: "stop", message: { content: JSON.stringify({ summary, files }) } };
+}
+
+function responsesPlan(files, summary = "更新游戏站", model = "gpt-6.1-sol") {
+  return Response.json({ status: "completed", model, output: [
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ summary, files }) }] },
+  ], usage: { input_tokens: 42, output_tokens: 18, input_tokens_details: { cached_tokens: 10 } } });
 }
 
 test("a small edit uses original anchors and can be combined with creating and deleting files", async (t) => {
@@ -68,6 +78,66 @@ test("a complete whole-file rewrite remains supported", async (t) => {
   const f = setup(t, [response({ "index.html": "<html>新首页</html>" })]);
   await f.run();
   assert.equal(f.read("index.html"), "<html>新首页</html>");
+});
+
+test("the selected Sol model uses its Jarvis Responses endpoint and credentials", async (t) => {
+  const f = setup(t, [responsesPlan({
+    "index.html": [{ before: "旧标题", after: "Sol 标题" }],
+  })], { modelId: "sol" });
+  await f.run("更新首页标题");
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].model, "gpt-6.1-sol");
+  assert.equal(f.requests[0].stream, true);
+  assert.equal(f.requests[0].store, false);
+  assert.equal(f.requests[0].text.format.type, "json_object");
+  assert.equal(f.read("index.html"), original.replace("旧标题", "Sol 标题"));
+});
+
+test("every allowlisted Jarvis model is routed consistently for site edits", async (t) => {
+  for (const [modelId, model] of [["sol", "gpt-6.1-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
+    await t.test(modelId, async (st) => {
+      const f = setup(st, [responsesPlan({
+        "index.html": [{ before: "旧标题", after: modelId }],
+      }, "更新网站", model)], { modelId });
+      await f.run("更新首页标题");
+      assert.equal(String(f.requests[0].model), model);
+      assert.equal(f.requests[0].stream, true);
+      assert.equal(f.requests[0].store, false);
+      assert.equal(f.requests[0].text.format.type, "json_object");
+    });
+  }
+});
+
+test("a selected Jarvis model fails closed when its key is missing, even if DeepSeek is configured", async (t) => {
+  const f = setup(t, [], { modelId: "sol", env: { JARVIS_API_KEY: undefined } });
+  await assert.rejects(f.run(), /JARVIS_API_KEY/);
+  assert.equal(f.requests.length, 0);
+});
+
+test("the task-wide prompt budget rejects oversized work before making a billable request", async (t) => {
+  const f = setup(t, []);
+  await assert.rejects(f.run("x".repeat(600_000)), /prompt token budget/);
+  assert.equal(f.requests.length, 0);
+});
+
+test("one task-wide call budget covers plan generation and fragment repair", async (t) => {
+  const f = setup(t, [response({ "index.html": [{ before: "MISSING", after: "unapplied" }] })]);
+  await assert.rejects(f.run("更新首页标题", "deepseek", {
+    calls: 1, promptTokens: 100_000, completionTokens: 48_000,
+  }), /API call budget/);
+  assert.equal(f.requests.length, 1);
+});
+
+test("reported usage crossing the task budget prevents accepting or writing the plan", async (t) => {
+  const f = setup(t, [Response.json({
+    choices: [response({ "index.html": [{ before: "旧标题", after: "新标题" }] })],
+    usage: { prompt_tokens: 10, completion_tokens: 101 },
+  })]);
+  await assert.rejects(f.run("更新首页标题", "deepseek", {
+    calls: 24, promptTokens: 100_000, completionTokens: 100,
+  }), /completion token budget/);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.read("index.html"), original);
 });
 
 test("JSON parsing tolerates BOM, fenced prose, and trailing commas without changing string contents", async (t) => {
@@ -107,26 +177,24 @@ test("a truncated plan followed by invalid JSON gets one bounded format repair",
   assert.equal(f.read("index.html"), original.replace("<title>旧标题</title>", "<title>新标题</title>"));
 });
 
-test("two invalid JSON repairs stop safely without writing any files", async (t) => {
+test("one invalid JSON repair stops safely without writing any files", async (t) => {
   const f = setup(t, [
-    { finish_reason: "stop", message: { content: '{"files":{' } },
     { finish_reason: "stop", message: { content: '{"files":{' } },
     { finish_reason: "stop", message: { content: '{"files":{' } },
   ]);
   await assert.rejects(f.run(), /finished but returned invalid JSON/);
-  assert.equal(f.requests.length, 3);
-  assert.match(f.requests[2].messages[1].content, /前一轮格式修复仍未通过校验/);
+  assert.equal(f.requests.length, 2);
+  assert.match(f.requests[1].messages[1].content, /上一轮计划没有通过 JSON 校验/);
   assert.equal(f.read("index.html"), original);
 });
 
-test("a second bounded JSON repair can recover a plan after two malformed responses", async (t) => {
+test("one bounded JSON repair can recover a plan after a malformed response", async (t) => {
   const f = setup(t, [
     { finish_reason: "stop", message: { content: '{"files":{' } },
-    { finish_reason: "stop", message: { content: '{"files":{"index.html":' } },
     response({ "index.html": [{ before: "旧标题", after: "新标题" }] }),
   ]);
   await f.run();
-  assert.equal(f.requests.length, 3);
+  assert.equal(f.requests.length, 2);
   assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
 });
 
@@ -317,6 +385,26 @@ test("oversized site context is scoped and generated in batches before any write
   assert.match(f.requests[3].messages[1].content, /games\/old\.html/);
   assert.equal(f.read("games/a.html"), first.replace("OLD_A", "NEW_A"));
   assert.equal(f.read("games/b.html"), second.replace("OLD_B", "NEW_B"));
+});
+
+test("batched plans can omit unchanged paths without a skipped-file manifest", async (t) => {
+  const f = setup(t, [batchResponse(["index.html", "games/old.html"], {
+    "index.html": [{ before: "旧标题", after: "新标题" }],
+  })]);
+  await f.run("全面升级全站");
+  assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
+  assert.equal(f.read("games/old.html"), "<html>旧游戏</html>");
+});
+
+test("a batched plan that includes a path outside its batch is rejected before any write", async (t) => {
+  const f = setup(t, [batchResponse(["index.html", "games/old.html"], {
+    "index.html": [{ before: "旧标题", after: "不应写入" }],
+    "css/unplanned.css": ".unexpected { color: red; }",
+  })]);
+  await assert.rejects(f.run("全面升级全站"), /outside its planned batch/);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.read("index.html"), original);
+  assert.equal(fs.existsSync(f.path("css/unplanned.css")), false);
 });
 
 test("a failed later site batch leaves earlier batch changes unapplied", async (t) => {

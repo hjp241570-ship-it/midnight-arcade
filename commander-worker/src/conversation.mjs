@@ -38,7 +38,7 @@ export class Conversation {
     }
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS chat_model_settings (chat_id INTEGER PRIMARY KEY, " +
-      "model_id TEXT NOT NULL DEFAULT 'deepseek', menu_id TEXT)",
+      "model_id TEXT NOT NULL DEFAULT 'sol', menu_id TEXT)",
     );
   }
 
@@ -198,7 +198,15 @@ export class Conversation {
     }
 
     // The caller already holds the transaction that deduplicates the update and consumes the proposal.
-    if (!this.store.enqueueTask(update.updateId, update.chatId, proposal.prompt)) return {};
+    const modelId = normalizeChatModel(proposal.modelId);
+    if (!modelId) {
+      this.sql.exec("UPDATE chat_state SET proposal = NULL WHERE chat_id = ?", update.chatId);
+      return {
+        reply: "这个旧提案没有记录模型。请重新发送需求生成新提案，再确认执行。",
+        removeMessageId: proposal.messageId,
+      };
+    }
+    if (!this.store.enqueueTask(update.updateId, update.chatId, proposal.prompt, modelId)) return {};
     this.sql.exec(
       "UPDATE chat_state SET proposal = NULL, revision = revision + 1 WHERE chat_id = ?", update.chatId,
     );
@@ -212,11 +220,11 @@ export class Conversation {
 
   status(chat) {
     const counts = this.sql.exec(
-      "SELECT dispatch_state, COUNT(*) AS count FROM tasks WHERE chat_id = ? AND " +
+      "SELECT dispatch_state, model_id, COUNT(*) AS count FROM tasks WHERE chat_id = ? AND " +
       "(dispatch_state IN ('queued', 'checking', 'unknown') OR (dispatch_state = 'dispatched' AND " +
       "(SELECT conclusion FROM runs WHERE runs.task_id = tasks.task_id ORDER BY attempt DESC LIMIT 1) IS NULL)) " +
       "AND NOT EXISTS (SELECT 1 FROM site_reviews WHERE site_reviews.task_id = tasks.task_id) " +
-      "GROUP BY dispatch_state", chat.chat_id,
+      "GROUP BY dispatch_state, model_id", chat.chat_id,
     ).toArray();
     const labels = {
       queued: "已入队",
@@ -226,14 +234,20 @@ export class Conversation {
     };
     const proposal = this.currentProposal(chat);
     const review = this.store.first(
-      "SELECT summary FROM site_reviews WHERE chat_id = ? AND state IN ('pending', 'dispatching', 'checking', 'publishing') " +
-      "ORDER BY created_at DESC LIMIT 1", chat.chat_id,
+      "SELECT site_reviews.summary, tasks.model_id FROM site_reviews JOIN tasks USING(task_id) " +
+      "WHERE site_reviews.chat_id = ? AND site_reviews.state IN ('pending', 'dispatching', 'checking', 'publishing') " +
+      "ORDER BY site_reviews.created_at DESC LIMIT 1", chat.chat_id,
     );
     return [
       "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)),
-      proposal ? "待确认提案：" + proposal.summary : "当前没有待确认提案。",
-      review ? "待审核补丁：" + review.summary : "当前没有待审核补丁。",
-      ...(counts.length ? counts.map(({ dispatch_state, count }) => labels[dispatch_state] + "：" + count + " 项")
+      proposal ? "待确认提案：" + proposal.summary + "（模型：" +
+        (normalizeChatModel(proposal.modelId) ? chatModelLabel(this.store.env, proposal.modelId) : "模型未绑定") + "）"
+        : "当前没有待确认提案。",
+      review ? "待审核补丁：" + review.summary + "（模型：" +
+        (normalizeChatModel(review.model_id) ? chatModelLabel(this.store.env, review.model_id) : "模型未绑定") + "）"
+        : "当前没有待审核补丁。",
+      ...(counts.length ? counts.map(({ dispatch_state, model_id, count }) => labels[dispatch_state] +
+        "（" + (normalizeChatModel(model_id) ? chatModelLabel(this.store.env, model_id) : "模型未绑定") + "）：" + count + " 项")
         : [review ? "除待审核补丁外，当前没有其它正在执行的任务。" : "当前没有正在执行的任务。"]),
       this.store.images.status(chat.chat_id),
     ].join("\n");
@@ -297,7 +311,11 @@ export class Conversation {
         length -= removed.user.length + removed.assistant.length;
       }
       if (job.revision === chat.revision && output.proposal) {
-        proposal = { ...output.proposal, id: crypto.randomUUID(), revision: chat.revision, messageId: null };
+        proposal = {
+          ...output.proposal,
+          modelId: normalizeChatModel(job.model_id) ?? defaultChatModel,
+          id: crypto.randomUUID(), revision: chat.revision, messageId: null,
+        };
       }
       this.sql.exec(
         "UPDATE chat_state SET history = ?, proposal = CASE WHEN revision = ? THEN ? ELSE proposal END " +

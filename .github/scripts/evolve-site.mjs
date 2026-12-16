@@ -2,9 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { fetchModelCompletion } from "../../commander-worker/src/model-usage.mjs";
+import { fetchModelCompletion, fetchResponsesCompletion } from "../../commander-worker/src/model-usage.mjs";
+import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "../../commander-worker/src/chat-models.mjs";
 
-const model = "deepseek-flash";
 const outputLimits = [8192, 16384];
 const maximumPlanRequests = 5;
 const repairOutputLimit = 2048;
@@ -13,6 +13,8 @@ const maximumFragmentRepairRounds = 2;
 const maximumBatchBytes = 32 * 1024;
 const maximumBatchContextBytes = 72 * 1024;
 const maximumBatchCount = 12;
+// One cap for the whole workflow run, including planning and repair calls.
+const taskModelBudget = Object.freeze({ calls: 24, promptTokens: 250_000, completionTokens: 48_000 });
 const editableRoots = new Set(["games", "css", "js"]);
 const systemPrompt = [
   "你维护 Midnight Arcade 静态游戏站。只能修改 index.html、games/、css/ 和 js/ 内的公开站点文件。",
@@ -37,10 +39,59 @@ const repairPrompt = [
   "必须保留 rejected 中提供的文件名和 fragment 编号。每个编号返回一次，不得添加其他文件或片段。",
 ].join("\n");
 const batchPromptRules = [
-  "这是分批编辑任务。JSON 必须包含 summary、files 和 skipped 三项。",
-  "files 只放实际改动。skipped 是数组，每项为 {\"path\":\"本批文件路径\",\"reason\":\"不改的具体原因\"}。",
-  "本批允许修改的每个路径必须且只能出现在 files 或 skipped 其中一处；不得遗漏，不得增加本批之外的路径。",
+  "这是分批编辑任务。JSON 必须包含 summary 和 files 两项。",
+  "files 只列本批确实需要变更的文件；没有变更的本批文件省略即可。",
+  "只可修改本批允许修改的文件，不要输出跳过文件清单或未修改文件的理由。",
 ].join("\n");
+
+class ModelBudgetExceeded extends Error {
+  constructor(limit) {
+    super("Site model task reached its " + limit + " budget; stopped before another API request.");
+    this.name = "ModelBudgetExceeded";
+    this.limit = limit;
+  }
+}
+
+function createModelBudget(modelId, taskId, limits = taskModelBudget) {
+  return {
+    modelId, taskId, calls: 0, promptTokens: 0, reservedPromptTokens: 0,
+    completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, limits,
+  };
+}
+
+function usageCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function recordModelUsage(budget, data, estimatedPromptTokens, maxOutputTokens) {
+  const usage = data?.usage;
+  const promptTokens = usageCount(usage?.prompt_tokens);
+  const content = data?.choices?.[0]?.message?.content;
+  const estimatedCompletionTokens = typeof content === "string"
+    ? Math.min(maxOutputTokens, Math.ceil(Buffer.byteLength(content, "utf8") / 2)) : maxOutputTokens;
+  const completionTokens = usageCount(usage?.completion_tokens) ?? estimatedCompletionTokens;
+  const cacheHitTokens = usageCount(usage?.prompt_cache_hit_tokens) ??
+    usageCount(usage?.prompt_tokens_details?.cached_tokens);
+  const cacheMissTokens = usageCount(usage?.prompt_cache_miss_tokens);
+  budget.reservedPromptTokens = Math.max(0, budget.reservedPromptTokens - estimatedPromptTokens);
+  budget.promptTokens += promptTokens ?? estimatedPromptTokens;
+  budget.completionTokens += completionTokens ?? maxOutputTokens;
+  if (cacheHitTokens !== null) budget.cacheHitTokens += cacheHitTokens;
+  if (cacheMissTokens !== null) budget.cacheMissTokens += cacheMissTokens;
+}
+
+function reportModelBudget(budget) {
+  console.log(JSON.stringify({
+    event: "evolve_task_usage",
+    task_id: budget.taskId,
+    model_id: budget.modelId,
+    calls: budget.calls,
+    prompt_tokens: budget.promptTokens,
+    prompt_cache_hit_tokens: budget.cacheHitTokens,
+    prompt_cache_miss_tokens: budget.cacheMissTokens,
+    completion_tokens: budget.completionTokens,
+  }));
+}
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -183,12 +234,12 @@ function siteContext(siteDir, prompt) {
   return { siteDir, paths, files, omitted, catalog, sourceContents };
 }
 
-async function selectBatchTargets(apiKey, prompt, catalog, paths, siteDir) {
+async function selectBatchTargets(modelConfig, budget, prompt, catalog, paths, siteDir) {
   const manifest = JSON.stringify({ request: prompt, paths, source_files: catalog }, null, 2);
   let userPrompt = manifest;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const { response, data } = await requestPlan(apiKey, scopePrompt, userPrompt, 2048);
-    if (!response.ok) throw new Error("DeepSeek could not plan site file batches (HTTP " + response.status + ").");
+    const { response, data } = await requestPlan(modelConfig, scopePrompt, userPrompt, 2048, budget);
+  if (!response.ok) throw new Error("Selected model could not plan site file batches (HTTP " + response.status + ").");
     const choice = data?.choices?.[0];
     try {
       if (choice?.finish_reason !== "stop") throw new PlanOutputError("The file scope was incomplete.");
@@ -205,7 +256,7 @@ async function selectBatchTargets(apiKey, prompt, catalog, paths, siteDir) {
       }
       return selected;
     } catch (error) {
-      if (attempt === 2) throw new Error("DeepSeek could not select a valid site file scope.");
+      if (attempt === 2) throw new Error("Selected model could not select a valid site file scope.");
       const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
       userPrompt = manifest + "\n\n上一次文件清单无效，请只返回合法 JSON {\"files\":[\"路径\"]}。上次输出：\n" + content;
     }
@@ -264,29 +315,26 @@ function batchSource(siteDir, batch, catalog, sourceContents, paths, prompt) {
   ].join("\n");
 }
 
-async function getBatchedSitePlan(apiKey, prompt, context) {
+async function getBatchedSitePlan(modelConfig, budget, prompt, context) {
   const targets = isBroadSiteRequest(prompt)
     ? context.catalog.map(({ path: name }) => name).filter((name) =>
       (name === "index.html" || /^(?:games|css|js)\//.test(name)) &&
       /\.(?:html|css|js|mjs|json|svg)$/i.test(name))
-    : await selectBatchTargets(apiKey, prompt, context.catalog, context.paths, context.siteDir);
+    : await selectBatchTargets(modelConfig, budget, prompt, context.catalog, context.paths, context.siteDir);
   const files = Object.create(null);
   const summaries = [];
   const batches = targetBatches(targets, context.catalog);
   const workingContents = new Map(context.sourceContents);
-  let skippedCount = 0;
   console.log("Site edit scope selected " + targets.length + " file(s) in " + batches.length + " batch(es).");
   for (const batch of batches) {
     const batchPrompt = batchSource(context.siteDir, batch, context.catalog, workingContents,
       context.paths, prompt);
-    let plan = await getSitePlan(apiKey, batchPrompt, new Set(batch));
-    ({ plan } = await repairSiteFragments(apiKey, prompt, plan, context.siteDir, new Set()));
+    let plan = await getSitePlan(modelConfig, budget, batchPrompt, true);
+    validateBatchPaths(plan, context.siteDir, new Set(batch));
+    ({ plan } = await repairSiteFragments(modelConfig, budget, prompt, plan, context.siteDir, new Set()));
     const built = buildChanges(context.siteDir, plan, new Set());
-    skippedCount += plan.skipped.length;
-    const allowed = new Set(batch);
     for (const [name] of Object.entries(plan.files)) {
       const target = fileTarget(context.siteDir, name);
-      if (!allowed.has(target.rel)) throw new Error("Model changed a file outside its planned batch: " + target.rel + ".");
       if (Object.hasOwn(files, target.rel)) throw new Error("Site file appeared in more than one batch: " + target.rel + ".");
       files[target.rel] = plan.files[name];
       const next = built.changes.get(target.rel)?.next;
@@ -296,29 +344,82 @@ async function getBatchedSitePlan(apiKey, prompt, context) {
     if (typeof plan.summary === "string" && plan.summary.trim()) summaries.push(plan.summary.trim());
   }
   console.log("Site edit batches complete", {
-    selected_files: targets.length, changed_files: Object.keys(files).length, skipped_files: skippedCount,
+    selected_files: targets.length, changed_files: Object.keys(files).length,
   });
   return { summary: summaries.join("；").slice(0, 120), files };
 }
 
-function requestPlan(apiKey, instructions, prompt, maxTokens) {
-  return fetchModelCompletion("evolve", model, "https://api.deepseek.com/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + apiKey },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: "system", content: instructions },
-        { role: "user", content: prompt },
-      ],
-      response_format: { type: "json_object" },
-      thinking: { type: "disabled" },
-      max_tokens: maxTokens,
-      temperature: 0.25,
-    }),
-    redirect: "error",
-    signal: AbortSignal.timeout(75_000),
-  });
+function validateBatchPaths(plan, siteDir, allowedPaths) {
+  const seen = new Set();
+  for (const name of Object.keys(plan.files)) {
+    const target = fileTarget(siteDir, name);
+    if (!allowedPaths.has(target.rel)) {
+      throw new Error("Model changed a file outside its planned batch: " + target.rel + ".");
+    }
+    if (seen.has(target.rel)) throw new Error("Site file appeared more than once in a batch: " + target.rel + ".");
+    seen.add(target.rel);
+  }
+}
+
+async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget) {
+  if (budget.calls >= budget.limits.calls) throw new ModelBudgetExceeded("API call");
+  const estimatedPromptTokens = Math.ceil(Buffer.byteLength(instructions + "\n" + prompt, "utf8") / 2);
+  if (budget.promptTokens + budget.reservedPromptTokens + estimatedPromptTokens > budget.limits.promptTokens) {
+    throw new ModelBudgetExceeded("prompt token");
+  }
+  const outputAllowance = budget.limits.completionTokens - budget.completionTokens;
+  if (outputAllowance <= 0) throw new ModelBudgetExceeded("completion token");
+  maxTokens = Math.min(maxTokens, outputAllowance);
+
+  const endpoint = chatModelEndpoint(modelConfig);
+  const responsesApi = modelConfig.api === "responses";
+  const call = responsesApi ? fetchResponsesCompletion : fetchModelCompletion;
+  const payload = responsesApi ? {
+    model: modelConfig.model,
+    instructions,
+    input: [{ role: "user", content: prompt }],
+    stream: true,
+    store: false,
+    max_output_tokens: maxTokens,
+    text: { format: { type: "json_object" } },
+  } : {
+    model: modelConfig.model,
+    messages: [
+      { role: "system", content: instructions },
+      { role: "user", content: prompt },
+    ],
+    response_format: { type: "json_object" },
+    thinking: { type: "disabled" },
+    max_tokens: maxTokens,
+    temperature: 0.25,
+  };
+  const requestIndex = ++budget.calls;
+  budget.reservedPromptTokens += estimatedPromptTokens;
+  const signal = AbortSignal.timeout(Math.max(modelConfig.timeoutMs, 120_000));
+  try {
+    const result = await call("evolve", modelConfig.model, endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + modelConfig.apiKey,
+        "User-Agent": "midnight-arcade-evolver/1.0",
+        ...(responsesApi ? { Accept: "text/event-stream" } : {}),
+      },
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal,
+    }, { taskId: budget.taskId, callIndex: requestIndex });
+    recordModelUsage(budget, result.data, estimatedPromptTokens,
+      !result.response?.ok ? 0 : maxTokens);
+    if (budget.promptTokens > budget.limits.promptTokens) throw new ModelBudgetExceeded("prompt token");
+    if (budget.completionTokens > budget.limits.completionTokens) throw new ModelBudgetExceeded("completion token");
+    return result;
+  } catch (error) {
+    if (budget.reservedPromptTokens >= estimatedPromptTokens) {
+      recordModelUsage(budget, null, estimatedPromptTokens, maxTokens);
+    }
+    throw error;
+  }
 }
 
 class PlanOutputError extends Error {}
@@ -331,34 +432,16 @@ function retryDelay(response) {
 }
 
 function parsePlan(choice) {
-  if (choice?.finish_reason !== "stop") throw new Error("DeepSeek did not finish generating a site plan.");
+  if (choice?.finish_reason !== "stop") throw new Error("Selected model did not finish generating a site plan.");
   const content = choice.message?.content;
-  if (typeof content !== "string" || !content.trim()) throw new PlanOutputError("DeepSeek returned an empty site plan.");
+  if (typeof content !== "string" || !content.trim()) throw new PlanOutputError("Selected model returned an empty site plan.");
   const plan = parseJsonObjects(content).find((candidate) => isObject(candidate.files));
-  if (!plan) throw new PlanOutputError("DeepSeek finished but returned invalid JSON.");
-  if (!isObject(plan) || !isObject(plan.files)) throw new PlanOutputError("DeepSeek returned an invalid files object.");
+  if (!plan) throw new PlanOutputError("Selected model finished but returned invalid JSON.");
+  if (!isObject(plan) || !isObject(plan.files)) throw new PlanOutputError("Selected model returned an invalid files object.");
   return plan;
 }
 
-function validateBatchCoverage(plan, allowedPaths) {
-  if (!Array.isArray(plan.skipped)) throw new PlanOutputError("The batch omitted its per-file decisions.");
-  const decided = new Set();
-  for (const name of Object.keys(plan.files)) {
-    if (!allowedPaths.has(name) || decided.has(name)) throw new PlanOutputError("The batch changed an unplanned file.");
-    decided.add(name);
-  }
-  for (const entry of plan.skipped) {
-    if (!isObject(entry) || Object.keys(entry).length !== 2 || typeof entry.path !== "string" ||
-        typeof entry.reason !== "string" || !entry.reason.trim() || entry.reason.length > 240 ||
-        !allowedPaths.has(entry.path) || decided.has(entry.path)) {
-      throw new PlanOutputError("The batch returned an invalid skipped-file decision.");
-    }
-    decided.add(entry.path);
-  }
-  if (decided.size !== allowedPaths.size) throw new PlanOutputError("The batch omitted one or more selected files.");
-}
-
-async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
+async function getSitePlan(modelConfig, budget, userPrompt, batched = false) {
   let retryHint = "";
   let maxTokens = outputLimits[0];
   let requestCount = 0;
@@ -367,13 +450,14 @@ async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
   let httpRetried = false;
   for (; requestCount < maximumPlanRequests;) {
     const attempt = ++requestCount;
-    const instructions = allowedPaths ? systemPrompt + "\n" + batchPromptRules : systemPrompt;
-    const { response, data } = await requestPlan(apiKey, instructions, userPrompt + retryHint, maxTokens);
+    const instructions = batched ? systemPrompt + "\n" + batchPromptRules : systemPrompt;
+    const { response, data } = await requestPlan(modelConfig, instructions,
+      userPrompt + retryHint, maxTokens, budget);
     if (!response.ok) {
       const delay = !httpRetried && (response.status === 429 || response.status >= 500) ? retryDelay(response) : null;
-      if (delay === null) throw new Error("DeepSeek returned HTTP " + response.status + ".");
+      if (delay === null) throw new Error("Selected model returned HTTP " + response.status + ".");
       httpRetried = true;
-      console.warn("DeepSeek returned HTTP " + response.status + "; retrying once.");
+      console.warn("Selected model returned HTTP " + response.status + "; retrying once.");
       await setTimeout(delay);
       continue;
     }
@@ -381,27 +465,23 @@ async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
     const choice = data?.choices?.[0];
     if (choice?.finish_reason === "length") {
       if (truncationRetried) {
-        throw new Error("DeepSeek output exceeded " + maxTokens + " tokens. Split the request into smaller changes.");
+        throw new Error("Selected model output exceeded " + maxTokens + " tokens. Split the request into smaller changes.");
       }
       truncationRetried = true;
-      console.warn("DeepSeek output reached " + maxTokens + " tokens; retrying with a larger limit.");
+      console.warn("Selected model output reached " + maxTokens + " tokens; retrying with a larger limit.");
       maxTokens = outputLimits[1];
       retryHint = "\n\n上一轮输出被截断。保留改动要求，尽量用短片段表达已有文件的修改，确保 JSON 完整。";
       continue;
     }
     try {
       const plan = parsePlan(choice);
-      if (allowedPaths) validateBatchCoverage(plan, allowedPaths);
       return plan;
     } catch (error) {
-      if (formatRetries >= 2 || !(error instanceof PlanOutputError)) throw error;
+      if (formatRetries >= 1 || !(error instanceof PlanOutputError)) throw error;
       formatRetries++;
-      console.warn(error.message + " Requesting bounded JSON repair " + formatRetries + "/2.");
+      console.warn(error.message + " Requesting one bounded JSON repair.");
       const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
-      if (formatRetries === 2) {
-        retryHint = "\n\n前一轮格式修复仍未通过校验（" + error.message + "）。请依据原始任务和源码重新生成，" +
-          "只返回简短、完整、合法的 JSON，不要 Markdown；保留所有必要修改，局部修改优先使用更短且唯一的 before 片段。";
-      } else if (Buffer.byteLength(content) > repairInputLimit) {
+      if (Buffer.byteLength(content) > repairInputLimit) {
         retryHint = "\n\n上一轮计划未通过 JSON 校验。请从头生成一个更简短的、完整且合法的 JSON 计划，只输出 JSON，不要使用 Markdown。";
       } else {
         retryHint = "\n\n上一轮计划没有通过 JSON 校验。请修正并完整重发同一份计划，保留原本要求和所有文件，不要省略内容。" +
@@ -409,7 +489,7 @@ async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
       }
     }
   }
-  throw new Error("DeepSeek could not return a valid site plan within the bounded retry limit.");
+  throw new Error("Selected model could not return a valid site plan within the bounded retry limit.");
 }
 
 function fileTarget(siteDir, relativePath) {
@@ -503,7 +583,7 @@ function describeFailures(failures) {
     [...issues].map(([index, issue]) => rel + " fragment " + (index + 1) + " " + issue)).join("; ");
 }
 
-async function repairFragments(apiKey, prompt, plan, failures) {
+async function repairFragments(modelConfig, budget, prompt, plan, failures) {
   const feedback = Object.fromEntries([...failures].map(([rel, { original, edits, issues }]) => [rel, {
     original,
     retainedAnchors: edits.filter((_, index) => !issues.has(index)).map(({ before }) => before),
@@ -521,8 +601,9 @@ async function repairFragments(apiKey, prompt, plan, failures) {
   let repair;
   let repairHint = "";
   for (let formatAttempt = 1; formatAttempt <= 2; formatAttempt++) {
-    const { response, data } = await requestPlan(apiKey, repairPrompt, repairInput + repairHint, repairOutputLimit);
-    if (!response.ok) throw new Error("DeepSeek fragment repair returned HTTP " + response.status + ".");
+    const { response, data } = await requestPlan(modelConfig, repairPrompt,
+      repairInput + repairHint, repairOutputLimit, budget);
+    if (!response.ok) throw new Error("Selected model fragment repair returned HTTP " + response.status + ".");
     const choice = data?.choices?.[0];
     if (choice?.finish_reason === "length") {
       throw new Error("Fragment repair exceeded " + repairOutputLimit + " output tokens. Split the request into smaller changes.");
@@ -532,7 +613,7 @@ async function repairFragments(apiKey, prompt, plan, failures) {
       break;
     } catch (error) {
       if (!(error instanceof PlanOutputError) || formatAttempt === 2) {
-        throw new Error("Fragment repair could not return valid JSON after two bounded attempts.");
+        throw new Error("Fragment repair could not return valid JSON after one bounded repair.");
       }
       repairHint = "\n\n上一次片段修复输出没有通过 JSON 校验。请根据原始修复数据重新输出完整且合法的 JSON，" +
         "只返回 files 对象，不要 Markdown，也不要改变文件或片段范围。";
@@ -558,13 +639,13 @@ async function repairFragments(apiKey, prompt, plan, failures) {
   return { ...plan, files };
 }
 
-async function repairSiteFragments(apiKey, prompt, initialPlan, siteDir, omitted) {
+async function repairSiteFragments(modelConfig, budget, prompt, initialPlan, siteDir, omitted) {
   let plan = initialPlan;
   let built = buildChanges(siteDir, plan, omitted);
   for (let round = 1; built.failures.size && round <= maximumFragmentRepairRounds; round++) {
     console.warn("Site fragment validation failed: " + describeFailures(built.failures) +
       "; requesting bounded repair " + round + "/" + maximumFragmentRepairRounds + ".");
-    plan = await repairFragments(apiKey, prompt, plan, built.failures);
+    plan = await repairFragments(modelConfig, budget, prompt, plan, built.failures);
     built = buildChanges(siteDir, plan, omitted);
   }
   if (built.failures.size) {
@@ -574,46 +655,66 @@ async function repairSiteFragments(apiKey, prompt, initialPlan, siteDir, omitted
   return { plan, built };
 }
 
-export async function evolveSite({ siteDir, prompt, apiKey }) {
-  const context = siteContext(siteDir, prompt);
-  const { paths, files, omitted } = context;
-  const userPrompt = [
-    "【仓库现有文件列表】", JSON.stringify(paths, null, 2),
-    "【现有文件内容】", JSON.stringify(files, null, 2),
-    "【因上下文限制未提供源码的文件】", JSON.stringify(omitted),
-    "【用户指令】", prompt,
-  ].join("\n");
-  const batched = omitted.length > 0 || isBroadSiteRequest(prompt);
-  const plan = batched
-    ? await getBatchedSitePlan(apiKey, prompt, context)
-    : await getSitePlan(apiKey, userPrompt);
-  const unreadFiles = batched ? new Set() : new Set(omitted);
-  const { built: { changes } } = await repairSiteFragments(apiKey, prompt, plan, siteDir, unreadFiles);
-  const summary = (typeof plan.summary === "string" ? plan.summary.replace(/[\r\n]+/g, " ").trim() : "")
-    .slice(0, 120) || "Auto evolve site via DeepSeek";
-  let touched = 0;
-  for (const [rel, { target, original, next }] of changes) {
-    if (original === next) continue;
-    if (next === null) {
-      fs.unlinkSync(target);
-      console.log("Deleted: " + rel);
-    } else {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, next, "utf8");
-      console.log("Written: " + rel + " (" + next.length + " chars)");
-    }
-    touched++;
+export async function evolveSite({ siteDir, prompt, modelId, env = {}, apiKey, taskId = null, budgetLimits }) {
+  const selectedModel = normalizeChatModel(modelId);
+  if (!selectedModel) throw new Error("A supported SITE_MODEL_ID is required; refusing to choose a provider implicitly.");
+  const modelEnv = { ...env };
+  if (apiKey?.trim()) {
+    if (selectedModel === "deepseek") modelEnv.DEEPSEEK_API_KEY = apiKey;
+    else modelEnv.JARVIS_API_KEY = apiKey;
   }
-  console.log("Summary: " + summary + " (touched " + touched + " file(s))");
-  return summary;
+  const modelConfig = chatModelConfig(modelEnv, selectedModel);
+  const budget = createModelBudget(selectedModel, taskId, budgetLimits ?? taskModelBudget);
+  try {
+    if (!modelConfig.apiKey?.trim()) {
+      throw new Error("Selected model credentials are missing (" + modelConfig.secretName + ").");
+    }
+    const context = siteContext(siteDir, prompt);
+    const { paths, files, omitted } = context;
+    const userPrompt = [
+      "【仓库现有文件列表】", JSON.stringify(paths, null, 2),
+      "【现有文件内容】", JSON.stringify(files, null, 2),
+      "【因上下文限制未提供源码的文件】", JSON.stringify(omitted),
+      "【用户指令】", prompt,
+    ].join("\n");
+    const batched = omitted.length > 0 || isBroadSiteRequest(prompt);
+    const plan = batched
+      ? await getBatchedSitePlan(modelConfig, budget, prompt, context)
+      : await getSitePlan(modelConfig, budget, userPrompt);
+    const unreadFiles = batched ? new Set() : new Set(omitted);
+    const { built: { changes } } = await repairSiteFragments(modelConfig, budget, prompt, plan, siteDir, unreadFiles);
+    const summary = (typeof plan.summary === "string" ? plan.summary.replace(/[\r\n]+/g, " ").trim() : "")
+      .slice(0, 120) || "更新 Midnight Arcade 网站";
+    let touched = 0;
+    for (const [rel, { target, original, next }] of changes) {
+      if (original === next) continue;
+      if (next === null) {
+        fs.unlinkSync(target);
+        console.log("Deleted: " + rel);
+      } else {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, next, "utf8");
+        console.log("Written: " + rel + " (" + next.length + " chars)");
+      }
+      touched++;
+    }
+    console.log("Summary: " + summary + " (touched " + touched + " file(s))");
+    return summary;
+  } finally {
+    reportModelBudget(budget);
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
+    const modelId = normalizeChatModel(process.env.SITE_MODEL_ID);
+    if (!modelId) throw new Error("SITE_MODEL_ID must be an explicit supported model choice.");
     const summary = await evolveSite({
       siteDir: path.join(process.env.RUNNER_TEMP, "evolve-site"),
       prompt: process.env.SITE_PROMPT.trim(),
-      apiKey: process.env.DEEPSEEK_API_KEY,
+      modelId,
+      env: process.env,
+      taskId: process.env.SITE_TASK_ID || process.env.GITHUB_RUN_ID || null,
     });
     fs.appendFileSync(process.env.GITHUB_OUTPUT, "commit_msg=" + summary + "\n");
   } catch (error) {

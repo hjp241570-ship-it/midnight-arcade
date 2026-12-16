@@ -63,6 +63,7 @@ function fixture(t, options = {}) {
     ALLOWED_TG_ID: String(chatId),
     TELEGRAM_BOT_TOKEN: "fixture-telegram",
     DEEPSEEK_API_KEY: "fixture-model",
+    JARVIS_API_KEY: "fixture-jarvis",
     TASK_RESULT_SECRET: "fixture-result-signature",
     GITHUB_WEBHOOK_SECRET: "fixture-webhook-signature",
     LOCAL_IMAGE_SECRET: "fixture-local-image",
@@ -77,6 +78,10 @@ function fixture(t, options = {}) {
   };
   options.beforeStore?.(db);
   let store = new TaskStore({ storage }, env);
+  const initialModel = Object.hasOwn(options, "initialModel") ? options.initialModel : "deepseek";
+  if (initialModel) {
+    db.prepare("INSERT INTO chat_model_settings(chat_id, model_id) VALUES(?, ?)").run(chatId, initialModel);
+  }
 
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input);
@@ -137,7 +142,7 @@ function fixture(t, options = {}) {
   const run = () => db.prepare("SELECT * FROM runs ORDER BY attempt DESC LIMIT 1").get();
   const chat = () => db.prepare("SELECT * FROM chat_state WHERE chat_id = ?").get(chatId);
   async function seedTask(updateId = 100) {
-    store.enqueueTask(updateId, chatId, "修改首页");
+    store.enqueueTask(updateId, chatId, "修改首页", "deepseek");
     await store.schedule();
   }
   function request(path, payload, headers = {}) {
@@ -295,7 +300,9 @@ test("phase 1 admitted tasks dispatch once across restarts and legacy updates ar
 
   f.restart();
   await f.tick();
-  assert.deepEqual(f.dispatches, [{ ref: "main", inputs: { prompt: "修改首页", task_id: f.task().task_id } }]);
+  assert.deepEqual(f.dispatches, [{ ref: "main", inputs: {
+    prompt: "修改首页", task_id: f.task().task_id, model_id: "deepseek",
+  } }]);
   assert.equal(f.task().run_id, runId);
   assert.equal(f.task().prompt, null);
   await f.sendText("旧消息");
@@ -631,7 +638,7 @@ test("/model is local, shows the four allowlisted options, and marks missing pro
 });
 
 test("/model selection is persistent, clears on /clear only the conversation, and reports in /status", async (t) => {
-  const missing = fixture(t);
+  const missing = fixture(t, { env: { JARVIS_API_KEY: undefined } });
   assert.match((await (await missing.sendText("/model gpt-6.1-sol", 90)).json()).text, /尚未配置 JARVIS_API_KEY/);
   assert.match((await (await missing.sendText("/status", 91)).json()).text, /当前聊天模型：deepseek-flash/);
   const f = fixture(t, { env: { JARVIS_API_KEY: "fixture-jarvis" } });
@@ -927,6 +934,7 @@ test("confirm consumes a presented proposal once across duplicate updates and re
   await f.tick();
   assert.equal(f.dispatches.length, 1);
   assert.equal(f.dispatches[0].inputs.prompt, racingDraft.prompt);
+  assert.equal(f.dispatches[0].inputs.model_id, "deepseek");
   assert.equal(f.db.prepare("SELECT COUNT(*) AS total FROM tasks").get().total, 1);
 });
 
@@ -964,6 +972,48 @@ test("/push only confirms a shown draft, and status distinguishes proposals from
   await f.tick();
   assert.equal(f.dispatches.length, 1);
   assert.match((await (await f.sendText("/status", 105)).json()).text, /已派发，等待回执/);
+});
+
+test("a confirmed task keeps its proposal model after the chat switches models", async (t) => {
+  const f = fixture(t, {
+    initialModel: null,
+    env: { JARVIS_API_KEY: "fixture-jarvis" },
+    responses: (body) => {
+      assert.equal(body.model, "gpt-6.1-sol");
+      return Response.json({ status: "completed", model: body.model, output: [{ type: "message", role: "assistant",
+        content: [{ type: "output_text", text: JSON.stringify({ reply: "草案已整理。", proposal: racingDraft }) }] }] });
+    },
+  });
+  assert.match((await (await f.sendText("/status", 90)).json()).text, /当前聊天模型：gpt-6\.1-sol/);
+  await f.sendText("修改赛车");
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  assert.equal(proposal.modelId, "sol");
+  assert.match((await (await f.sendText("/push", 101)).json()).text, /已开始执行/);
+  assert.equal(f.task().model_id, "sol");
+
+  await f.sendText("/model deepseek", 102);
+  await f.tick();
+  assert.equal(f.dispatches.length, 1);
+  assert.equal(f.dispatches[0].inputs.model_id, "sol");
+  assert.equal(f.modelRequests.length, 1);
+  assert.equal(f.modelRequests[0].url.pathname, "/v1/responses");
+  assert.match((await (await f.sendText("/status", 103)).json()).text, /已派发，等待回执/);
+});
+
+test("new chats default to Sol and legacy queued tasks without a model fail closed", async (t) => {
+  const fresh = fixture(t, { initialModel: null, env: { JARVIS_API_KEY: "fixture-jarvis" } });
+  assert.match((await (await fresh.sendText("/status", 90)).json()).text, /当前聊天模型：gpt-6\.1-sol/);
+
+  const legacy = fixture(t);
+  await legacy.seedTask(999);
+  legacy.db.prepare("UPDATE tasks SET model_id=NULL").run();
+  legacy.restart();
+  await legacy.tick();
+  assert.equal(legacy.dispatches.length, 0);
+  assert.equal(legacy.task().dispatch_state, "failed");
+  assert.equal(legacy.run().conclusion, "dispatch_failed");
 });
 
 test("/reset clears completed chat history, the pending proposal, and old buttons", async (t) => {
@@ -1563,7 +1613,7 @@ test("old terminal task history is pruned while active and pending work is retai
   const now = Date.now();
   const old = now - 100 * 24 * 60 * 60 * 1000;
   function insertTask(updateId, dispatchState, runRows = []) {
-    const inserted = f.store.enqueueTask(updateId, chatId, "historical prompt");
+    const inserted = f.store.enqueueTask(updateId, chatId, "historical prompt", "deepseek");
     const taskId = inserted.task_id;
     const runIdForTask = 50_000_000 + updateId;
     f.db.prepare("UPDATE tasks SET created_at=?,dispatch_state=?,dispatch_due_at=NULL,run_id=? WHERE task_id=?")
@@ -1598,7 +1648,7 @@ test("terminal task retention cleanup deletes at most one bounded batch per call
   const f = fixture(t);
   const old = Date.now() - 100 * 24 * 60 * 60 * 1000;
   for (let index = 0; index < 103; index++) {
-    const inserted = f.store.enqueueTask(600 + index, chatId, "done");
+    const inserted = f.store.enqueueTask(600 + index, chatId, "done", "deepseek");
     const taskId = inserted.task_id;
     const runIdForTask = 60_000_000 + index;
     f.db.prepare("UPDATE tasks SET created_at=?,dispatch_state='dispatched',dispatch_due_at=NULL,run_id=? WHERE task_id=?")
