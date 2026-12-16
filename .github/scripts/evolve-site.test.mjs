@@ -114,6 +114,32 @@ test("repair only requests missing and ambiguous fragments and keeps all valid e
   assert.equal(f.read("index.html"), '<html lang="zh-CN"><title>新标题</title><p>保留这条有效修改</p></html>');
 });
 
+test("repair handles malformed edit fragments without discarding valid edits", async (t) => {
+  const f = setup(t, [
+    response({ "games/guess.html": [
+      { before: "<p>旧规则</p>", after: "<p>新规则</p>" },
+      { before: "<p>输入数字</p>" },
+      null,
+    ] }),
+    response({ "games/guess.html": [
+      { fragment: 2, before: "<p>输入数字</p>", after: "<p>请输入数字</p>" },
+      { fragment: 3, before: "<p>失败提示</p>", after: "<p>猜错了，请再试一次</p>" },
+    ] }),
+  ]);
+  const guessPath = f.path("games/guess.html");
+  fs.writeFileSync(guessPath, "<main><p>输入数字</p><p>失败提示</p><p>旧规则</p></main>", "utf8");
+
+  await f.run("优化猜数字游戏提示");
+
+  const repairInput = JSON.parse(f.requests[1].messages[1].content);
+  assert.deepEqual(repairInput.files["games/guess.html"].retainedAnchors, ["<p>旧规则</p>"]);
+  assert.deepEqual(repairInput.files["games/guess.html"].rejected.map(({ fragment, issue }) => [fragment, issue]), [
+    [2, "invalid_fragment_schema"], [3, "invalid_fragment_schema"],
+  ]);
+  assert.equal(f.read("games/guess.html"),
+    "<main><p>请输入数字</p><p>猜错了，请再试一次</p><p>新规则</p></main>");
+});
+
 test("repair can distinguish the two identical slot link targets in the homepage", async (t) => {
   const navigationLink = '<a href="games/slot.html">老虎机</a>';
   const homepage = `<html><nav>${navigationLink}</nav><article><a href="games/slot.html">开始玩</a></article></html>`;

@@ -171,7 +171,8 @@ function replaceFragments(original, edits, rel) {
   const issues = new Map();
   for (const [index, edit] of edits.entries()) {
     if (!isObject(edit) || typeof edit.before !== "string" || !edit.before || typeof edit.after !== "string") {
-      throw new Error("Invalid edit fragment for " + rel + ".");
+      issues.set(index, "invalid_fragment_schema");
+      continue;
     }
     const start = original.indexOf(edit.before);
     if (start < 0) {
@@ -240,7 +241,10 @@ async function repairFragments(apiKey, prompt, plan, failures) {
     original,
     retainedAnchors: edits.filter((_, index) => !issues.has(index)).map(({ before }) => before),
     rejected: [...issues].map(([index, issue]) => ({
-      fragment: index + 1, issue, before: edits[index].before, after: edits[index].after,
+      fragment: index + 1,
+      issue,
+      ...(isObject(edits[index]) && typeof edits[index].before === "string" ? { before: edits[index].before } : {}),
+      ...(isObject(edits[index]) && typeof edits[index].after === "string" ? { after: edits[index].after } : {}),
     })),
   }]));
   const repairInput = JSON.stringify({ request: prompt, files: feedback });
