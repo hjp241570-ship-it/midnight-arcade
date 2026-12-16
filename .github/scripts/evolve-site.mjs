@@ -11,7 +11,7 @@ const repairOutputLimit = 2048;
 const repairInputLimit = 48 * 1024;
 const maximumBatchBytes = 32 * 1024;
 const maximumBatchContextBytes = 72 * 1024;
-const maximumBatchCount = 8;
+const maximumBatchCount = 12;
 const editableRoots = new Set(["games", "css", "js"]);
 const systemPrompt = [
   "你维护 Midnight Arcade 静态游戏站。只能修改 index.html、games/、css/ 和 js/ 内的公开站点文件。",
@@ -182,7 +182,7 @@ function batchSource(siteDir, batch, catalog, sourceContents, paths, prompt) {
     if (!entry || typeof content !== "string") {
       throw new Error("Selected site source is too large to safely include: " + name + ".");
     }
-    totalBytes += entry.bytes;
+    totalBytes += Buffer.byteLength(content);
     if (totalBytes > maximumBatchContextBytes) {
       throw new Error("Site batch context is too large. Split the request into smaller changes.");
     }
@@ -208,19 +208,29 @@ async function getBatchedSitePlan(apiKey, prompt, context) {
   const files = Object.create(null);
   const summaries = [];
   const batches = targetBatches(targets, context.catalog);
+  const workingContents = new Map(context.sourceContents);
   let skippedCount = 0;
   console.log("Site edit scope selected " + targets.length + " file(s) in " + batches.length + " batch(es).");
   for (const batch of batches) {
-    const batchPrompt = batchSource(context.siteDir, batch, context.catalog, context.sourceContents,
+    const batchPrompt = batchSource(context.siteDir, batch, context.catalog, workingContents,
       context.paths, prompt);
-    const plan = await getSitePlan(apiKey, batchPrompt, new Set(batch));
+    let plan = await getSitePlan(apiKey, batchPrompt, new Set(batch));
+    let built = buildChanges(context.siteDir, plan, new Set());
+    if (built.failures.size) {
+      plan = await repairFragments(apiKey, prompt, plan, built.failures);
+      built = buildChanges(context.siteDir, plan, new Set());
+      if (built.failures.size) throw new Error("Site fragment repair failed: " + describeFailures(built.failures));
+    }
     skippedCount += plan.skipped.length;
     const allowed = new Set(batch);
-    for (const [name, change] of Object.entries(plan.files)) {
+    for (const [name] of Object.entries(plan.files)) {
       const target = fileTarget(context.siteDir, name);
       if (!allowed.has(target.rel)) throw new Error("Model changed a file outside its planned batch: " + target.rel + ".");
       if (Object.hasOwn(files, target.rel)) throw new Error("Site file appeared in more than one batch: " + target.rel + ".");
-      files[target.rel] = change;
+      files[target.rel] = plan.files[name];
+      const next = built.changes.get(target.rel)?.next;
+      if (next === null) workingContents.delete(target.rel);
+      else if (typeof next === "string") workingContents.set(target.rel, next);
     }
     if (typeof plan.summary === "string" && plan.summary.trim()) summaries.push(plan.summary.trim());
   }

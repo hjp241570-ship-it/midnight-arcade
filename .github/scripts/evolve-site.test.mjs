@@ -290,10 +290,32 @@ test("a failed later site batch leaves earlier batch changes unapplied", async (
   assert.equal(f.read("games/b.html"), second);
 });
 
+test("later game batches receive shared styles updated by an earlier batch", async (t) => {
+  const css = ":root{--arcade-accent:OLD_COLOR;}\n" + " ".repeat(33 * 1024);
+  const game = '<link rel="stylesheet" href="../css/style.css"><main>游戏</main>' + "g".repeat(36 * 1024);
+  const f = setup(t, [
+    batchResponse(["index.html"]),
+    batchResponse(["css/style.css"], { "css/style.css": [{ before: "OLD_COLOR", after: "NEW_COLOR" }] }),
+    batchResponse(["games/old.html"]),
+  ]);
+  fs.mkdirSync(f.path("css"));
+  fs.writeFileSync(f.path("css/style.css"), css, "utf8");
+  fs.writeFileSync(f.path("games/old.html"), game, "utf8");
+
+  await f.run("全站统一视觉升级");
+
+  assert.equal(f.requests.length, 3);
+  assert.match(f.requests[2].messages[1].content, /只读依赖文件/);
+  assert.match(f.requests[2].messages[1].content, /NEW_COLOR/);
+  assert.doesNotMatch(f.requests[2].messages[1].content, /OLD_COLOR/);
+  assert.equal(f.read("css/style.css"), css.replace("OLD_COLOR", "NEW_COLOR"));
+  assert.equal(f.read("games/old.html"), game);
+});
+
 test("broad requests stop before model calls when the bounded batch limit is exceeded", async (t) => {
   const f = setup(t, []);
   const sources = [];
-  for (let index = 0; index < 9; index++) {
+  for (let index = 0; index < 13; index++) {
     const rel = `games/bulk-${index}.html`;
     const source = `<main>${index}</main>` + "x".repeat(33 * 1024);
     fs.writeFileSync(f.path(rel), source, "utf8");
