@@ -30,4 +30,7 @@
   }
   window.Arcade={saveScore:saveScore,getBest:getBest,renderBest:renderBest,renderBoard:renderBoard};
   document.addEventListener('DOMContentLoaded',function(){ renderBest(); renderBoard(); });
+  // 首页搜索/筛选后，重新渲染可见卡片上的最高分
+  document.addEventListener('input',function(e){ if(e.target && e.target.id==='gameSearch') renderBest(); });
+  document.addEventListener('click',function(e){ if(e.target && e.target.classList && e.target.classList.contains('chip')) renderBest(); });
 })();
