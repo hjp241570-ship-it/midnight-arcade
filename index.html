@@ -24,6 +24,7 @@
       <p class="eyebrow">MIDNIGHT ARCADE · 手写小游戏合集</p>
       <h1>想玩就点，<span>不用下载。</span></h1>
       <p class="lead">14 个轻量小游戏，打开网页就能玩。手机、平板、电脑都顺手，最高分只存在你自己的浏览器里。挑一个，马上开玩。</p>
+      <p class="lead">从贪吃蛇、2048 到赛车、跑酷和像素沙盒，动作、益智、休闲与沙盒都有；不用注册，也不用安装。</p>
       <div class="hero-actions">
         <a class="btn" href="#games">挑一个开始玩</a>
         <a class="btn ghost" href="#board">看看我的战绩</a>
@@ -42,6 +43,21 @@
     </div>
   </section>
 
+  <section class="section" id="featured">
+    <div class="section-head">
+      <div>
+        <h2>精选游戏</h2>
+        <p>先从这里挑一个，马上开玩。</p>
+      </div>
+    </div>
+    <div class="grid">
+      <article class="card" data-cat="action" data-name="贪吃蛇 snake"><div class="cover c-snake"><span>🐍</span></div><div class="card-body"><h3>贪吃蛇</h3><p>吃红点，别撞墙。</p><div class="row"><a class="btn small" href="games/snake.html">开始</a><span class="best" data-best="snake"></span></div></div></article>
+      <article class="card" data-cat="puzzle" data-name="2048 数字"><div class="cover c-2048"><span>🔢</span></div><div class="card-body"><h3>2048</h3><p>合并数字，拼出 2048。</p><div class="row"><a class="btn small" href="games/2048.html">开始</a><span class="best" data-best="n2048"></span></div></div></article>
+      <article class="card" data-cat="action" data-name="赛车 racing"><div class="cover c-racing"><span>🏎️</span></div><div class="card-body"><h3>赛车</h3><p>换道躲车，越开越快。</p><div class="row"><a class="btn small" href="games/racing.html">开始</a><span class="best" data-best="racing"></span></div></div></article>
+      <article class="card" data-cat="sandbox" data-name="像素炼金沙盒 sandbox"><div class="cover c-sandbox"><span>⚗️</span></div><div class="card-body"><h3>像素炼金沙盒</h3><p>涂抹沙子、水、火与黑洞，观察元素反应。</p><div class="row"><a class="btn small" href="games/sandbox.html">开始</a><span class="best">自由沙盒</span></div></div></article>
+    </div>
+  </section>
+
   <section class="section" id="games">
     <div class="section-head">
       <div>
@@ -53,6 +69,7 @@
         <input id="gameSearch" type="search" placeholder="搜索游戏，如 赛车、方块…" autocomplete="off">
       </div>
     </div>
+    <p class="note">按类型筛选，或输入游戏名搜索；每个游戏页都有玩法说明和操作提示。</p>
     <div class="filters" id="filters" role="tablist" aria-label="游戏分类">
       <button class="chip on" data-filter="all" role="tab" aria-selected="true">全部</button>
       <button class="chip" data-filter="action" role="tab" aria-selected="false">动作</button>
@@ -80,6 +97,16 @@
     <p class="empty" id="emptyTip" hidden>没有找到匹配的游戏，换个关键词试试。</p>
   </section>
 
+  <section class="section" id="guide">
+    <div class="section-head"><div><h2>怎么玩</h2><p>先看分类，再挑一个顺手的。</p></div></div>
+    <div class="grid">
+      <article class="card"><div class="card-body"><h3>动作</h3><p>贪吃蛇、打地鼠、赛车、跑酷和霓虹跑酷，考验反应与节奏。</p></div></article>
+      <article class="card"><div class="card-body"><h3>益智</h3><p>2048、记忆翻牌、猜数字和霓虹方块，适合慢慢想、反复挑战。</p></div></article>
+      <article class="card"><div class="card-body"><h3>休闲</h3><p>反应测试、跳伞、老虎机和信号观察，随时来一局。</p></div></article>
+      <article class="card"><div class="card-body"><h3>沙盒</h3><p>像素炼金沙盒，自由涂抹元素，观察它们的变化。</p></div></article>
+    </div>
+  </section>
+
   <section class="section" id="board">
     <div class="section-head"><div><h2>我的最高分</h2><p>成绩只保存在这台设备的浏览器里。</p></div></div>
     <div class="board"><table>
@@ -92,6 +119,7 @@
 <footer class="footer"><div class="wrap">
   <span>🌙 深夜游戏厅</span>
   <span>手写小游戏 · 点开就玩 · 无需安装</span>
+  <span>最高分仅保存在本地浏览器</span>
 </div></footer>
 <script src="js/common.js"></script>
 <script>

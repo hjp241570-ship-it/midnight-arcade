@@ -27,7 +27,7 @@
 <main class="wrap">
 <div class="game-head"><div><h1>⚗️ 像素炼金沙盒</h1><p>在画布上涂抹元素，观察燃烧、爆炸、生长、导电与黑洞引力。支持鼠标和触屏。</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
 <div class="stage">
-  <div class="sb-wrap"><canvas id="sbCanvas" width="240" height="150"></canvas></div>
+  <div class="sb-wrap"><canvas id="sbCanvas" width="240" height="150" role="img" aria-label="像素炼金沙盒画布，可涂抹元素观察物理反应"></canvas></div>
   <div class="sb-tools" id="toolBar"></div>
   <div class="sb-row">
     <div class="sb-brush"><span>画笔大小</span><input type="range" id="brushSize" min="1" max="12" value="4"><span id="brushVal">4</span></div>
@@ -39,7 +39,7 @@
       <button class="btn ghost" id="clearBtn">🗑 清空</button>
     </div>
   </div>
-  <p class="sb-hint">沙子会下落，水会流动，火会蔓延，酸液会腐蚀，金属和水能导电，黑洞会吞噬周围元素。</p>
+  <p class="sb-hint">沙子会下落，水会流动，火会蔓延，酸液会腐蚀，金属和水能导电，黑洞会吞噬周围元素。<br>鼠标或手指按住画布涂抹即可放置元素；触屏拖动时不会滚动页面。</p>
 </div>
 </main>
 <footer class="footer"><div class="wrap">深夜游戏厅</div></footer>
@@ -118,9 +118,12 @@
     var clientY=e.touches?e.touches[0].clientY:e.clientY;
     return {x:Math.floor(((clientX-rect.left)/rect.width)*W), y:Math.floor(((clientY-rect.top)/rect.height)*H)};
   }
-  canvas.addEventListener('pointerdown',function(e){ drawing=true; var p=getCanvasCoords(e); mouseX=p.x; mouseY=p.y; paint(mouseX,mouseY); });
+  canvas.addEventListener('pointerdown',function(e){ e.preventDefault(); drawing=true; if(canvas.setPointerCapture){ try{ canvas.setPointerCapture(e.pointerId); }catch(err){} } var p=getCanvasCoords(e); mouseX=p.x; mouseY=p.y; paint(mouseX,mouseY); });
   window.addEventListener('pointerup',function(){ drawing=false; });
-  canvas.addEventListener('pointermove',function(e){ if(!drawing) return; var p=getCanvasCoords(e); mouseX=p.x; mouseY=p.y; paint(mouseX,mouseY); });
+  window.addEventListener('pointercancel',function(){ drawing=false; });
+  canvas.addEventListener('pointermove',function(e){ if(!drawing) return; e.preventDefault(); var p=getCanvasCoords(e); mouseX=p.x; mouseY=p.y; paint(mouseX,mouseY); });
+  canvas.addEventListener('touchstart',function(e){ e.preventDefault(); },{passive:false});
+  canvas.addEventListener('touchmove',function(e){ e.preventDefault(); },{passive:false});
   function step(){
     updated.fill(0);
     var dirs=[[-1,0],[1,0],[0,-1],[0,1]];
@@ -246,7 +249,7 @@
   function loop(){ if(drawing) paint(mouseX,mouseY); if(!paused) step(); render(); requestAnimationFrame(loop); }
   function clearAll(){ grid.fill(EMPTY); meta.fill(0); }
   document.getElementById('clearBtn').onclick=clearAll;
-  document.getElementById('pauseBtn').onclick=function(e){ paused=!paused; e.target.textContent=paused?'▶ 继续':'⏸ 暂停'; };
+  document.getElementById('pauseBtn').onclick=function(e){ paused=!paused; e.target.textContent=paused?'▶ 继续':'⏸ 暂停'; e.target.setAttribute('aria-pressed',paused?'true':'false'); };
   document.getElementById('presetVolcano').onclick=function(){
     clearAll();
     for(var y=125;y<H;y++) for(var x=10;x<95;x++) setCell(x,y,WATER);

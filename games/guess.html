@@ -17,9 +17,9 @@
 <div class="stage"><div class="hud"><span id="score">剩余机会：7</span><span id="best">最高分：0</span></div>
 <p class="range-tip" id="rangeTip">当前范围：1 – 100</p>
 <div class="guess-row"><input id="guessInput" type="number" min="1" max="100" inputmode="numeric" placeholder="输入 1–100" autocomplete="off"><button id="guessBtn">猜！</button></div>
-<div class="hint" id="hint">输入一个数字，按回车或点“猜！”</div>
+<div class="hint" id="hint" role="status" aria-live="polite">输入一个数字，按回车或点“猜！”</div>
 <div class="history" id="history"></div>
-<div class="controls"><button class="btn" id="start">重新开始</button></div><p class="note">剩余机会 × 100 = 得分</p></div></main>
+<div class="controls"><button class="btn" id="start">重新开始</button></div><p class="note">剩余机会 × 100 = 得分 · 每猜一次范围会缩小，按回车可快速提交</p></div></main>
 <footer class="footer"><div class="wrap">深夜游戏厅</div></footer>
 <script src="../js/common.js"></script>
 <script>
@@ -33,6 +33,7 @@
     left=7; lo=1; hi=100; over=false;
     input.value=''; input.disabled=false; btn.disabled=false;
     hintEl.className='hint'; hintEl.textContent='输入一个数字，按回车或点“猜！”';
+    hintEl.setAttribute('aria-live','polite');
     historyEl.innerHTML='';
     scoreEl.textContent='剩余机会：7';
     bestEl.textContent='最高分：'+Arcade.getBest('guess');
@@ -58,6 +59,12 @@
     var v=parseInt(input.value,10);
     if(isNaN(v)||v<1||v>100){
       hintEl.className='hint'; hintEl.textContent='请输入 1 到 100 之间的整数';
+      input.focus();
+      return;
+    }
+    if(v<lo||v>hi){
+      hintEl.className='hint'; hintEl.textContent='提示：当前范围是 '+lo+' – '+hi;
+      input.focus();
       return;
     }
     left--;

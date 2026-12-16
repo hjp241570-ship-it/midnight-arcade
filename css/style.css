@@ -155,6 +155,10 @@ body.home .card .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 body.home .btn.small{padding:7px 14px;font-size:13px}
 body.home .best{font-size:12px;color:#2a9d8f;font-family:var(--font-mono)}
 body.home .empty{color:#5b6273;font-size:14px;text-align:center;padding:24px 0}
+body.home .note{color:#5b6273;font-size:13px;text-align:left;margin:0 0 16px;line-height:1.7}
+body.home #featured .grid{margin-bottom:8px}
+body.home #guide .card{min-height:100%}
+body.home #guide .card-body{padding:18px}
 body.home .board{background:#fff;border:1px solid #e6ddcc;box-shadow:0 6px 18px rgba(31,36,48,.06)}
 body.home .board th{color:#5b6273}
 body.home .board td,body.home .board th{border-bottom:1px solid #f0e8da}
