@@ -12,6 +12,15 @@ function remaining(total, known) {
   return total !== null && known !== null && known <= total ? total - known : null;
 }
 
+function contentTypeClass(response) {
+  if (!response) return null;
+  const value = response.headers.get("Content-Type") ?? "";
+  if (!value) return "missing";
+  if (/(?:^|;)\s*text\/event-stream(?:\s*;|\s*$)/i.test(value)) return "sse";
+  if (/(?:^|;)\s*application\/(?:[a-z0-9.+-]+\+)?json(?:\s*;|\s*$)/i.test(value)) return "json";
+  return "other";
+}
+
 export async function fetchModelCompletion(source, requestedModel, url, init) {
   const started = performance.now();
   let response;
@@ -66,15 +75,29 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
   let response;
   let data;
   let outcome = "network_error";
+  const metrics = {
+    headers_ms: null,
+    content_type_class: null,
+    body_mode: null,
+    first_byte_ms: null,
+    first_event_ms: null,
+    first_output_text_ms: null,
+    sse_events: 0,
+    output_text_deltas: 0,
+    received_bytes: 0,
+    last_event_category: null,
+  };
   try {
     response = await fetch(url, init);
+    metrics.headers_ms = Math.max(0, Math.round(performance.now() - started));
+    metrics.content_type_class = contentTypeClass(response);
     if (!response.ok) {
       outcome = "http_error";
       // Gateway errors may contain private diagnostics. Do not read or log their bodies.
       return { response, data: null };
     }
     outcome = "invalid_response";
-    data = await readResponsesCompletion(response, init?.signal);
+    data = await readResponsesCompletion(response, init?.signal, { metrics, startedAt: started });
     outcome = "received";
     return { response, data };
   } catch (error) {
@@ -95,6 +118,7 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
       completion_tokens: count(usage?.completion_tokens),
       reasoning_tokens: count(usage?.completion_tokens_details?.reasoning_tokens),
       finish_reason: finishReason, truncated: finishReason === null ? null : finishReason === "length",
+      ...metrics,
     };
     if (source === "telegram") console.log(event);
     else console.log(JSON.stringify(event));

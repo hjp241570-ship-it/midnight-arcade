@@ -18,7 +18,8 @@ function completed(text = reply, extra = {}) {
 
 function event(type, value = {}) { return { type, ...value }; }
 
-function stream(events, { chunkSize = 70000, crlf = false, multiline = false, finish = true, onCancel } = {}) {
+function stream(events, { chunkSize = 70000, crlf = false, multiline = false, finish = true, onCancel,
+  contentType = "text/event-stream; charset=utf-8" } = {}) {
   const eol = crlf ? "\r\n" : "\n";
   const text = events.map((value) => {
     if (typeof value === "string") return "data: " + value + eol + eol;
@@ -33,7 +34,7 @@ function stream(events, { chunkSize = 70000, crlf = false, multiline = false, fi
       if (finish) controller.close();
     },
     cancel() { onCancel?.(); },
-  }), { headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
+  }), { headers: { "Content-Type": contentType } });
 }
 
 function protocol(code) {
@@ -225,6 +226,77 @@ test("Responses usage telemetry maps cache and reasoning counts while preserving
   assert.equal(events[0].finish_reason, "stop");
   assert.equal(events[0].truncated, false);
   assert.doesNotMatch(JSON.stringify(events), /橘猫|proposal|fixture/);
+});
+
+test("Responses timing telemetry records safe phase markers and event categories", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (entry) => events.push(entry));
+  t.mock.method(globalThis, "fetch", async () => stream([
+    event("response.reasoning_text.delta", { delta: "private reasoning" }),
+    event("response.output_text.delta", { delta: reply }),
+    event("response.completed", { response: completed() }),
+  ]));
+  await fetchResponsesCompletion("telegram", "gpt-6.1-sol", "https://fixture.invalid", {});
+  const entry = events[0];
+  assert.equal(entry.content_type_class, "sse");
+  assert.equal(entry.body_mode, "sse");
+  assert.ok(Number.isSafeInteger(entry.headers_ms));
+  assert.ok(Number.isSafeInteger(entry.first_byte_ms));
+  assert.ok(Number.isSafeInteger(entry.first_event_ms));
+  assert.ok(Number.isSafeInteger(entry.first_output_text_ms));
+  assert.ok(entry.headers_ms <= entry.first_byte_ms);
+  assert.ok(entry.first_event_ms <= entry.first_output_text_ms);
+  assert.equal(entry.sse_events, 3);
+  assert.equal(entry.output_text_deltas, 1);
+  assert.ok(entry.received_bytes > 0);
+  assert.equal(entry.last_event_category, "terminal");
+  assert.doesNotMatch(JSON.stringify(events), /private reasoning|你好|proposal|fixture/);
+});
+
+test("Responses timeout telemetry locates an empty stream versus a stalled JSON fallback", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (entry) => events.push(entry));
+  let call = 0;
+  t.mock.method(globalThis, "fetch", async () => call++ === 0
+    ? stream([], { finish: false })
+    : stream([event("response.reasoning_text.delta", { delta: "must never be logged" })], {
+      finish: false, contentType: "application/json",
+    }));
+  async function timeoutCall() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException("fixture timeout", "TimeoutError")), 40);
+    try {
+      await assert.rejects(fetchResponsesCompletion("telegram", "gpt-6-astra", "https://fixture.invalid", {
+        signal: controller.signal,
+      }), (error) => error.name === "TimeoutError");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  await timeoutCall();
+  await timeoutCall();
+
+  const [empty, fallback] = events;
+  assert.equal(empty.outcome, "timeout");
+  assert.equal(empty.content_type_class, "sse");
+  assert.equal(empty.body_mode, "sse");
+  assert.equal(empty.headers_ms >= 0, true);
+  assert.equal(empty.first_byte_ms, null);
+  assert.equal(empty.first_event_ms, null);
+  assert.equal(empty.first_output_text_ms, null);
+  assert.equal(empty.sse_events, 0);
+  assert.equal(empty.received_bytes, 0);
+
+  assert.equal(fallback.outcome, "timeout");
+  assert.equal(fallback.content_type_class, "json");
+  assert.equal(fallback.body_mode, "buffered_json");
+  assert.ok(Number.isSafeInteger(fallback.first_byte_ms));
+  assert.equal(fallback.first_event_ms, null);
+  assert.equal(fallback.first_output_text_ms, null);
+  assert.equal(fallback.sse_events, 0);
+  assert.ok(fallback.received_bytes > 0);
+  assert.equal(fallback.last_event_category, null);
+  assert.doesNotMatch(JSON.stringify(events), /must never be logged|private|fixture/);
 });
 
 test("Responses telemetry distinguishes truncation and unknown usage from zero", async (t) => {

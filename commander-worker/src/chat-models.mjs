@@ -23,7 +23,8 @@ export function chatModelConfig(env, value = defaultChatModel) {
     baseUrl: external ? env.JARVIS_BASE_URL?.trim() || "https://jarvisai.to/v1" : env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1",
     apiKey: external ? env.JARVIS_API_KEY : env.DEEPSEEK_API_KEY,
     secretName: external ? "JARVIS_API_KEY" : "DEEPSEEK_API_KEY",
-    timeoutMs: external ? 60_000 : 12_000,
+    // Astra's first tokens can arrive later than Sol's; allow one longer, bounded attempt.
+    timeoutMs: id === "astra" || id === "astra63" ? 120_000 : external ? 60_000 : 12_000,
   };
 }
 

@@ -73,6 +73,32 @@ test("truncated JSON retries once with a larger budget before any write", async 
   assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
 });
 
+test("a truncated plan followed by invalid JSON gets one bounded format repair", async (t) => {
+  const malformed = '{"summary":"全面升级","files":{"index.html":[{"before":"<title>旧标题</title>","after":"<title>新标题</title>"}]';
+  const f = setup(t, [
+    { finish_reason: "length", message: { content: '{"files":{"index.html":' } },
+    { finish_reason: "stop", message: { content: malformed } },
+    response({ "index.html": [{ before: "<title>旧标题</title>", after: "<title>新标题</title>" }] }),
+  ]);
+
+  await f.run("全面升级首页");
+
+  assert.deepEqual(f.requests.map(({ max_tokens }) => max_tokens), [8192, 16384, 16384]);
+  assert.match(f.requests[2].messages[1].content, /上一轮计划没有通过 JSON 校验/);
+  assert.ok(f.requests[2].messages[1].content.endsWith(malformed));
+  assert.equal(f.read("index.html"), original.replace("<title>旧标题</title>", "<title>新标题</title>"));
+});
+
+test("invalid plan JSON still stops safely after its single format repair", async (t) => {
+  const f = setup(t, [
+    { finish_reason: "stop", message: { content: '{"files":{' } },
+    { finish_reason: "stop", message: { content: '{"files":{' } },
+  ]);
+  await assert.rejects(f.run(), /finished but returned invalid JSON/);
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.read("index.html"), original);
+});
+
 test("a second truncation is reported clearly and leaves the snapshot intact", async (t) => {
   const f = setup(t, [
     { finish_reason: "length", message: { content: '{"files":' } },

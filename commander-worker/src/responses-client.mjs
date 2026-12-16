@@ -88,11 +88,29 @@ function abortError(signal) {
   return signal?.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
 }
 
-export async function readResponsesCompletion(response, signal) {
+function eventCategory(type) {
+  if (type === "error" || type === "response.failed") return "error";
+  if (type === "response.completed" || type === "response.incomplete") return "terminal";
+  if (type === "response.refusal.delta" || type === "response.refusal.done") return "refusal";
+  if (type.startsWith("response.reasoning")) return "reasoning";
+  if (type.startsWith("response.output_text.")) return "output_text";
+  if (type.startsWith("response.function_call") || type.startsWith("response.tool_call")) return "tool";
+  if (type.startsWith("response.output_item.") || type.startsWith("response.content_part.")) return "output_metadata";
+  if (type === "response.created" || type === "response.in_progress" || type === "response.queued") return "lifecycle";
+  return "other";
+}
+
+function elapsed(startedAt) {
+  return Math.max(0, Math.round(performance.now() - startedAt));
+}
+
+export async function readResponsesCompletion(response, signal, diagnostics) {
   if (!response.body) throw new ResponsesProtocolError("missing_body");
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const streaming = /(?:^|;)\s*text\/event-stream(?:\s*;|\s*$)/i.test(response.headers.get("Content-Type") ?? "");
+  const startedAt = diagnostics?.startedAt ?? performance.now();
+  if (diagnostics?.metrics) diagnostics.metrics.body_mode = streaming ? "sse" : "buffered_json";
   let totalBytes = 0, buffer = "", jsonBody = "", deltaText = "", refused = false, eventCount = 0;
   let dataLines = [], eventName = "";
   let terminal = null;
@@ -109,16 +127,25 @@ export async function readResponsesCompletion(response, signal) {
     dataLines = []; eventName = "";
     if (!text) return;
     if (++eventCount > maximumEvents) throw new ResponsesProtocolError("too_many_events");
+    if (diagnostics?.metrics) diagnostics.metrics.sse_events = eventCount;
     if (text.trim() === "[DONE]") throw new ResponsesProtocolError("stream_truncated");
     const event = parseJson(text);
     if (!object(event)) throw new ResponsesProtocolError("invalid_response");
     const type = typeof event.type === "string" ? event.type : named;
     if (named && event.type && named !== event.type) throw new ResponsesProtocolError("invalid_response");
+    if (diagnostics?.metrics) {
+      diagnostics.metrics.first_event_ms ??= elapsed(startedAt);
+      diagnostics.metrics.last_event_category = eventCategory(type || "");
+    }
     if (type === "error" || type === "response.failed") throw new ResponsesProtocolError("response_failed");
     if (type === "response.refusal.delta" || type === "response.refusal.done") refused = true;
     if (type === "response.output_text.delta") {
       if (typeof event.delta !== "string") throw new ResponsesProtocolError("invalid_response");
       deltaText = checkedText(deltaText + event.delta);
+      if (diagnostics?.metrics && event.delta.length) {
+        diagnostics.metrics.output_text_deltas++;
+        diagnostics.metrics.first_output_text_ms ??= elapsed(startedAt);
+      }
     }
     if (type === "response.completed" || type === "response.incomplete") {
       if (!object(event.response) || event.response.status !== type.slice(9)) {
@@ -162,6 +189,10 @@ export async function readResponsesCompletion(response, signal) {
       }
       totalBytes += chunk.value.byteLength;
       if (totalBytes > maximumBodyBytes) throw new ResponsesProtocolError("response_too_large");
+      if (diagnostics?.metrics) {
+        diagnostics.metrics.received_bytes = totalBytes;
+        diagnostics.metrics.first_byte_ms ??= elapsed(startedAt);
+      }
       const text = decode(chunk.value);
       if (!streaming) { jsonBody += text; continue; }
       buffer += text;
