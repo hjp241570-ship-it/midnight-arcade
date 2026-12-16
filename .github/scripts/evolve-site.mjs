@@ -6,9 +6,10 @@ import { fetchModelCompletion } from "../../commander-worker/src/model-usage.mjs
 
 const model = "deepseek-flash";
 const outputLimits = [8192, 16384];
-const maximumPlanRequests = 4;
+const maximumPlanRequests = 5;
 const repairOutputLimit = 2048;
 const repairInputLimit = 48 * 1024;
+const maximumFragmentRepairRounds = 2;
 const maximumBatchBytes = 32 * 1024;
 const maximumBatchContextBytes = 72 * 1024;
 const maximumBatchCount = 12;
@@ -51,6 +52,70 @@ function sourcePath(value) {
 
 function isBroadSiteRequest(prompt) {
   return /全站|所有|全部|逐个|每款|每个游戏|各游戏/u.test(prompt);
+}
+
+function findJsonObjectEnd(text, start) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index++) {
+    const character = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') inString = false;
+    } else if (character === '"') {
+      inString = true;
+    } else if (character === "{") {
+      depth++;
+    } else if (character === "}" && --depth === 0) {
+      return index + 1;
+    }
+  }
+  return -1;
+}
+
+function removeJsonTrailingCommas(text) {
+  let output = "";
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index];
+    if (inString) {
+      output += character;
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') {
+      inString = true;
+      output += character;
+      continue;
+    }
+    if (character === ",") {
+      let next = index + 1;
+      while (/\s/.test(text[next] ?? "")) next++;
+      if (text[next] === "}" || text[next] === "]") continue;
+    }
+    output += character;
+  }
+  return output;
+}
+
+function parseJsonObjects(content) {
+  if (typeof content !== "string") return [];
+  const text = content.replace(/^\uFEFF/, "").trim();
+  const objects = [];
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    const end = findJsonObjectEnd(text, start);
+    if (end < 0) continue;
+    try {
+      const value = JSON.parse(removeJsonTrailingCommas(text.slice(start, end)));
+      if (isObject(value)) objects.push(value);
+    } catch { /* Keep searching for the complete top-level object. */ }
+  }
+  return objects;
 }
 
 function referencedFiles(rel, content, available) {
@@ -127,8 +192,8 @@ async function selectBatchTargets(apiKey, prompt, catalog, paths, siteDir) {
     const choice = data?.choices?.[0];
     try {
       if (choice?.finish_reason !== "stop") throw new PlanOutputError("The file scope was incomplete.");
-      const parsed = JSON.parse(choice.message?.content ?? "");
-      if (!isObject(parsed) || !Array.isArray(parsed.files) || parsed.files.some((entry) => !sourcePath(entry))) {
+      const parsed = parseJsonObjects(choice.message?.content).find((candidate) => Array.isArray(candidate.files));
+      if (!parsed || parsed.files.some((entry) => !sourcePath(entry))) {
         throw new PlanOutputError("The file scope was invalid.");
       }
       const selected = [...new Set(parsed.files)];
@@ -215,12 +280,8 @@ async function getBatchedSitePlan(apiKey, prompt, context) {
     const batchPrompt = batchSource(context.siteDir, batch, context.catalog, workingContents,
       context.paths, prompt);
     let plan = await getSitePlan(apiKey, batchPrompt, new Set(batch));
-    let built = buildChanges(context.siteDir, plan, new Set());
-    if (built.failures.size) {
-      plan = await repairFragments(apiKey, prompt, plan, built.failures);
-      built = buildChanges(context.siteDir, plan, new Set());
-      if (built.failures.size) throw new Error("Site fragment repair failed: " + describeFailures(built.failures));
-    }
+    ({ plan } = await repairSiteFragments(apiKey, prompt, plan, context.siteDir, new Set()));
+    const built = buildChanges(context.siteDir, plan, new Set());
     skippedCount += plan.skipped.length;
     const allowed = new Set(batch);
     for (const [name] of Object.entries(plan.files)) {
@@ -273,12 +334,8 @@ function parsePlan(choice) {
   if (choice?.finish_reason !== "stop") throw new Error("DeepSeek did not finish generating a site plan.");
   const content = choice.message?.content;
   if (typeof content !== "string" || !content.trim()) throw new PlanOutputError("DeepSeek returned an empty site plan.");
-  let plan;
-  try {
-    plan = JSON.parse(content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
-  } catch {
-    throw new PlanOutputError("DeepSeek finished but returned invalid JSON.");
-  }
+  const plan = parseJsonObjects(content).find((candidate) => isObject(candidate.files));
+  if (!plan) throw new PlanOutputError("DeepSeek finished but returned invalid JSON.");
   if (!isObject(plan) || !isObject(plan.files)) throw new PlanOutputError("DeepSeek returned an invalid files object.");
   return plan;
 }
@@ -306,7 +363,7 @@ async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
   let maxTokens = outputLimits[0];
   let requestCount = 0;
   let truncationRetried = false;
-  let formatRetried = false;
+  let formatRetries = 0;
   let httpRetried = false;
   for (; requestCount < maximumPlanRequests;) {
     const attempt = ++requestCount;
@@ -337,11 +394,14 @@ async function getSitePlan(apiKey, userPrompt, allowedPaths = null) {
       if (allowedPaths) validateBatchCoverage(plan, allowedPaths);
       return plan;
     } catch (error) {
-      if (formatRetried || !(error instanceof PlanOutputError)) throw error;
-      formatRetried = true;
-      console.warn(error.message + " Requesting one bounded JSON repair.");
+      if (formatRetries >= 2 || !(error instanceof PlanOutputError)) throw error;
+      formatRetries++;
+      console.warn(error.message + " Requesting bounded JSON repair " + formatRetries + "/2.");
       const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
-      if (Buffer.byteLength(content) > repairInputLimit) {
+      if (formatRetries === 2) {
+        retryHint = "\n\n前一轮格式修复仍未通过校验（" + error.message + "）。请依据原始任务和源码重新生成，" +
+          "只返回简短、完整、合法的 JSON，不要 Markdown；保留所有必要修改，局部修改优先使用更短且唯一的 before 片段。";
+      } else if (Buffer.byteLength(content) > repairInputLimit) {
         retryHint = "\n\n上一轮计划未通过 JSON 校验。请从头生成一个更简短的、完整且合法的 JSON 计划，只输出 JSON，不要使用 Markdown。";
       } else {
         retryHint = "\n\n上一轮计划没有通过 JSON 校验。请修正并完整重发同一份计划，保留原本要求和所有文件，不要省略内容。" +
@@ -458,12 +518,26 @@ async function repairFragments(apiKey, prompt, plan, failures) {
   if (Buffer.byteLength(repairInput) > repairInputLimit) {
     throw new Error("Fragment repair exceeded the input limit. Split the request into smaller changes.");
   }
-  const { response, data } = await requestPlan(apiKey, repairPrompt, repairInput, repairOutputLimit);
-  if (!response.ok) throw new Error("DeepSeek fragment repair returned HTTP " + response.status + ".");
-  if (data?.choices?.[0]?.finish_reason === "length") {
-    throw new Error("Fragment repair exceeded " + repairOutputLimit + " output tokens. Split the request into smaller changes.");
+  let repair;
+  let repairHint = "";
+  for (let formatAttempt = 1; formatAttempt <= 2; formatAttempt++) {
+    const { response, data } = await requestPlan(apiKey, repairPrompt, repairInput + repairHint, repairOutputLimit);
+    if (!response.ok) throw new Error("DeepSeek fragment repair returned HTTP " + response.status + ".");
+    const choice = data?.choices?.[0];
+    if (choice?.finish_reason === "length") {
+      throw new Error("Fragment repair exceeded " + repairOutputLimit + " output tokens. Split the request into smaller changes.");
+    }
+    try {
+      repair = parsePlan(choice);
+      break;
+    } catch (error) {
+      if (!(error instanceof PlanOutputError) || formatAttempt === 2) {
+        throw new Error("Fragment repair could not return valid JSON after two bounded attempts.");
+      }
+      repairHint = "\n\n上一次片段修复输出没有通过 JSON 校验。请根据原始修复数据重新输出完整且合法的 JSON，" +
+        "只返回 files 对象，不要 Markdown，也不要改变文件或片段范围。";
+    }
   }
-  const repair = parsePlan(data?.choices?.[0]);
   if (Object.keys(repair.files).length !== failures.size) throw new Error("Fragment repair changed the file scope.");
   const files = { ...plan.files };
   for (const [rel, { name, edits, issues }] of failures) {
@@ -484,6 +558,22 @@ async function repairFragments(apiKey, prompt, plan, failures) {
   return { ...plan, files };
 }
 
+async function repairSiteFragments(apiKey, prompt, initialPlan, siteDir, omitted) {
+  let plan = initialPlan;
+  let built = buildChanges(siteDir, plan, omitted);
+  for (let round = 1; built.failures.size && round <= maximumFragmentRepairRounds; round++) {
+    console.warn("Site fragment validation failed: " + describeFailures(built.failures) +
+      "; requesting bounded repair " + round + "/" + maximumFragmentRepairRounds + ".");
+    plan = await repairFragments(apiKey, prompt, plan, built.failures);
+    built = buildChanges(siteDir, plan, omitted);
+  }
+  if (built.failures.size) {
+    throw new Error("Site fragment repair failed after " + maximumFragmentRepairRounds + " rounds: " +
+      describeFailures(built.failures));
+  }
+  return { plan, built };
+}
+
 export async function evolveSite({ siteDir, prompt, apiKey }) {
   const context = siteContext(siteDir, prompt);
   const { paths, files, omitted } = context;
@@ -498,13 +588,7 @@ export async function evolveSite({ siteDir, prompt, apiKey }) {
     ? await getBatchedSitePlan(apiKey, prompt, context)
     : await getSitePlan(apiKey, userPrompt);
   const unreadFiles = batched ? new Set() : new Set(omitted);
-  let { changes, failures } = buildChanges(siteDir, plan, unreadFiles);
-  if (failures.size) {
-    console.warn("Site fragment validation failed: " + describeFailures(failures));
-    const repaired = await repairFragments(apiKey, prompt, plan, failures);
-    ({ changes, failures } = buildChanges(siteDir, repaired, unreadFiles));
-    if (failures.size) throw new Error("Site fragment repair failed: " + describeFailures(failures));
-  }
+  const { built: { changes } } = await repairSiteFragments(apiKey, prompt, plan, siteDir, unreadFiles);
   const summary = (typeof plan.summary === "string" ? plan.summary.replace(/[\r\n]+/g, " ").trim() : "")
     .slice(0, 120) || "Auto evolve site via DeepSeek";
   let touched = 0;

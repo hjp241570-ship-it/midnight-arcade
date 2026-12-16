@@ -70,6 +70,14 @@ test("a complete whole-file rewrite remains supported", async (t) => {
   assert.equal(f.read("index.html"), "<html>新首页</html>");
 });
 
+test("JSON parsing tolerates BOM, fenced prose, and trailing commas without changing string contents", async (t) => {
+  const content = '\uFEFF结果如下：\n```json\n{"summary":"更新标题","files":{"index.html":[{"before":"旧标题","after":"新标题,}"}],},}\n```\n完成';
+  const f = setup(t, [{ finish_reason: "stop", message: { content } }]);
+  await f.run();
+  assert.equal(f.read("index.html"), original.replace("旧标题", "新标题,}"));
+  assert.equal(f.requests.length, 1);
+});
+
 test("truncated JSON retries once with a larger budget before any write", async (t) => {
   const f = setup(t, [
     { finish_reason: "length", message: { content: '{"files":{"index.html":"半截' } },
@@ -99,14 +107,27 @@ test("a truncated plan followed by invalid JSON gets one bounded format repair",
   assert.equal(f.read("index.html"), original.replace("<title>旧标题</title>", "<title>新标题</title>"));
 });
 
-test("invalid plan JSON still stops safely after its single format repair", async (t) => {
+test("two invalid JSON repairs stop safely without writing any files", async (t) => {
   const f = setup(t, [
+    { finish_reason: "stop", message: { content: '{"files":{' } },
     { finish_reason: "stop", message: { content: '{"files":{' } },
     { finish_reason: "stop", message: { content: '{"files":{' } },
   ]);
   await assert.rejects(f.run(), /finished but returned invalid JSON/);
-  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests.length, 3);
+  assert.match(f.requests[2].messages[1].content, /前一轮格式修复仍未通过校验/);
   assert.equal(f.read("index.html"), original);
+});
+
+test("a second bounded JSON repair can recover a plan after two malformed responses", async (t) => {
+  const f = setup(t, [
+    { finish_reason: "stop", message: { content: '{"files":{' } },
+    { finish_reason: "stop", message: { content: '{"files":{"index.html":' } },
+    response({ "index.html": [{ before: "旧标题", after: "新标题" }] }),
+  ]);
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
 });
 
 test("a second truncation is reported clearly and leaves the snapshot intact", async (t) => {
@@ -190,6 +211,31 @@ test("repair can distinguish the two identical slot link targets in the homepage
   assert.equal(f.read("index.html"), homepage.replace(navigationLink, correctedLink));
 });
 
+test("a second anchor repair only receives the fragments still failing exact-match checks", async (t) => {
+  const f = setup(t, [
+    response({ "index.html": [{ before: "html", after: '<html lang="zh-CN">' }] }),
+    response({ "index.html": [{ fragment: 1, before: "html", after: '<html lang="zh-CN">' }] }),
+    response({ "index.html": [{ fragment: 1, before: "<p>测试段落</p>", after: "<p>已修复</p>" }] }),
+  ]);
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  const secondRepair = JSON.parse(f.requests[2].messages[1].content);
+  assert.deepEqual(secondRepair.files["index.html"].rejected.map(({ issue }) => [issue]), [["anchor_multiple_matches"]]);
+  assert.equal(f.read("index.html"), original.replace("<p>测试段落</p>", "<p>已修复</p>"));
+});
+
+test("invalid repair JSON gets one bounded format correction before anchor validation", async (t) => {
+  const f = setup(t, [
+    response({ "index.html": [{ before: "缺失锚点", after: "新标题" }] }),
+    { finish_reason: "stop", message: { content: '{"files":{"index.html":' } },
+    response({ "index.html": [{ fragment: 1, before: "旧标题", after: "新标题" }] }),
+  ]);
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  assert.match(f.requests[2].messages[1].content, /上一次片段修复输出没有通过 JSON 校验/);
+  assert.equal(f.read("index.html"), original.replace("旧标题", "新标题"));
+});
+
 test("truncation can be followed by a small repair for overlapping fragments", async (t) => {
   const f = setup(t, [
     { finish_reason: "length", message: { content: '{"files":' } },
@@ -215,9 +261,10 @@ test("a repair that still fails validation stops before writing any files", asyn
   const f = setup(t, [
     response({ "games/new.html": "<html>新游戏</html>", "index.html": [{ before: "不存在", after: "新标题" }] }),
     response({ "index.html": [{ fragment: 1, before: "html", after: "main" }] }),
+    response({ "index.html": [{ fragment: 1, before: "html", after: "main" }] }),
   ]);
-  await assert.rejects(f.run(), /Site fragment repair failed: index\.html fragment 1 anchor_multiple_matches/);
-  assert.equal(f.requests.length, 2);
+  await assert.rejects(f.run(), /Site fragment repair failed after 2 rounds: index\.html fragment 1 anchor_multiple_matches/);
+  assert.equal(f.requests.length, 3);
   assert.equal(fs.existsSync(f.path("games/new.html")), false);
   assert.equal(f.read("index.html"), original);
 });
@@ -281,6 +328,7 @@ test("a failed later site batch leaves earlier batch changes unapplied", async (
     batchResponse(["games/b.html"]),
     { finish_reason: "stop", message: { content: "not json" } },
     { finish_reason: "stop", message: { content: "still not json" } },
+    { finish_reason: "stop", message: { content: "still malformed" } },
   ]);
   fs.writeFileSync(f.path("games/a.html"), first, "utf8");
   fs.writeFileSync(f.path("games/b.html"), second, "utf8");
