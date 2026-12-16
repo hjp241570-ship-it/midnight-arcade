@@ -24,7 +24,7 @@ export function chatModelConfig(env, value = defaultChatModel) {
     apiKey: external ? env.JARVIS_API_KEY : env.DEEPSEEK_API_KEY,
     secretName: external ? "JARVIS_API_KEY" : "DEEPSEEK_API_KEY",
     // Astra's first tokens can arrive later than Sol's; allow one longer, bounded attempt.
-    timeoutMs: id === "astra" || id === "astra63" ? 120_000 : external ? 60_000 : 12_000,
+    timeoutMs: id === "astra" ? 120_000 : external ? 60_000 : 12_000,
   };
 }
 

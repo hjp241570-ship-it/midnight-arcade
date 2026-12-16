@@ -15,7 +15,7 @@ test("chat model registry resolves only approved aliases without exposing creden
   for (const [id, model] of [["sol", "gpt-6.1-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
     assert.equal(normalizeChatModel(model), id);
     assert.equal(chatModelConfig(env, id).model, model);
-    assert.equal(chatModelConfig(env, id).timeoutMs, id === "sol" ? 60_000 : 120_000);
+    assert.equal(chatModelConfig(env, id).timeoutMs, id === "astra" ? 120_000 : 60_000);
   }
   assert.equal(chatModelConfig(env).timeoutMs, 12_000);
   assert.equal(normalizeChatModel("arbitrary-model"), null);
