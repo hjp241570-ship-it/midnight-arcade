@@ -145,6 +145,7 @@ body.home .c-whack{background:#fbe9e7}body.home .c-reaction{background:#fdf6d8}b
 body.home .c-racing{background:#fde8e0}body.home .c-parachute{background:#e6f2fb}body.home .c-slot{background:#fdf0e0}
 body.home .c-runner{background:#e9f6e8}body.home .c-parkour{background:#ece9fb}body.home .c-sandbox{background:#f3efe4}
 body.home .c-neon{background:#e8f1f6}
+body.home .c-signal{background:#e6f0f7}
 body.home .card-body{padding:16px;display:flex;flex-direction:column;gap:8px;flex:1}
 body.home .card h3{margin:0;font-size:17px;color:#1f2430}
 body.home .card p{margin:0;color:#5b6273;font-size:13px;flex:1}
@@ -222,4 +223,8 @@ body.home a:focus-visible,body.home button:focus-visible,body.home input:focus-v
   .game-head{padding:24px 0 6px}
   .game-head .back{margin-left:0}
 }
+/* 公共增强：焦点可见、触控与减少动态 */
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn,.chip,.keys button,.hole,.mcard,.nb-keys button,.pk-keys button,.run-keys button,.race-keys button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.stage{overflow-x:auto}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
