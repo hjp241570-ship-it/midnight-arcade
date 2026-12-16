@@ -50,6 +50,7 @@ function fixture(t, options = {}) {
   const messages = [];
   const edits = [];
   const photos = [];
+  const progressEdits = [];
   const modelRequests = [];
   const effects = [];
   const env = {
@@ -72,6 +73,7 @@ function fixture(t, options = {}) {
       },
     },
   };
+  options.beforeStore?.(db);
   let store = new TaskStore({ storage }, env);
 
   t.mock.method(globalThis, "fetch", async (input, init) => {
@@ -107,12 +109,19 @@ function fixture(t, options = {}) {
       if (options.photo) return options.photo(init.body);
       return Response.json({ ok: true, result: { message_id: 1000 + photos.length } });
     }
+    if (url.pathname.endsWith("/editMessageText")) {
+      const payload = JSON.parse(init.body);
+      progressEdits.push(payload);
+      if (options.progress) return options.progress(payload);
+      return Response.json({ ok: true, result: { message_id: payload.message_id } });
+    }
     if (url.pathname.endsWith("/editMessageReplyMarkup")) {
       edits.push(JSON.parse(init.body));
       return Response.json({ ok: true, result: true });
     }
     assert.ok(url.pathname.endsWith("/sendMessage"));
     messages.push(JSON.parse(init.body));
+    if (options.progress && /^(768 预览|1024 生图) · /.test(messages.at(-1).text)) return options.progress(messages.at(-1));
     if (options.telegram) return options.telegram();
     return Response.json({ ok: true, result: { message_id: messages.length } });
   });
@@ -222,7 +231,7 @@ function fixture(t, options = {}) {
 
   return {
     db, task, run, chat, seedTask, sendText, callback, report, completed, tick,
-    dispatches, lookups, messages, modelRequests, edits, photos, bridge, imageResult,
+    dispatches, lookups, messages, modelRequests, edits, photos, progressEdits, bridge, imageResult,
     image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
     images: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid").all(),
     advance: (ms) => { now += ms; },
@@ -1122,6 +1131,8 @@ test("a DO restart with a reserved image delivery cannot issue a second send", a
   const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
   f.db.prepare("UPDATE image_tasks SET state = 'sending' WHERE task_id = ?").run(task.task_id);
   f.restart();
+  assert.equal(f.image().state, "delivery_unknown");
+  assert.equal(f.image().prompt, null);
   assert.deepEqual(await (await f.imageResult(task)).json(), { ok: true, state: "delivery_unknown" });
   assert.equal(f.photos.length, 0);
 });
@@ -1145,4 +1156,248 @@ test("terminal image metadata is pruned after seven days while active work is re
   f.advance(8 * 24 * 60 * 60 * 1000);
   await f.bridge("/bridge/images/claim", { agent_id: "home-pc" });
   assert.equal(f.images().length, 0);
+});
+
+const v2 = { agent_id: "home-pc", protocol_version: 2 };
+async function previewTask(f, id = 100) {
+  await f.bridge("/bridge/images/heartbeat", v2);
+  await f.sendText("/preview 水彩山间湖泊", id);
+  return (await (await f.bridge("/bridge/images/claim", v2)).json()).task;
+}
+
+test("image schema upgrades old SQLite tables without dropping active tasks", async (t) => {
+  const oldId = "11111111-1111-4111-8111-111111111111";
+  const f = fixture(t, { beforeStore(db) {
+    db.exec("CREATE TABLE image_agent (id INTEGER PRIMARY KEY,agent_id TEXT NOT NULL,last_seen INTEGER NOT NULL)");
+    db.exec("CREATE TABLE image_tasks (task_id TEXT PRIMARY KEY,update_id INTEGER UNIQUE,chat_id INTEGER,prompt TEXT,created_at INTEGER,updated_at INTEGER,state TEXT,agent_id TEXT,lease_token TEXT,comfy_prompt_id TEXT,result_hash TEXT,retry_at INTEGER,send_tries INTEGER DEFAULT 0,telegram_message_id INTEGER)");
+    db.prepare("INSERT INTO image_tasks(task_id,update_id,chat_id,prompt,created_at,updated_at,state) VALUES(?,?,?,?,?,?,?)")
+      .run(oldId, 88, chatId, "旧任务", Date.now(), Date.now(), "queued");
+  } });
+  assert.equal(f.image().task_id, oldId);
+  assert.equal(f.image().mode, "standard");
+  assert.equal(f.image().requires_v2, 0);
+  assert.equal(f.image().seed, null);
+  assert.equal(f.image().prompt, "旧任务");
+  f.restart();
+  assert.equal(f.images().length, 1);
+  assert.equal((await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task.mode, "standard");
+});
+
+test("preview is a local v2-only command while v1 standard draw stays compatible", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  assert.match((await (await f.sendText("/preview 一只猫", 100)).json()).text, /需要更新/);
+  assert.equal(f.images().length, 0);
+  assert.match((await (await f.sendText("/draw 一只猫", 101)).json()).text, /已入队/);
+  assert.equal(f.image().mode, "standard");
+  await f.bridge("/bridge/images/heartbeat", v2);
+  assert.deepEqual(await (await f.sendText("/preview 一片森林", 102)).json(), { ok: true });
+  assert.equal(f.images()[1].mode, "preview");
+  assert.equal(f.images()[1].requires_v2, 1);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("preview webhook admits once and lets the durable progress message acknowledge it", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", v2);
+  const response = await f.sendText("/preview 一只猫");
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal(f.messages.length, 0);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+  await f.tick();
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0].text, /768 预览/);
+  assert.equal(f.messages[0].reply_markup.inline_keyboard[0][0].callback_data, "img_cancel:" + f.image().task_id);
+});
+
+test("claim exposes preview parameters and refuses a v1 client for an active preview", async (t) => {
+  const f = fixture(t);
+  const task = await previewTask(f);
+  assert.equal(task.mode, "preview");
+  assert.equal(task.seed, null);
+  assert.equal((await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).status, 409);
+  assert.equal((await f.bridge("/bridge/images/heartbeat", { ...v2, protocol_version: 3 })).status, 400);
+  assert.equal((await (await f.bridge("/bridge/images/claim", v2)).json()).newly_claimed, false);
+});
+
+test("a legacy v1 upload retry with a learned seed can still resume", async (t) => {
+  const f = fixture(t, { photo: () => Response.json({ ok: false, parameters: { retry_after: 2 } }, { status: 429 }) });
+  await f.bridge("/bridge/images/heartbeat", { agent_id: "home-pc" });
+  await f.sendText("/draw 一只猫");
+  const task = (await (await f.bridge("/bridge/images/claim", { agent_id: "home-pc" })).json()).task;
+  await f.imageResult(task, { metadata: { seed: 12345 } });
+  assert.equal(f.image().seed, 12345);
+  const resumed = await f.bridge("/bridge/images/claim", { agent_id: "home-pc" });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json()).task.task_id, task.task_id);
+});
+
+test("owned v2 progress validates phase and steps and status shows actual sample counts", async (t) => {
+  const f = fixture(t);
+  const task = await previewTask(f);
+  const owner = { ...v2, task_id: task.task_id, lease_token: task.lease_token };
+  for (const data of [
+    { ...owner, phase: "invented" },
+    { ...owner, phase: "sampling", progress_value: -1, progress_max: 8 },
+    { ...owner, phase: "sampling", progress_value: 9, progress_max: 8 },
+    { ...owner, phase: "sampling", progress_value: 1.5, progress_max: 8 },
+    { ...v2, phase: "sampling" },
+  ]) assert.equal((await f.bridge("/bridge/images/heartbeat", data)).status, 400);
+  assert.equal((await f.bridge("/bridge/images/heartbeat", { ...owner, phase: "sampling", lease_token: "00000000-0000-0000-0000-000000000000" })).status, 403);
+  assert.equal((await f.bridge("/bridge/images/heartbeat", { ...owner, phase: "sampling", progress_value: 3, progress_max: 8 })).status, 200);
+  const status = (await (await f.sendText("/status", 101)).json()).text;
+  assert.match(status, /采样中 3\/8/);
+});
+
+test("progress uses one message, coalesces updates and schedules edits at least 2.5 seconds apart", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", v2);
+  await f.sendText("/preview 橘猫");
+  await f.tick();
+  const initial = f.image();
+  assert.equal(f.messages.length, 1);
+  assert.equal(initial.progress_message_id, 1);
+  const task = (await (await f.bridge("/bridge/images/claim", v2)).json()).task;
+  const owner = { ...v2, task_id: task.task_id, lease_token: task.lease_token };
+  await f.bridge("/bridge/images/heartbeat", { ...owner, phase: "sampling", progress_value: 1, progress_max: 8 });
+  await f.bridge("/bridge/images/heartbeat", { ...owner, phase: "sampling", progress_value: 3, progress_max: 8 });
+  assert.equal(f.messages.length, 1);
+  assert.ok(f.image().progress_due_at - f.image().progress_last_at >= 2500);
+  await f.tick();
+  assert.equal(f.progressEdits.length, 1);
+  assert.equal(f.progressEdits[0].message_id, 1);
+  assert.match(f.progressEdits[0].text, /3\/8/);
+  assert.equal(f.image().progress_due_at, null);
+});
+
+test("progress respects Telegram Retry-After even when a newer phase arrives", async (t) => {
+  let tries = 0;
+  const f = fixture(t, { progress: () => ++tries === 1
+    ? Response.json({ ok: false, parameters: { retry_after: 4 } }, { status: 429 })
+    : Response.json({ ok: true, result: { message_id: 77 } }) });
+  await f.bridge("/bridge/images/heartbeat", v2);
+  await f.sendText("/preview 小狗");
+  await f.tick();
+  const retryAt = f.image().progress_due_at;
+  const task = (await (await f.bridge("/bridge/images/claim", v2)).json()).task;
+  await f.bridge("/bridge/images/heartbeat", { ...v2, task_id: task.task_id, lease_token: task.lease_token, phase: "encoding" });
+  assert.ok(f.image().progress_due_at >= retryAt);
+  await f.tick();
+  assert.equal(f.image().progress_message_id, 77);
+  assert.equal(tries, 2);
+});
+
+test("an unknown initial progress send is not repeated after a restart", async (t) => {
+  const f = fixture(t, { progress: () => { throw new DOMException("fixture", "TimeoutError"); } });
+  await f.bridge("/bridge/images/heartbeat", v2);
+  await f.sendText("/preview 白猫");
+  await f.tick();
+  assert.equal(f.image().progress_state, "unknown");
+  const task = (await (await f.bridge("/bridge/images/claim", v2)).json()).task;
+  f.restart();
+  await f.bridge("/bridge/images/heartbeat", { ...v2, task_id: task.task_id, lease_token: task.lease_token, phase: "generating" });
+  assert.equal(f.image().progress_due_at, null);
+  assert.equal(f.messages.length, 1);
+});
+
+test("timing metadata is bounded and does not permit arbitrary fields", async (t) => {
+  const f = fixture(t);
+  const task = await previewTask(f);
+  for (const timings of [null, [], { unknown: 1 }, { sample_ms: -1 }, { sample_ms: "10" }, { sample_ms: 86400001 }, { sample_ms: null }]) {
+    assert.equal((await f.imageResult(task, { metadata: { timings } })).status, 400);
+  }
+  for (const seed of [-1, 2 ** 48, 1.5]) assert.equal((await f.imageResult(task, { metadata: { seed } })).status, 400);
+  const timings = { queue_ms: 3, comfy_ms: 1000, sample_ms: 700.5, preupload_total_ms: 1100 };
+  assert.equal((await f.imageResult(task, { metadata: { seed: 123, timings } })).status, 200);
+  assert.deepEqual(JSON.parse(f.image().timings), timings);
+  assert.equal(f.image().seed, 123);
+});
+
+test("preview result saves the Telegram file id and offers bounded replay buttons", async (t) => {
+  const f = fixture(t, { photo: () => Response.json({ ok: true, result: { message_id: 900,
+    photo: [{ file_id: "small-file" }, { file_id: "large-file" }] } }) });
+  const task = await previewTask(f);
+  await f.imageResult(task, { metadata: { seed: 123 } });
+  const row = f.image();
+  assert.equal(row.photo_file_id, "large-file");
+  assert.equal(row.prompt, null);
+  assert.equal(row.replay_prompt, "水彩山间湖泊");
+  const keyboard = JSON.parse(f.photos[0].get("reply_markup"));
+  assert.deepEqual(keyboard.inline_keyboard.flat().map((b) => b.callback_data.split(":")[0]), ["img_more", "img_seed", "img_hd"]);
+  assert.ok(keyboard.inline_keyboard.flat().every((b) => Buffer.byteLength(b.callback_data) < 64));
+});
+
+test("duplicate replay clicks create one child with the original mode and a fresh seed request", async (t) => {
+  const f = fixture(t);
+  const task = await previewTask(f);
+  await f.imageResult(task, { metadata: { seed: 321 } });
+  const card = { id: task.task_id, messageId: f.image().telegram_message_id };
+  await Promise.all([f.callback("img_more", card, 101), f.callback("img_more", card, 101), f.callback("img_more", card, 102)]);
+  assert.equal(f.images().length, 2);
+  const child = f.images()[1];
+  assert.equal(child.source_task_id, task.task_id);
+  assert.equal(child.mode, "preview");
+  assert.equal(child.seed, null);
+  assert.equal(f.images()[0].actions_consumed, 1);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("same-seed and HD replay retain the seed and choose the proper profile", async (t) => {
+  for (const action of ["img_seed", "img_hd"]) {
+    const f = fixture(t);
+    const task = await previewTask(f);
+    await f.imageResult(task, { metadata: { seed: 456 } });
+    await f.callback(action, { id: task.task_id, messageId: f.image().telegram_message_id }, 101);
+    const child = f.images()[1];
+    assert.equal(child.seed, 456);
+    assert.equal(child.mode, action === "img_hd" ? "standard" : "preview");
+    assert.equal(child.requires_v2, 1);
+    const claim = (await (await f.bridge("/bridge/images/claim", v2)).json()).task;
+    assert.equal(claim.seed, 456);
+    assert.equal((await f.imageResult(claim, { metadata: { seed: 457 } })).status, 400);
+  }
+});
+
+test("replay rejects forged source messages, foreign chats and expired cards", async (t) => {
+  const f = fixture(t);
+  const task = await previewTask(f);
+  await f.imageResult(task, { metadata: { seed: 123 } });
+  const messageId = f.image().telegram_message_id;
+  assert.match((await (await f.callback("img_more", { id: task.task_id, messageId: messageId + 1 }, 101)).json()).text, /失效|过期/);
+  await f.callback("img_more", { id: task.task_id, messageId }, 102, chatId + 1);
+  assert.equal(f.images().length, 1);
+  f.advance(24 * 60 * 60 * 1000 + 1);
+  assert.match((await (await f.callback("img_more", { id: task.task_id, messageId }, 103)).json()).text, /过期/);
+  assert.equal(f.images().length, 1);
+  await f.sendText("/status", 104);
+  assert.equal(f.image().replay_prompt, null);
+});
+
+test("only a queued task can be cancelled from its own progress message", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", v2);
+  await f.sendText("/preview 山景");
+  await f.tick();
+  const task = f.image();
+  assert.match((await (await f.callback("img_cancel", { id: task.task_id, messageId: task.progress_message_id + 1 }, 101)).json()).text, /不可用/);
+  await f.callback("img_cancel", { id: task.task_id, messageId: task.progress_message_id }, 102);
+  assert.equal(f.image().state, "cancelled");
+  assert.equal(f.image().prompt, null);
+  assert.equal(f.image().replay_prompt, null);
+  assert.deepEqual(await (await f.bridge("/bridge/images/claim", v2)).json(), { ok: true, task: null });
+});
+
+test("claiming a task prevents its queued cancel button from interrupting generation", async (t) => {
+  const f = fixture(t);
+  await f.bridge("/bridge/images/heartbeat", v2);
+  await f.sendText("/preview 天空");
+  await f.tick();
+  const row = f.image();
+  await f.bridge("/bridge/images/claim", v2);
+  const response = await (await f.callback("img_cancel", { id: row.task_id, messageId: row.progress_message_id }, 101)).json();
+  assert.match(response.text, /不能取消/);
+  assert.equal(f.image().state, "claimed");
 });

@@ -13,14 +13,16 @@
 
 1. 启动已安装的 Lustify ComfyUI，确认 `http://127.0.0.1:8189/` 可用。
 2. 双击 `Start-Bridge.cmd`，保持窗口打开。程序需要联网连接 Worker；ComfyUI 未就绪时会等候，不向 Worker 报在线。
-3. 在 Telegram 私聊发 `/draw 雨窗边的一只橘猫`。正常情况下约 2–3 分钟后收到图片；`/status` 可看任务和电脑在线状态。
+3. 在 Telegram 私聊发 `/preview 雨窗边的一只橘猫` 生成 768×768 预览，或发 `/draw 雨窗边的一只橘猫` 生成 1024×1024 图片。预览通常更快，但速度取决于题材和显卡负载；实测样本平均快约 12%，不能保证每张都更快。`/status` 可看在线状态和生成阶段。
 4. Ctrl+C 可停止。电脑、ComfyUI 和本桥接程序都要保持运行。关机后本地模型不能继续生成；Worker 会按心跳判断离线，不静默安排过夜生图。
+
+图片发回 Telegram 后可以点「再来一张」或「同种子重做」；768 预览还提供「高清重绘 1024」。高清重绘会按 1024 设置重新生成，不是像素放大。进度消息会更新当前阶段，仍可用 `/status` 查看状态。
 
 默认 Worker 为 `https://commander-worker.hjp241570.workers.dev`，ComfyUI 为 `http://127.0.0.1:8189`。仅在确有需要时用当前终端环境变量 `IMAGE_WORKER_URL`、`COMFY_URL` 覆盖；Worker 必须 HTTPS，ComfyUI 必须回环 HTTP。`LOCAL_IMAGE_SECRET` 也支持仅当前进程的环境变量覆盖。程序禁止自动跟随 HTTP 重定向，避免签名被转发到其他站点。
 
 ## 固定出图设置
 
-Lustify V10 Turbo Q4 / `qwen3vl_4b_fp8_scaled.safetensors` Krea2 编码器 / `qwen_image_vae.safetensors`，1024×1024，8 步，CFG 1，euler/simple，一次一张。远端只传中文提示词；不能指定任意节点、脚本、本地路径或下载地址。图像从本任务的 ComfyUI SaveImage 输出读取，PNG/JPEG 最多 8 MiB。
+Lustify V10 Turbo Q4 / `qwen3vl_4b_fp8_scaled.safetensors` Krea2 编码器 / `qwen_image_vae.safetensors`，预览 768×768 或标准 1024×1024，8 步，CFG 1，euler/simple，一次一张。远端只传中文提示词；不能指定任意节点、脚本、本地路径或下载地址。图像从本任务的 ComfyUI SaveImage 输出读取，PNG/JPEG 最多 8 MiB。
 
 ## 恢复与结果文件
 

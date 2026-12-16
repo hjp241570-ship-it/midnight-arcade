@@ -106,7 +106,10 @@ async function handleTelegram(payload, env, ctx) {
     const modelId = action === "model" ? normalizeChatModel(proposalId) : null;
     const validModel = action === "model" && modelId === proposalId && validTaskId(extra) && overflow === undefined;
     const validExisting = ["confirm", "cancel"].includes(action) && validTaskId(proposalId) && extra === undefined;
-    if ((!validModel && !validExisting) || !isPositiveId(message.message_id) || encoder.encode(callback.data).length > 64) {
+    const validImage = ["img_cancel", "img_more", "img_seed", "img_hd"].includes(action) &&
+      validTaskId(proposalId) && extra === undefined && overflow === undefined;
+    if ((!validModel && !validExisting && !validImage) || !isPositiveId(message.message_id) ||
+        encoder.encode(callback.data ?? "").length > 64) {
       return Response.json({
         method: "answerCallbackQuery", callback_query_id: callback.id, text: "此按钮不可用。",
       });
@@ -122,7 +125,7 @@ async function handleTelegram(payload, env, ctx) {
 
   const stored = await forward(env, "/telegram-update", update);
   if (!stored.ok) return stored;
-  const { reply, removeMessageId, removeMessageIds, announce, reply_markup: replyMarkup } = await stored.json();
+  const { reply, removeMessageId, removeMessageIds, announce, imageQueued, reply_markup: replyMarkup } = await stored.json();
   for (const id of new Set([removeMessageId, ...(removeMessageIds ?? [])].filter(isPositiveId))) {
     ctx.waitUntil(removeTelegramButtons(env, chatId, id));
   }
@@ -131,7 +134,7 @@ async function handleTelegram(payload, env, ctx) {
     // Telegram executes the acknowledgement directly from the successful webhook response.
     return Response.json({ method: "answerCallbackQuery", callback_query_id: callback.id, text: reply });
   }
-  if (reply) return Response.json({ method: "sendMessage", chat_id: chatId, text: reply,
+  if (reply && !imageQueued) return Response.json({ method: "sendMessage", chat_id: chatId, text: reply,
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
   return Response.json({ ok: true });
 }

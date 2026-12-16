@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import math
 import hashlib
 import hmac
 import ipaddress
@@ -24,12 +26,18 @@ AGENT_ID = "home-pc"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
 POLL_SECONDS = 5
+ACTIVE_POLL_SECONDS = 1
+PROTOCOL_VERSION = 2
+PHASE_INTERVAL_SECONDS = 3
+MODES = {"standard": 1024, "preview": 768}
+TIMING_KEYS = {"queue_ms", "comfy_ms", "encode_ms", "sample_ms", "decode_ms", "save_ms", "download_ms", "preupload_total_ms"}
+MAX_TIMING_MS = 86400000
 HEARTBEAT_SECONDS = 20
 RECOVERY_SECONDS = 35
 GENERATION_SECONDS = 1800
 TERMINAL = {"sent", "failed", "delivery_unknown", "abandoned", "blocked"}
 TASK_ID = re.compile(r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
-SAFE_ERRORS = {"submission_unknown", "generation_rejected", "generation_failed", "generation_timeout", "image_unavailable", "image_too_large", "invalid_image", "upload_rejected"}
+SAFE_ERRORS = {"submission_unknown", "generation_rejected", "generation_failed", "generation_timeout", "image_unavailable", "image_too_large", "invalid_image", "upload_rejected", "generation_mismatch"}
 MODEL_FILE = "lustify-v10-krea-turbo-Q4_0.gguf"
 CLIP_FILE = "qwen3vl_4b_fp8_scaled.safetensors"
 VAE_FILE = "qwen_image_vae.safetensors"
@@ -178,13 +186,20 @@ class ComfyClient:
         return isinstance(queue, dict) and not queue.get("queue_running") and not queue.get("queue_pending")
 
     def submit(self, task: dict) -> str:
-        result = self.json("/prompt", {"prompt": build_workflow(task["task_id"], task["prompt"], task["seed"]),
+        result = self.json("/prompt", {"prompt": build_workflow(task["task_id"], task["prompt"], task["seed"], task.get("mode", "standard")),
             "client_id": "telegram-local-" + task["task_id"],
             "extra_data": {"local_image_task_id": task["task_id"]}})
         prompt_id = result.get("prompt_id") if isinstance(result, dict) else None
         if not isinstance(prompt_id, str) or not TASK_ID.fullmatch(prompt_id):
             raise ConnectionError("Ambiguous ComfyUI submission")
         return prompt_id
+
+    def start_monitor(self, task: dict):
+        monitor = StageMonitor(self.config.comfy_url, task["task_id"])
+        monitor.start()
+        if task.get("prompt_id"):
+            monitor.bind(task["prompt_id"])
+        return monitor
 
     def recover(self, task_id: str) -> str | None:
         matches = set()
@@ -233,7 +248,9 @@ class InvalidImage(Exception):
     pass
 
 
-def build_workflow(task_id: str, prompt: str, seed: int) -> dict:
+def build_workflow(task_id: str, prompt: str, seed: int, mode: str = "standard") -> dict:
+    if not isinstance(mode, str) or mode not in MODES:
+        raise ValueError("Invalid image mode")
     if not TASK_ID.fullmatch(task_id) or not isinstance(prompt, str) or not 1 <= len(prompt) <= 8192:
         raise ValueError("Invalid image task")
     if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed < 2**48:
@@ -244,7 +261,7 @@ def build_workflow(task_id: str, prompt: str, seed: int) -> dict:
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": VAE_FILE}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
         "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
-        "6": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+        "6": {"class_type": "EmptyLatentImage", "inputs": {"width": MODES[mode], "height": MODES[mode], "batch_size": 1}},
         "7": {"class_type": "KSampler", "inputs": {"seed": seed, "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0]}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "telegram-draw/" + task_id, "images": ["8", 0]}},
@@ -283,6 +300,150 @@ def result_multipart(task_id: str, metadata: dict, image: bytes | None) -> tuple
     return body, "multipart/form-data; boundary=" + boundary
 
 
+def milliseconds(seconds: float) -> int:
+    return max(0, min(MAX_TIMING_MS, round(seconds * 1000)))
+
+
+def clean_timings(values: dict) -> dict:
+    if not isinstance(values, dict):
+        raise ValueError("Invalid timings")
+    result = {}
+    for key, value in values.items():
+        if key not in TIMING_KEYS or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= MAX_TIMING_MS:
+            raise ValueError("Invalid timings")
+        result[key] = round(value)
+    return result
+
+
+class StageMonitor:
+    """Optional local WS telemetry. This thread never reads/writes SQLite."""
+    node_phases = {"1": "loading", "2": "loading", "3": "loading", "4": "encoding", "7": "sampling", "8": "decoding", "9": "saving"}
+    node_timings = {"4": "encode_ms", "7": "sample_ms", "8": "decode_ms", "9": "save_ms"}
+
+    def __init__(self, comfy_url: str, task_id: str, *, clock=time.monotonic):
+        origin = validate_url(comfy_url, local=True)
+        if not TASK_ID.fullmatch(task_id):
+            raise ValueError("Invalid task identifier")
+        self.url = "ws" + origin[4:] + "/ws?" + urllib.parse.urlencode({"clientId": "telegram-local-" + task_id})
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.ready = threading.Event()
+        self.thread = None
+        self.expected_prompt = None
+        self.buffer = []
+        self.active_node = None
+        self.node_started = None
+        self.phase = "generating"
+        self.progress = None
+        self.timings = {}
+        self.connected = False
+
+    def start(self):
+        try:
+            import aiohttp  # Already provided by the ComfyUI portable runtime; optional for bridge use.
+        except ImportError:
+            return
+        def run():
+            try:
+                asyncio.run(self._listen())
+            except Exception:
+                pass  # HTTP execution/recovery stays authoritative.
+            finally:
+                with self.lock:
+                    self.connected = False
+                self.ready.set()
+        self.thread = threading.Thread(target=run, name="comfy-stage-monitor", daemon=True)
+        self.thread.start()
+        self.ready.wait(timeout=1)
+
+    async def _listen(self):
+        import aiohttp
+        async with aiohttp.ClientSession(headers={"User-Agent": "commander-local-image-bridge/1.0"}, trust_env=False) as session:
+            async with session.ws_connect(self.url, timeout=2, heartbeat=20, max_msg_size=1024 * 1024) as socket:
+                with self.lock:
+                    self.connected = True
+                self.ready.set()
+                while not self.stop_event.is_set():
+                    try:
+                        message = await socket.receive(timeout=1)
+                    except asyncio.TimeoutError:
+                        continue
+                    if message.type == aiohttp.WSMsgType.TEXT:
+                        try:
+                            event = json.loads(message.data)
+                            self.observe(event)
+                        except (ValueError, TypeError, KeyError):
+                            pass
+                    elif message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                        break
+
+    def bind(self, prompt_id: str):
+        if not TASK_ID.fullmatch(prompt_id):
+            raise ValueError("Invalid prompt identifier")
+        with self.lock:
+            if self.expected_prompt not in (None, prompt_id):
+                raise ValueError("Monitor prompt identifier changed")
+            self.expected_prompt = prompt_id
+            buffered, self.buffer = self.buffer, []
+            for event, observed in buffered:
+                self._apply(event, observed)
+
+    def observe(self, event: dict):
+        if not isinstance(event, dict) or event.get("type") not in {"executing", "progress", "progress_state", "execution_success", "execution_error"}:
+            return
+        data = event.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("prompt_id"), str) or not TASK_ID.fullmatch(data["prompt_id"]):
+            return
+        # Keep only safe execution fields while POST is still returning its prompt ID.
+        cleaned = {"type": event["type"], "data": {k: data[k] for k in ("prompt_id", "node", "value", "max", "nodes") if k in data}}
+        if event["type"] == "progress_state":
+            nodes = data.get("nodes")
+            sampler = nodes.get("7", {}) if isinstance(nodes, dict) else {}
+            cleaned["data"]["nodes"] = {"7": {key: sampler[key] for key in ("value", "max") if key in sampler}}
+        observed = self.clock()
+        with self.lock:
+            if self.expected_prompt is None:
+                self.buffer.append((cleaned, observed))
+                self.buffer = self.buffer[-64:]
+            else:
+                self._apply(cleaned, observed)
+
+    def _apply(self, event: dict, observed: float):
+        data = event["data"]
+        if data["prompt_id"] != self.expected_prompt:
+            return
+        kind = event["type"]
+        if kind == "executing" or kind in {"execution_success", "execution_error"}:
+            node = data.get("node") if kind == "executing" else None
+            if node != self.active_node:
+                key = self.node_timings.get(self.active_node)
+                if key and self.node_started is not None:
+                    self.timings[key] = self.timings.get(key, 0) + milliseconds(observed - self.node_started)
+                self.active_node, self.node_started = node, observed if node else None
+                self.phase = self.node_phases.get(node, "generating")
+                self.progress = None
+        candidate = data
+        if kind == "progress_state":
+            nodes = data.get("nodes")
+            candidate = nodes.get("7", {}) if isinstance(nodes, dict) else {}
+        if kind in {"progress", "progress_state"}:
+            value, maximum = candidate.get("value"), candidate.get("max")
+            if (isinstance(value, int) and not isinstance(value, bool) and isinstance(maximum, int) and not isinstance(maximum, bool)
+                    and 0 <= value <= maximum <= 10000 and maximum > 0):
+                self.phase = "sampling"
+                self.progress = (value, maximum)
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"phase": self.phase, "progress": self.progress, "timings": dict(self.timings), "connected": self.connected}
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=0.05)
+
+
 class Journal:
     def __init__(self, state_dir: Path):
         self.directory = state_dir.resolve()
@@ -294,6 +455,12 @@ class Journal:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS jobs (task_id TEXT PRIMARY KEY, lease_token TEXT NOT NULL, prompt TEXT, state TEXT NOT NULL, seed INTEGER NOT NULL, prompt_id TEXT, started_at REAL, updated_at REAL NOT NULL, image_file TEXT, error TEXT, next_upload_at REAL NOT NULL DEFAULT 0, upload_attempts INTEGER NOT NULL DEFAULT 0)")
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}
+        additions = {"mode": "TEXT NOT NULL DEFAULT 'standard'", "requested_seed": "INTEGER", "admitted_at": "REAL", "timings_json": "TEXT NOT NULL DEFAULT '{}'", "result_timings_json": "TEXT", "upload_roundtrip_ms": "INTEGER", "completed_total_ms": "INTEGER"}
+        for name, definition in additions.items():
+            if name not in columns:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN " + name + " " + definition)
+        self.db.execute("UPDATE jobs SET admitted_at=COALESCE(started_at,updated_at) WHERE admitted_at IS NULL")
         self.db.commit()
 
     def close(self):
@@ -308,11 +475,19 @@ class Journal:
                 or not isinstance(task.get("lease_token"), str) or not 16 <= len(task["lease_token"]) <= 512
                 or not isinstance(task.get("prompt"), str) or not 1 <= len(task["prompt"]) <= 8192):
             raise ValueError("Invalid claimed task")
+        mode = task.get("mode", "standard")
+        requested_seed = task.get("seed")
+        if not isinstance(mode, str) or mode not in MODES:
+            raise ValueError("Invalid image mode")
+        if requested_seed is not None and (not isinstance(requested_seed, int) or isinstance(requested_seed, bool) or not 0 <= requested_seed < 2**48):
+            raise ValueError("Invalid requested seed")
         remote_prompt = task.get("comfy_prompt_id")
         if remote_prompt is not None and (not isinstance(remote_prompt, str) or not TASK_ID.fullmatch(remote_prompt)):
             raise ValueError("Invalid remote ComfyUI identifier")
         current = self.get(task["task_id"])
         if current:
+            if current["mode"] != mode or (current.get("requested_seed") is not None and requested_seed != current["requested_seed"]):
+                raise ValueError("Task profile changed unexpectedly")
             if current["state"] not in TERMINAL:
                 if current["lease_token"] != task["lease_token"]:
                     raise ValueError("Task lease changed unexpectedly")
@@ -324,14 +499,14 @@ class Journal:
                     return self.get(task["task_id"])
             return current
         with self.db:
-            self.db.execute("INSERT INTO jobs(task_id,lease_token,prompt,state,seed,prompt_id,started_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            seed = requested_seed if requested_seed is not None else (secrets.randbelow(2**48) if newly_claimed and not remote_prompt else -1)
+            self.db.execute("INSERT INTO jobs(task_id,lease_token,prompt,state,seed,prompt_id,started_at,updated_at,mode,requested_seed,admitted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (task["task_id"], task["lease_token"], task["prompt"], "running" if remote_prompt else ("queued" if newly_claimed else "recovering"),
-                 secrets.randbelow(2**48) if newly_claimed and not remote_prompt else -1,
-                 remote_prompt, None if newly_claimed and not remote_prompt else now, now))
+                 seed, remote_prompt, None if newly_claimed and not remote_prompt else now, now, mode, requested_seed, now))
         return self.get(task["task_id"])
 
     def update(self, task_id: str, **values):
-        allowed = {"state", "prompt_id", "started_at", "updated_at", "image_file", "error", "next_upload_at", "upload_attempts", "prompt", "lease_token", "seed"}
+        allowed = {"state", "prompt_id", "started_at", "updated_at", "image_file", "error", "next_upload_at", "upload_attempts", "prompt", "lease_token", "seed", "mode", "requested_seed", "admitted_at", "timings_json", "result_timings_json", "upload_roundtrip_ms", "completed_total_ms"}
         if not values or set(values) - allowed:
             raise ValueError("Invalid journal update")
         with self.db:
@@ -427,40 +602,99 @@ class Bridge:
         self.journal = journal or Journal(config.state_dir)
         self.clock = clock
         self.last_heartbeat = float("-inf")
+        self.last_phase = None
+        self.heartbeat_retry_at = 0
         self.active = None
+        self.monitor = None
         self.pulse_lock = threading.Lock()
         self.online = False
 
+    def poll_delay(self) -> float:
+        if self.clock() < self.heartbeat_retry_at:
+            return min(POLL_SECONDS, max(ACTIVE_POLL_SECONDS, self.heartbeat_retry_at - self.clock()))
+        if self.active is None:
+            return POLL_SECONDS
+        row = self.journal.get(self.active["task_id"])
+        if row and row["state"] == "upload_pending" and row["next_upload_at"] > self.clock():
+            return min(POLL_SECONDS, max(ACTIVE_POLL_SECONDS, row["next_upload_at"] - self.clock()))
+        return ACTIVE_POLL_SECONDS
+
+    def phase(self) -> dict:
+        active = self.active
+        if not active:
+            return {}
+        state = active.get("state")
+        value = {"phase": "uploading" if state == "upload_pending" else "waiting_comfy" if state == "queued" else "generating"}
+        monitor = self.monitor
+        if monitor and state == "running":
+            snapshot = monitor.snapshot()
+            value["phase"] = snapshot["phase"] if snapshot.get("connected", True) else "generating"
+            if snapshot.get("connected", True) and snapshot["progress"]:
+                value["progress_value"], value["progress_max"] = snapshot["progress"]
+        return value
+
     def pulse(self) -> bool:
-        # The background thread also calls this while uploading/awaiting an API call.
+        # Background thread reads only immutable row snapshots and monitor memory, never SQLite.
         with self.pulse_lock:
+            if self.clock() < self.heartbeat_retry_at:
+                return False
             if not self.comfy.online():
                 self.online = False
                 return False
             now = self.clock()
             self.online = True
-            if now - self.last_heartbeat < HEARTBEAT_SECONDS:
+            phase = self.phase()
+            phase_key = tuple(sorted(phase.items()))
+            changed = phase_key != self.last_phase
+            if now - self.last_heartbeat < HEARTBEAT_SECONDS and (not changed or now - self.last_heartbeat < PHASE_INTERVAL_SECONDS):
                 return True
-            payload = {"agent_id": AGENT_ID}
+            payload = {"agent_id": AGENT_ID, "protocol_version": PROTOCOL_VERSION}
             active = self.active
             if active:
-                payload.update({"task_id": active["task_id"], "lease_token": active["lease_token"]})
+                payload.update({"task_id": active["task_id"], "lease_token": active["lease_token"], **phase})
                 if active.get("prompt_id"):
                     payload["comfy_prompt_id"] = active["prompt_id"]
-            result = self.worker.json("/bridge/images/heartbeat", payload)
+            try:
+                result = self.worker.json("/bridge/images/heartbeat", payload)
+            except Exception as exc:
+                self.heartbeat_retry_at = now + POLL_SECONDS
+                log("heartbeat_unavailable", reason=type(exc).__name__)
+                return False
             if not (result.status == 200 and isinstance(result.payload, dict) and result.payload.get("ok")):
+                self.heartbeat_retry_at = now + (retry_seconds(result, now) if result.status == 429 else POLL_SECONDS)
                 log("worker_heartbeat_rejected", http_status=result.status)
                 return False
             if self.last_heartbeat == float("-inf"):
                 log("worker_connected")
-            self.last_heartbeat = now
+            self.last_heartbeat, self.last_phase = now, phase_key
             return True
+
+    def _ensure_monitor(self, task):
+        if self.monitor is None and hasattr(self.comfy, "start_monitor"):
+            try:
+                self.monitor = self.comfy.start_monitor(task)
+            except Exception:
+                self.monitor = None
+        if self.monitor and task.get("prompt_id"):
+            self.monitor.bind(task["prompt_id"])
+
+    def _metrics(self, task):
+        result = clean_timings(json.loads(task.get("timings_json") or "{}"))
+        if self.monitor:
+            result.update(clean_timings(self.monitor.snapshot()["timings"]))
+        return result
+
+    def _record_metrics(self, task, **values):
+        result = self._metrics(task)
+        result.update(clean_timings(values))
+        self.journal.update(task["task_id"], timings_json=json.dumps(result, sort_keys=True, separators=(",", ":")))
+        return result
 
     def tick(self):
         if not self.pulse():
             return
         if self.active is None:
-            result = self.worker.json("/bridge/images/claim", {"agent_id": AGENT_ID})
+            result = self.worker.json("/bridge/images/claim", {"agent_id": AGENT_ID, "protocol_version": PROTOCOL_VERSION})
             if result.status != 200 or not isinstance(result.payload, dict) or not result.payload.get("ok"):
                 log("claim_unavailable", http_status=result.status)
                 return
@@ -471,84 +705,110 @@ class Bridge:
             if self.active["state"] in TERMINAL:
                 self.active = None
                 return
-        task = self.journal.get(self.active["task_id"])
-        self.active = task
-        if task["state"] == "queued":
-            # Also protect against loss of the local journal: find an existing marker first.
-            try:
-                existing_prompt = self.comfy.recover(task["task_id"])
-            except ValueError:
-                self.fail(task, "submission_unknown")
-                return
-            if existing_prompt:
-                self.journal.update(task["task_id"], state="running", prompt_id=existing_prompt,
-                                    started_at=self.clock(), seed=-1, updated_at=self.clock())
-                return
-            if not self.comfy.idle():
-                return
-            # Commit before POST. A crash/timeout can only lead to lookup, never a second submit.
-            self.journal.update(task["task_id"], state="submitting", started_at=self.clock(), updated_at=self.clock())
-            task = self.journal.get(task["task_id"])
+        # Each persisted boundary advances at most once per iteration; uploads/backoff return immediately.
+        for _ in range(4):
+            task = self.journal.get(self.active["task_id"])
             self.active = task
-            try:
-                prompt_id = self.comfy.submit(task)
-            except SubmissionRejected:
-                self.fail(task, "generation_rejected")
-            except Exception as exc:
-                log("submission_pending_recovery", task_id=task["task_id"], reason=type(exc).__name__)
-            else:
-                self.journal.update(task["task_id"], state="running", prompt_id=prompt_id, updated_at=self.clock())
-                log("image_generation_started", task_id=task["task_id"], comfy_prompt_id=prompt_id, seed=task["seed"])
-            return
-        if task["state"] in {"submitting", "recovering"}:
-            try:
-                prompt_id = self.comfy.recover(task["task_id"])
-            except ValueError:
-                self.fail(task, "submission_unknown")
+            if task["state"] == "queued":
+                try:
+                    existing_prompt = self.comfy.recover(task["task_id"])
+                except ValueError:
+                    self.fail(task, "submission_unknown")
+                    continue
+                if existing_prompt:
+                    self.journal.update(task["task_id"], state="running", prompt_id=existing_prompt,
+                                        started_at=self.clock(), seed=task["seed"] if task.get("requested_seed") is not None else -1, updated_at=self.clock())
+                    return
+                if not self.comfy.idle():
+                    return
+                self._ensure_monitor(task)
+                self._record_metrics(task, queue_ms=milliseconds(self.clock() - task["admitted_at"]))
+                self.journal.update(task["task_id"], state="submitting", started_at=self.clock(), updated_at=self.clock())
+                task = self.journal.get(task["task_id"])
+                self.active = task
+                try:
+                    prompt_id = self.comfy.submit(task)
+                except SubmissionRejected:
+                    self.fail(task, "generation_rejected")
+                    continue
+                except Exception as exc:
+                    log("submission_pending_recovery", task_id=task["task_id"], reason=type(exc).__name__)
+                else:
+                    self.journal.update(task["task_id"], state="running", prompt_id=prompt_id, updated_at=self.clock())
+                    if self.monitor:
+                        self.monitor.bind(prompt_id)
+                    log("image_generation_started", task_id=task["task_id"], comfy_prompt_id=prompt_id, seed=task["seed"], mode=task["mode"])
+                self.active = self.journal.get(task["task_id"])
                 return
-            if prompt_id:
-                self.journal.update(task["task_id"], state="running", prompt_id=prompt_id, updated_at=self.clock())
-                log("submission_recovered", task_id=task["task_id"], comfy_prompt_id=prompt_id)
-            elif self.clock() - task["started_at"] >= RECOVERY_SECONDS:
-                self.fail(task, "submission_unknown")
-            return
-        if task["state"] == "running":
-            history = self.comfy.history(task["prompt_id"])
-            if history:
-                status = history.get("status", {})
-                if status.get("status_str") == "error":
-                    self.fail(task, "generation_failed")
-                    return
-                if status.get("completed") or status.get("status_str") == "success":
-                    if status.get("status_str") != "success":
+            if task["state"] in {"submitting", "recovering"}:
+                try:
+                    prompt_id = self.comfy.recover(task["task_id"])
+                except ValueError:
+                    self.fail(task, "submission_unknown")
+                    continue
+                if prompt_id:
+                    self.journal.update(task["task_id"], state="running", prompt_id=prompt_id, updated_at=self.clock())
+                    self.active = self.journal.get(task["task_id"])
+                    self._ensure_monitor(self.active)
+                    log("submission_recovered", task_id=task["task_id"], comfy_prompt_id=prompt_id)
+                elif self.clock() - task["started_at"] >= RECOVERY_SECONDS:
+                    self.fail(task, "submission_unknown")
+                    continue
+                return
+            if task["state"] == "running":
+                self._ensure_monitor(task)
+                self._record_metrics(task)
+                history = self.comfy.history(task["prompt_id"])
+                if history:
+                    status = history.get("status", {})
+                    if status.get("status_str") == "error":
                         self.fail(task, "generation_failed")
-                        return
-                    stored_prompt = history.get("prompt", [])
-                    source_graph = stored_prompt[2] if len(stored_prompt) >= 3 and isinstance(stored_prompt[2], dict) else {}
-                    source_seed = source_graph.get("7", {}).get("inputs", {}).get("seed")
-                    if isinstance(source_seed, int) and not isinstance(source_seed, bool) and 0 <= source_seed < 2**48:
-                        self.journal.update(task["task_id"], seed=source_seed)
-                    try:
-                        data = self.comfy.download(task["task_id"], history)
-                        filename = self.journal.save_image(task["task_id"], data)
-                    except InvalidImage as exc:
-                        code = exc.args[0] if exc.args and exc.args[0] in SAFE_ERRORS else "invalid_image"
-                        self.fail(task, code)
-                    except (ValueError, OSError):
-                        self.fail(task, "image_unavailable")
-                    else:
-                        self.journal.update(task["task_id"], state="upload_pending", image_file=filename, updated_at=self.clock())
-                    return
-            if self.clock() - task["started_at"] >= GENERATION_SECONDS:
-                self.fail(task, "generation_timeout")
+                        continue
+                    if status.get("completed") or status.get("status_str") == "success":
+                        if status.get("status_str") != "success":
+                            self.fail(task, "generation_failed")
+                            continue
+                        self._record_metrics(task, comfy_ms=milliseconds(self.clock() - task["started_at"]))
+                        stored_prompt = history.get("prompt", [])
+                        source_graph = stored_prompt[2] if len(stored_prompt) >= 3 and isinstance(stored_prompt[2], dict) else {}
+                        latent = source_graph.get("6", {}).get("inputs")
+                        if latent is not None and (not isinstance(latent, dict) or latent.get("width") != MODES[task["mode"]] or latent.get("height") != MODES[task["mode"]]):
+                            self.fail(task, "generation_mismatch")
+                            continue
+                        source_seed = source_graph.get("7", {}).get("inputs", {}).get("seed")
+                        if task.get("requested_seed") is not None and source_seed != task["requested_seed"]:
+                            self.fail(task, "generation_mismatch")
+                            continue
+                        if isinstance(source_seed, int) and not isinstance(source_seed, bool) and 0 <= source_seed < 2**48:
+                            self.journal.update(task["task_id"], seed=source_seed)
+                        downloaded_at = self.clock()
+                        try:
+                            data = self.comfy.download(task["task_id"], history)
+                            filename = self.journal.save_image(task["task_id"], data)
+                        except InvalidImage as exc:
+                            code = exc.args[0] if exc.args and exc.args[0] in SAFE_ERRORS else "invalid_image"
+                            self.fail(task, code)
+                        except (ValueError, OSError):
+                            self.fail(task, "image_unavailable")
+                        else:
+                            self._record_metrics(self.journal.get(task["task_id"]), download_ms=milliseconds(self.clock() - downloaded_at))
+                            self.journal.update(task["task_id"], state="upload_pending", image_file=filename, updated_at=self.clock())
+                        continue
+                if self.clock() - task["started_at"] >= GENERATION_SECONDS:
+                    self.fail(task, "generation_timeout")
+                    continue
+                return
+            if task["state"] == "upload_pending":
+                if self.clock() >= task["next_upload_at"]:
+                    self.upload(task)
+                return
             return
-        if task["state"] == "upload_pending" and self.clock() >= task["next_upload_at"]:
-            self.upload(task)
 
     def fail(self, task: dict, error: str):
         if error not in SAFE_ERRORS:
             raise ValueError("Invalid failure code")
         self.journal.update(task["task_id"], state="upload_pending", error=error, image_file=None, updated_at=self.clock())
+        self.active = self.journal.get(task["task_id"])
         log("image_task_failed", task_id=task["task_id"], reason=error)
 
     def upload(self, task: dict):
@@ -557,8 +817,15 @@ class Bridge:
         except (OSError, ValueError, InvalidImage):
             self.fail(task, "image_unavailable")
             return
+        if task.get("result_timings_json") is None:
+            metrics = self._metrics(task)
+            metrics["preupload_total_ms"] = milliseconds(self.clock() - task["admitted_at"])
+            encoded = json.dumps(clean_timings(metrics), sort_keys=True, separators=(",", ":"))
+            self.journal.update(task["task_id"], result_timings_json=encoded)
+        else:
+            encoded = task["result_timings_json"]
         metadata = {"agent_id": AGENT_ID, "task_id": task["task_id"], "lease_token": task["lease_token"],
-            "status": "failed" if task.get("error") else "completed"}
+                    "status": "failed" if task.get("error") else "completed", "timings": clean_timings(json.loads(encoded))}
         if task["seed"] >= 0:
             metadata["seed"] = task["seed"]
         if task.get("prompt_id"):
@@ -568,31 +835,46 @@ class Bridge:
         attempts = task["upload_attempts"] + 1
         delay = min(60, 5 * 2**min(attempts, 4))
         self.journal.update(task["task_id"], upload_attempts=attempts, next_upload_at=self.clock() + delay)
+        upload_started = self.clock()
         try:
             response = self.worker.result(task, metadata, image)
         except Exception as exc:
+            self.journal.update(task["task_id"], upload_roundtrip_ms=milliseconds(self.clock() - upload_started))
             log("result_upload_pending", task_id=task["task_id"], reason=type(exc).__name__)
             return
+        upload_ms = milliseconds(self.clock() - upload_started)
+        self.journal.update(task["task_id"], upload_roundtrip_ms=upload_ms)
         state = response.payload.get("state") if isinstance(response.payload, dict) else None
         if 200 <= response.status < 300 and isinstance(response.payload, dict) and response.payload.get("ok") and state in {"sent", "failed", "delivery_unknown"}:
+            total_ms = milliseconds(self.clock() - task["admitted_at"])
+            self.journal.update(task["task_id"], completed_total_ms=total_ms)
             self.journal.finish(task["task_id"], state, self.clock())
             self.active = None
-            log("image_result_recorded", task_id=task["task_id"], state=state)
+            self.close_monitor()
+            log("image_result_recorded", task_id=task["task_id"], state=state, timings=json.loads(encoded), upload_roundtrip_ms=upload_ms, completed_total_ms=total_ms)
         elif response.status == 429:
             self.journal.update(task["task_id"], next_upload_at=self.clock() + retry_seconds(response, self.clock()))
+            self.active = self.journal.get(task["task_id"])
             log("result_rate_limited", task_id=task["task_id"], http_status=429)
         elif response.status == 409:
             self.journal.finish(task["task_id"], "abandoned", self.clock())
             self.active = None
+            self.close_monitor()
             log("task_lease_rejected", task_id=task["task_id"])
         elif response.status in {400, 413, 415, 422} and image is not None:
             self.fail(task, "upload_rejected")
         elif response.status in {400, 413, 415, 422}:
             self.journal.finish(task["task_id"], "blocked", self.clock())
             self.active = None
+            self.close_monitor()
             log("result_rejected", task_id=task["task_id"], http_status=response.status)
         else:
             log("result_upload_pending", task_id=task["task_id"], http_status=response.status)
+
+    def close_monitor(self):
+        if self.monitor:
+            self.monitor.close()
+            self.monitor = None
 
 
 def main(argv=None) -> int:
@@ -636,7 +918,7 @@ def main(argv=None) -> int:
                     raise
                 except Exception as exc:
                     log("bridge_retry_pending", reason=type(exc).__name__)
-                stop.wait(POLL_SECONDS)
+                stop.wait(bridge.poll_delay())
     except KeyboardInterrupt:
         print("\n桥接程序已停止。未完成任务保留，下次启动会恢复，不会盲目重新生成。")
         return 0
@@ -648,6 +930,7 @@ def main(argv=None) -> int:
         if heartbeat_thread:
             heartbeat_thread.join(timeout=12)
         if journal:
+            bridge.close_monitor()
             journal.close()
     return 0
 

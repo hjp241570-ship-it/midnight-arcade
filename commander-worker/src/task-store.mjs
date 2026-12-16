@@ -79,7 +79,7 @@ export class TaskStore {
       "SELECT MIN(due_at) AS next FROM (" +
       "SELECT MIN(dispatch_due_at) AS due_at FROM tasks UNION ALL SELECT MIN(notify_due_at) FROM runs)",
     );
-    const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity);
+    const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity, this.images.nextDue() ?? Infinity);
     if (!Number.isFinite(next)) return;
 
     const desired = Math.max(Date.now() + 10, next);
@@ -299,7 +299,10 @@ export class TaskStore {
       );
       if (task?.dispatch_state === "queued") await this.dispatch(task);
       if (task?.dispatch_state === "checking") await this.reconcile(task);
-      if (!run && !task) await this.conversation.process();
+      if (!run && !task) {
+        if ((this.images.nextDue() ?? Infinity) <= Date.now()) await this.images.processProgress();
+        else await this.conversation.process();
+      }
     } finally {
       await this.schedule();
     }

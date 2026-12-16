@@ -10,7 +10,7 @@ const cancelledReply = "已取消待确认修改。";
 const helpReply = [
   "我是 Midnight Arcade 助手。可以聊游戏点子、回答问题，或者帮你起草网站修改。",
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
-  "本地生图：/draw 中文画面描述，例如 /draw 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
+  "本地生图：/draw 中文画面描述（1024），/preview 中文描述（768 预览）。例如 /preview 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
   "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63。切换保留对话历史，未确认修改提案会失效。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
@@ -71,6 +71,7 @@ export class Conversation {
     const chat = this.chat(chatId);
     if (kind === "callback") {
       if (update.action === "model") return this.selectModel(update, chat, update.modelId);
+      if (update.action.startsWith("img_")) return this.store.images.callback(update);
       return this.confirmOrCancel(update, chat, update.action);
     }
     const modelCommand = /^\/model(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
@@ -78,8 +79,8 @@ export class Conversation {
       const requested = (modelCommand[1] ?? "").trim();
       return requested ? this.selectModel(update, chat, requested) : this.modelMenu(chat);
     }
-    const draw = /^\/draw(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
-    if (draw) return this.store.images.enqueue(update, (draw[1] ?? "").trim());
+    const draw = /^\/(draw|preview)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
+    if (draw) return this.store.images.enqueue(update, (draw[2] ?? "").trim(), draw[1].toLowerCase() === "preview" ? "preview" : "standard");
 
     switch (update.text) {
       case "/push":

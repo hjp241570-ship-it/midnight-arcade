@@ -129,9 +129,9 @@ class BridgeTests(unittest.TestCase):
 
     def test_missing_artifact_is_reported_without_regeneration(self):
         self.agent.tick()
-        self.comfy.success()
-        self.agent.tick()
-        image = self.journal.results / self.journal.get(TASK)["image_file"]
+        filename = self.journal.save_image(TASK, png())
+        self.journal.update(TASK, state="upload_pending", image_file=filename)
+        image = self.journal.results / filename
         image.unlink()
         self.agent.tick()
         self.assertEqual(self.journal.get(TASK)["error"], "image_unavailable")
@@ -224,6 +224,7 @@ class BridgeTests(unittest.TestCase):
         for sensitive in (SECRET, TASK_DATA["lease_token"], TASK_DATA["prompt"], "x-sensitive"):
             self.assertNotIn(sensitive, self.output.getvalue())
         self.assertNotIn("worker_connected", self.output.getvalue())
+        self.clock.advance(bridge.POLL_SECONDS)
         with patch.object(self.worker, "json", return_value=bridge.HttpResult(200, {"ok": True})) as accepted:
             self.assertTrue(self.agent.pulse())
             self.clock.advance(bridge.HEARTBEAT_SECONDS)
@@ -266,6 +267,52 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(graph["9"]["inputs"]["filename_prefix"], "telegram-draw/" + TASK)
         with self.assertRaises(ValueError):
             bridge.build_workflow("../../file", "猫", 12)
+
+    def test_preview_uses_smaller_fixed_canvas_and_rejects_unknown_modes(self):
+        graph = bridge.build_workflow(TASK, "一只猫", 12, "preview")
+        self.assertEqual(graph["6"]["inputs"], {"width": 768, "height": 768, "batch_size": 1})
+        with self.assertRaises(ValueError):
+            bridge.build_workflow(TASK, "一只猫", 12, "custom")
+
+    def test_active_polling_is_faster_than_idle_polling(self):
+        self.worker.task = None
+        self.agent.tick()
+        self.assertEqual(self.agent.poll_delay(), bridge.POLL_SECONDS)
+        self.worker.task = copy.deepcopy(TASK_DATA)
+        self.agent.tick()
+        self.assertEqual(self.agent.poll_delay(), bridge.ACTIVE_POLL_SECONDS)
+
+    def test_stage_monitor_matches_prompt_and_collects_safe_phase_timings(self):
+        clock = FakeClock()
+        monitor = bridge.StageMonitor("http://127.0.0.1:8189", TASK, clock=clock)
+        monitor.observe({"type": "executing", "data": {"prompt_id": PROMPT, "node": "4"}})
+        monitor.bind(PROMPT)
+        clock.advance(7)
+        monitor.observe({"type": "executing", "data": {"prompt_id": PROMPT, "node": "7"}})
+        clock.advance(2)
+        monitor.observe({"type": "progress", "data": {"prompt_id": PROMPT, "value": 3, "max": 8}})
+        self.assertEqual(monitor.snapshot()["phase"], "sampling")
+        self.assertEqual(monitor.snapshot()["progress"], (3, 8))
+        clock.advance(2)
+        monitor.observe({"type": "executing", "data": {"prompt_id": PROMPT, "node": "8"}})
+        clock.advance(2)
+        monitor.observe({"type": "executing", "data": {"prompt_id": PROMPT, "node": "9"}})
+        clock.advance(1)
+        monitor.observe({"type": "execution_success", "data": {"prompt_id": PROMPT}})
+        timings = monitor.snapshot()["timings"]
+        self.assertEqual(timings, {"encode_ms": 7000, "sample_ms": 4000, "decode_ms": 2000, "save_ms": 1000})
+        monitor.observe({"type": "executing", "data": {"prompt_id": "11111111-1111-1111-1111-111111111111", "node": "7"}})
+        self.assertEqual(monitor.snapshot()["timings"], timings)
+        monitor.close()
+
+    def test_idle_and_active_poll_delay_follow_saved_retry_time(self):
+        self.agent.active = {"task_id": TASK}
+        self.journal.admit({**TASK_DATA, "mode": "standard"}, self.clock(), newly_claimed=True)
+        self.assertEqual(self.agent.poll_delay(), bridge.ACTIVE_POLL_SECONDS)
+        row = self.journal.get(TASK)
+        self.journal.update(TASK, state="upload_pending", next_upload_at=self.clock() + 20)
+        self.agent.active = self.journal.get(TASK)
+        self.assertEqual(self.agent.poll_delay(), bridge.POLL_SECONDS)
 
     def test_comfy_submission_contains_recovery_marker(self):
         client = bridge.ComfyClient(self.config)
@@ -356,8 +403,7 @@ class BridgeTests(unittest.TestCase):
         self.agent.tick()
         self.comfy.success()
         self.agent.tick()
-        self.assertEqual(self.journal.get(TASK)["state"], "upload_pending")
-        self.agent.tick()
+        self.assertEqual(self.journal.get(TASK)["state"], "sent")
         row = self.journal.get(TASK)
         self.assertEqual(row["state"], "sent")
         self.assertIsNone(row["prompt"])
@@ -371,7 +417,6 @@ class BridgeTests(unittest.TestCase):
     def test_upload_rate_limit_waits_retry_after_without_regeneration(self):
         self.agent.tick()
         self.comfy.success()
-        self.agent.tick()
         self.worker.responses = [bridge.HttpResult(429, {}, {"retry-after": "74"}), bridge.HttpResult(200, {"ok": True, "state": "sent"})]
         self.agent.tick()
         self.assertEqual(self.journal.get(TASK)["next_upload_at"], self.clock() + 74)
@@ -386,7 +431,6 @@ class BridgeTests(unittest.TestCase):
     def test_upload_timeout_retries_same_result_and_unknown_is_terminal(self):
         self.agent.tick()
         self.comfy.success()
-        self.agent.tick()
         self.worker.responses = [TimeoutError("ignored"), bridge.HttpResult(200, {"ok": True, "state": "delivery_unknown"})]
         self.agent.tick()
         self.clock.advance(20)
@@ -413,7 +457,6 @@ class BridgeTests(unittest.TestCase):
     def test_worker_lease_rejection_does_not_regenerate(self):
         self.agent.tick()
         self.comfy.success()
-        self.agent.tick()
         self.worker.responses = [bridge.HttpResult(409, {"ok": False})]
         self.agent.tick()
         self.assertEqual(self.journal.get(TASK)["state"], "abandoned")
