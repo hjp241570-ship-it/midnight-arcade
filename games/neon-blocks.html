@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>霓虹方块 — 深夜游戏厅</title>
+<link rel="stylesheet" href="../css/style.css">
+<style>
+.nb-wrap{position:relative;display:inline-block;max-width:100%}
+#nb{display:block;width:100%;max-width:360px;height:auto;background:#07080d;border:1px solid var(--line);border-radius:12px;touch-action:none}
+.nb-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(7,8,13,.86);border-radius:12px;text-align:center;padding:18px}
+.nb-overlay.hide{display:none}
+.nb-overlay h3{margin:0;font-size:22px}
+.nb-overlay p{margin:0;color:var(--muted);font-size:13px;max-width:280px;line-height:1.7}
+.nb-keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;max-width:420px;margin:14px auto 0}
+.nb-keys button{height:52px;font-size:15px;font-weight:800;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer;touch-action:manipulation}
+.nb-keys button:active{background:var(--accent);color:var(--bg)}
+.nb-keys button:disabled{opacity:.4;cursor:not-allowed}
+@media(max-width:640px){.nb-keys button{height:48px;font-size:14px}}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="wrap"><a class="logo" href="../index.html">🌙 深夜<b>游戏厅</b></a><nav class="nav"><a href="../index.html">首页</a><a href="snake.html">贪吃蛇</a><a href="2048.html">2048</a><a href="memory.html">记忆翻牌</a><a href="whack.html">打地鼠</a><a href="reaction.html">反应测试</a><a href="guess.html">猜数字</a><a href="racing.html">赛车</a><a href="parachute.html">跳伞</a><a href="slot.html">老虎机</a><a href="runner.html">跑酷</a><a href="parkour.html">霓虹跑酷</a><a href="sandbox.html">像素沙盒</a><a class="on" href="neon-blocks.html">霓虹方块</a></nav></div></header>
+<main class="wrap">
+<div class="game-head"><div><h1>🧱 霓虹方块</h1><p>← → 移动，↑ 旋转，↓ 加速下落，空格硬降；手机可点按钮或滑动</p></div><a class="btn ghost back" href="../index.html">← 回首页</a></div>
+<div class="stage">
+  <div class="hud"><span>分数 <b id="score">0</b></span><span>消行 <b id="lines">0</b></span><span>等级 <b id="level">1</b></span><span>最高 <b id="best">0</b></span></div>
+  <div class="nb-wrap">
+    <canvas id="nb" width="300" height="600"></canvas>
+    <div class="nb-overlay" id="overlay">
+      <h3>霓虹方块</h3>
+      <p>旋转并堆叠方块，填满整行即可消除。消行越多速度越快，别让方块堆到顶。</p>
+      <button class="btn" id="startBtn">开始游戏</button>
+    </div>
+  </div>
+  <div class="nb-keys">
+    <button id="leftBtn">←</button>
+    <button id="rotateBtn">↻</button>
+    <button id="rightBtn">→</button>
+    <button id="downBtn">↓</button>
+  </div>
+  <div class="controls"><button class="btn ghost" id="dropBtn">⤓ 硬降</button><button class="btn ghost" id="pauseBtn">⏸ 暂停</button><button class="btn ghost" id="restart">重新开始</button></div>
+  <p class="note">消 1 行 +100 · 2 行 +300 · 3 行 +500 · 4 行 +800</p>
+</div>
+</main>
+<footer class="footer"><div class="wrap">深夜游戏厅</div></footer>
+<script src="../js/common.js"></script>
+<script src="../js/neon-blocks.js"></script>
+</body>
+</html>
