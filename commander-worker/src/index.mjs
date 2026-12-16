@@ -1,4 +1,4 @@
-import { taskIdFromRunName, validTaskId } from "./task-store.mjs";
+import { taskIdFromPublishRunName, taskIdFromRunName, validTaskId } from "./task-store.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 import { normalizeChatModel } from "./chat-models.mjs";
 
@@ -105,7 +105,8 @@ async function handleTelegram(payload, env, ctx) {
     const [action, proposalId, extra, overflow] = typeof callback.data === "string" ? callback.data.split(":") : [];
     const modelId = action === "model" ? normalizeChatModel(proposalId) : null;
     const validModel = action === "model" && modelId === proposalId && validTaskId(extra) && overflow === undefined;
-    const validExisting = ["confirm", "cancel"].includes(action) && validTaskId(proposalId) && extra === undefined;
+    const validExisting = ["confirm", "cancel", "review_confirm", "review_cancel"].includes(action) &&
+      validTaskId(proposalId) && extra === undefined;
     const validImage = ["img_cancel", "img_more", "img_seed", "img_hd"].includes(action) &&
       validTaskId(proposalId) && extra === undefined && overflow === undefined;
     if ((!validModel && !validExisting && !validImage) || !isPositiveId(message.message_id) ||
@@ -152,9 +153,11 @@ function handleTaskResult(payload, env) {
 function handleGitHub(request, payload, env) {
   const run = payload.workflow_run;
   const repo = payload.repository?.full_name;
+  const workflow = payload.workflow?.path;
+  const isPublish = workflow === ".github/workflows/publish-evolve.yml";
   if (request.headers.get("X-GitHub-Event") !== "workflow_run" || payload.action !== "completed" ||
       typeof repo !== "string" || repo.toLowerCase() !== (env.GITHUB_OWNER + "/" + env.GITHUB_REPO).toLowerCase() ||
-      payload.workflow?.path !== ".github/workflows/evolve.yml" ||
+      ![".github/workflows/evolve.yml", ".github/workflows/publish-evolve.yml"].includes(workflow) ||
       run?.head_branch !== "main" || run?.event !== "workflow_dispatch") {
     return Response.json({ ok: true, ignored: true });
   }
@@ -163,8 +166,8 @@ function handleGitHub(request, payload, env) {
     return error(400, "Invalid workflow run");
   }
 
-  return forward(env, "/completed", {
-    taskId: taskIdFromRunName(run.display_title),
+  return forward(env, isPublish ? "/publish-completed" : "/completed", {
+    taskId: isPublish ? taskIdFromPublishRunName(run.display_title) : taskIdFromRunName(run.display_title),
     runId: run.id,
     attempt: run.run_attempt,
     conclusion: run.conclusion,
@@ -175,7 +178,7 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     const bridge = ["/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result"].includes(path);
-    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/github"].includes(path)) {
+    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/review-ready", "/callbacks/github"].includes(path)) {
       return error(404, "Not found");
     }
     if (request.method !== "POST") return error(405, "Method not allowed", { Allow: "POST" });
@@ -197,7 +200,7 @@ export default {
       if (!telegramSecretMatches(
         request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET,
       )) return error(401, "Unauthorized");
-    } else if (path === "/callbacks/task-result") {
+    } else if (path === "/callbacks/task-result" || path === "/callbacks/review-ready") {
       secret = env.TASK_RESULT_SECRET;
       if (!secret) return error(503, "Task callback unavailable");
       const timestamp = request.headers.get("X-Task-Timestamp") ?? "";
@@ -234,6 +237,7 @@ export default {
 
     if (path === "/telegram") return handleTelegram(payload, env, ctx);
     if (path === "/callbacks/task-result") return handleTaskResult(payload, env);
+    if (path === "/callbacks/review-ready") return forward(env, "/review-ready", payload);
     return handleGitHub(request, payload, env);
   },
 };

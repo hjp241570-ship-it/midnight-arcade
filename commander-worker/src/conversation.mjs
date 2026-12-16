@@ -71,6 +71,7 @@ export class Conversation {
     const chat = this.chat(chatId);
     if (kind === "callback") {
       if (update.action === "model") return this.selectModel(update, chat, update.modelId);
+      if (update.action.startsWith("review_")) return this.store.reviewAction(update);
       if (update.action.startsWith("img_")) return this.store.images.callback(update);
       return this.confirmOrCancel(update, chat, update.action);
     }
@@ -214,6 +215,7 @@ export class Conversation {
       "SELECT dispatch_state, COUNT(*) AS count FROM tasks WHERE chat_id = ? AND " +
       "(dispatch_state IN ('queued', 'checking', 'unknown') OR (dispatch_state = 'dispatched' AND " +
       "(SELECT conclusion FROM runs WHERE runs.task_id = tasks.task_id ORDER BY attempt DESC LIMIT 1) IS NULL)) " +
+      "AND NOT EXISTS (SELECT 1 FROM site_reviews WHERE site_reviews.task_id = tasks.task_id) " +
       "GROUP BY dispatch_state", chat.chat_id,
     ).toArray();
     const labels = {
@@ -223,11 +225,16 @@ export class Conversation {
       unknown: "派发待核实",
     };
     const proposal = this.currentProposal(chat);
+    const review = this.store.first(
+      "SELECT summary FROM site_reviews WHERE chat_id = ? AND state IN ('pending', 'dispatching', 'checking', 'publishing') " +
+      "ORDER BY created_at DESC LIMIT 1", chat.chat_id,
+    );
     return [
       "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)),
       proposal ? "待确认提案：" + proposal.summary : "当前没有待确认提案。",
+      review ? "待审核补丁：" + review.summary : "当前没有待审核补丁。",
       ...(counts.length ? counts.map(({ dispatch_state, count }) => labels[dispatch_state] + "：" + count + " 项")
-        : ["当前没有正在执行的任务。"]),
+        : [review ? "除待审核补丁外，当前没有其它正在执行的任务。" : "当前没有正在执行的任务。"]),
       this.store.images.status(chat.chat_id),
     ].join("\n");
   }

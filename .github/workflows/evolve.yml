@@ -7,7 +7,10 @@ on:
     paths:
       - '.github/scripts/**'
       - '.github/workflows/evolve.yml'
-      - 'commander-worker/src/model-usage.mjs'
+      - '.github/workflows/publish-evolve.yml'
+      - 'commander-worker/src/**'
+      - 'commander-worker/test/**'
+      - 'commander-worker/wrangler.jsonc'
   workflow_dispatch:
     inputs:
       prompt:
@@ -53,8 +56,11 @@ jobs:
     outputs:
       base: ${{ steps.snapshot.outputs.base }}
       changed: ${{ steps.patch.outputs.changed }}
+      review: ${{ steps.patch.outputs.review }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       commit_msg: ${{ steps.ai.outputs.commit_msg }}
+      changed_files: ${{ steps.patch.outputs.files }}
+      preview: ${{ steps.patch.outputs.preview }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -115,12 +121,47 @@ jobs:
           git -C "$site" --git-dir="$GITHUB_WORKSPACE/.git" --work-tree="$site" add -A -- "${paths[@]}"
           python3 .github/scripts/validate-site.py --staged
           git diff --cached --binary --no-renames > "$RUNNER_TEMP/site.patch"
+          python3 - <<'PY'
+          import os, subprocess, uuid
+          diff = subprocess.run(
+              ["git", "diff", "--cached", "--unified=1", "--", "index.html", "games", "css", "js"],
+              check=True, stdout=subprocess.PIPE,
+          ).stdout.decode("utf-8", "replace")
+          preview = diff[:1100] + ("\n…（预览已截断，请查看源运行产物）" if len(diff) > 1100 else "")
+          marker = "SITE_PREVIEW_" + uuid.uuid4().hex
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"preview<<{marker}\n{preview}\n{marker}\n")
+          PY
 
           if [[ -s "$RUNNER_TEMP/site.patch" ]]; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           else
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           fi
+
+          changed_paths=$(git diff --cached --name-only)
+          {
+            echo 'files<<SITE_FILES'
+            printf '%s\n' "$changed_paths"
+            echo 'SITE_FILES'
+          } >> "$GITHUB_OUTPUT"
+
+          file_count=$(printf '%s\n' "$changed_paths" | sed '/^$/d' | wc -l)
+          deleted=$(git diff --cached --diff-filter=D --name-only | wc -l)
+          changed_lines=$(git diff --cached --numstat | awk '{ added += $1; removed += $2 } END { print added + removed }')
+          review=false
+          if printf '%s\n' "$changed_paths" | grep -Eq '^(index\.html|css/|js/common\.js)' ||
+             [[ "$deleted" -gt 0 || "$file_count" -gt 5 || "$changed_lines" -gt 250 ]]; then
+            review=true
+          fi
+          echo "review=$review" >> "$GITHUB_OUTPUT"
+
+      - name: Require a Telegram task for patch review
+        if: steps.patch.outputs.review == 'true' && inputs.task_id == ''
+        shell: bash
+        run: |
+          echo 'High-impact changes must be started from the Telegram task so the owner can review them.' >&2
+          exit 1
 
       - name: Upload checked patch
         id: upload
@@ -132,10 +173,71 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  review:
+    name: Request Telegram patch review
+    needs: generate
+    if: needs.generate.outputs.changed == 'true' && needs.generate.outputs.review == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send signed patch summary to Worker
+        shell: bash
+        env:
+          COMMANDER_WORKER_URL: ${{ vars.COMMANDER_WORKER_URL }}
+          TASK_RESULT_SECRET: ${{ secrets.TASK_RESULT_SECRET }}
+          TASK_ID: ${{ inputs.task_id }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+          SOURCE_ATTEMPT: ${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ needs.generate.outputs.artifact_id }}
+          BASE_COMMIT: ${{ needs.generate.outputs.base }}
+          SUMMARY: ${{ needs.generate.outputs.commit_msg }}
+          FILES: ${{ needs.generate.outputs.changed_files }}
+          PREVIEW: ${{ needs.generate.outputs.preview }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { createHmac } from "node:crypto";
+          const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, SOURCE_RUN_ID,
+                  SOURCE_ATTEMPT, ARTIFACT_ID, BASE_COMMIT, SUMMARY, FILES, PREVIEW } = process.env;
+          if (!COMMANDER_WORKER_URL || !TASK_RESULT_SECRET ||
+              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(TASK_ID) ||
+              !/^\d+$/.test(SOURCE_RUN_ID) || !/^\d+$/.test(SOURCE_ATTEMPT) ||
+              !/^\d+$/.test(ARTIFACT_ID) || !/^[a-f0-9]{40}$/.test(BASE_COMMIT)) {
+            throw new Error("Invalid patch review metadata");
+          }
+          const files = FILES.split("\n").map((name) => name.trim()).filter(Boolean);
+          if (!files.length || files.length > 100) throw new Error("Invalid patch file list");
+          const body = JSON.stringify({
+            task_id: TASK_ID,
+            source_run_id: Number(SOURCE_RUN_ID),
+            source_attempt: Number(SOURCE_ATTEMPT),
+            artifact_id: Number(ARTIFACT_ID),
+            base_commit: BASE_COMMIT,
+            summary: (SUMMARY || "Midnight Arcade 网站文件更新").slice(0, 500),
+            preview: (PREVIEW || "差异预览暂不可用").slice(0, 1200),
+            files,
+          });
+          const timestamp = String(Math.floor(Date.now() / 1000));
+          const signature = createHmac("sha256", TASK_RESULT_SECRET)
+            .update(timestamp + ".").update(body).digest("hex");
+          const url = new URL("/callbacks/review-ready", COMMANDER_WORKER_URL);
+          if (url.protocol !== "https:" || url.username || url.password) throw new Error("Worker URL must use HTTPS");
+          const response = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Task-Timestamp": timestamp,
+              "X-Task-Signature": "sha256=" + signature },
+            body,
+            redirect: "error",
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!response.ok) throw new Error("Worker rejected patch review (HTTP " + response.status + ")");
+          NODE
+
   publish:
     name: Commit and push site changes
-    needs: generate
-    if: needs.generate.outputs.changed == 'true'
+    needs: [generate, review]
+    if: >-
+      ${{ !cancelled() && needs.generate.result == 'success' &&
+        needs.generate.outputs.changed == 'true' && needs.generate.outputs.review != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -194,10 +296,11 @@ jobs:
 
   report:
     name: Report the site result to the Worker
-    needs: [generate, publish]
+    needs: [generate, publish, review]
     if: >-
       ${{ !cancelled() && inputs.task_id != '' && needs.generate.result == 'success' &&
-        (needs.generate.outputs.changed == 'false' || needs.publish.result == 'success') }}
+        (needs.generate.outputs.changed == 'false' ||
+          (needs.generate.outputs.review != 'true' && needs.publish.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

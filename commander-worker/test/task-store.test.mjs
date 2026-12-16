@@ -10,6 +10,7 @@ import "./llm-models.test.mjs";
 
 const chatId = 12345678;
 const runId = 45678901;
+const publishRunId = runId + 1;
 const commit = "a".repeat(40);
 
 function fixture(t, options = {}) {
@@ -46,6 +47,7 @@ function fixture(t, options = {}) {
   };
 
   const dispatches = [];
+  const dispatchPaths = [];
   const lookups = [];
   const messages = [];
   const edits = [];
@@ -93,14 +95,19 @@ function fixture(t, options = {}) {
       return modelReply("这是普通回复。");
     }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/dispatches")) {
-      dispatches.push(JSON.parse(init.body));
-      if (options.dispatch) return options.dispatch();
-      return Response.json({ workflow_run_id: runId });
+      const payload = JSON.parse(init.body);
+      dispatches.push(payload);
+      dispatchPaths.push(url.pathname);
+      if (options.dispatch) return options.dispatch({ url, payload });
+      return Response.json({ workflow_run_id: url.pathname.includes("publish-evolve.yml") ? publishRunId : runId });
     }
     if (url.hostname === "api.github.com" && url.pathname.endsWith("/runs")) {
       lookups.push(url);
+      if (options.runs) return options.runs(url);
+      const isPublish = url.pathname.includes("publish-evolve.yml");
       return Response.json({
-        workflow_runs: [{ id: runId, display_title: "Telegram " + task().task_id }],
+        workflow_runs: [{ id: isPublish ? publishRunId : runId,
+          display_title: (isPublish ? "Publish Telegram " : "Telegram ") + task().task_id }],
       });
     }
     assert.equal(url.hostname, "api.telegram.org");
@@ -159,9 +166,10 @@ function fixture(t, options = {}) {
       },
     }, { "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET });
   }
-  function report(changed = true, { secret = env.TASK_RESULT_SECRET, timestamp } = {}) {
+  function report(changed = true, { secret = env.TASK_RESULT_SECRET, timestamp, taskId = task().task_id,
+    resultRunId = runId, attempt = 1 } = {}) {
     const payload = {
-      task_id: task().task_id, run_id: runId, run_attempt: 1, changed,
+      task_id: taskId, run_id: resultRunId, run_attempt: attempt, changed,
       commit_sha: changed ? commit : null, summary: "已更新首页配色",
     };
     timestamp ??= String(Math.floor(now / 1000));
@@ -172,14 +180,16 @@ function fixture(t, options = {}) {
       "X-Task-Signature": "sha256=" + signature,
     });
   }
-  function completed(conclusion, { attempt = 1, secret = env.GITHUB_WEBHOOK_SECRET, repo } = {}) {
+  function completed(conclusion, { attempt = 1, secret = env.GITHUB_WEBHOOK_SECRET, repo,
+    workflowPath = ".github/workflows/evolve.yml", resultRunId = runId, title } = {}) {
     const payload = {
       action: "completed",
       repository: { full_name: repo ?? env.GITHUB_OWNER + "/" + env.GITHUB_REPO },
-      workflow: { path: ".github/workflows/evolve.yml" },
+      workflow: { path: workflowPath },
       workflow_run: {
-        id: runId, run_attempt: attempt, head_branch: "main", event: "workflow_dispatch",
-        display_title: "Telegram " + task().task_id, conclusion,
+        id: resultRunId, run_attempt: attempt, head_branch: "main", event: "workflow_dispatch",
+        display_title: title ?? (workflowPath.endsWith("publish-evolve.yml")
+          ? "Publish Telegram " + task().task_id : "Telegram " + task().task_id), conclusion,
       },
     };
     const signature = createHmac("sha256", secret).update(JSON.stringify(payload)).digest("hex");
@@ -187,6 +197,27 @@ function fixture(t, options = {}) {
       "X-GitHub-Event": "workflow_run",
       "X-Hub-Signature-256": "sha256=" + signature,
     });
+  }
+  function reviewReady(overrides = {}, secret = env.TASK_RESULT_SECRET) {
+    const payload = {
+      task_id: task().task_id,
+      source_run_id: runId,
+      source_attempt: 1,
+      artifact_id: 7890123,
+      base_commit: commit,
+      summary: "首页和公共样式调整",
+      preview: "@@ -1 +1 @@\n-旧内容\n+新内容",
+      files: ["index.html", "css/site.css", "games/guess.html"],
+      ...overrides,
+    };
+    const body = JSON.stringify(payload);
+    const timestamp = String(Math.floor(now / 1000));
+    const signature = createHmac("sha256", secret).update(timestamp + ".")
+      .update(body).digest("hex");
+    return worker.fetch(new Request("https://commander.example/callbacks/review-ready", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Task-Timestamp": timestamp,
+        "X-Task-Signature": "sha256=" + signature }, body,
+    }), env, { waitUntil: (promise) => effects.push(promise) });
   }
   async function tick() {
     assert.notEqual(alarmAt, undefined, "no wakeup is scheduled");
@@ -230,9 +261,9 @@ function fixture(t, options = {}) {
   }
 
   return {
-    db, task, run, chat, seedTask, sendText, callback, report, completed, tick,
+    db, task, run, chat, seedTask, sendText, callback, report, completed, reviewReady, tick,
     get store() { return store; },
-    dispatches, lookups, messages, modelRequests, edits, photos, progressEdits, bridge, imageResult,
+    dispatches, dispatchPaths, lookups, messages, modelRequests, edits, photos, progressEdits, bridge, imageResult,
     image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
     images: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid").all(),
     advance: (ms) => { now += ms; },
@@ -270,6 +301,130 @@ test("phase 1 admitted tasks dispatch once across restarts and legacy updates ar
   await f.sendText("旧消息");
   assert.equal(f.dispatches.length, 1);
   assert.equal(f.modelRequests.length, 0);
+});
+
+test("high-impact patch waits for one Telegram approval and final publisher receipt", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  assert.equal((await f.reviewReady()).status, 200);
+  const review = f.db.prepare("SELECT * FROM site_reviews WHERE task_id=?").get(f.task().task_id);
+  assert.equal(review.state, "pending");
+  assert.ok(review.message_id > 0);
+  assert.match(f.messages[0].text, /补丁预览：[\s\S]*\+新内容/);
+  assert.deepEqual(await (await f.reviewReady()).json(), { ok: true, duplicate: true });
+  assert.equal(f.messages.length, 1);
+
+  // The generator's own success event is deliberately silent while approval is pending.
+  await f.completed("success");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM runs").get().n, 1);
+  assert.equal(f.db.prepare("SELECT notify_state FROM runs").get().notify_state, "sent");
+  assert.equal(f.messages.filter((message) => message.text.includes("代码已推送")).length, 0);
+
+  const button = { id: review.review_id, messageId: review.message_id };
+  await f.callback("review_confirm", button, 201);
+  await f.callback("review_confirm", button, 202);
+  await f.finishEffects();
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state, "dispatching");
+  await f.tick();
+  assert.equal(f.dispatchPaths.filter((path) => path.includes("publish-evolve.yml")).length, 1);
+  assert.equal(f.db.prepare("SELECT publish_run_id FROM site_reviews WHERE task_id=?").get(review.task_id).publish_run_id,
+    publishRunId);
+  assert.ok(f.edits.some((edit) => edit.message_id === review.message_id));
+
+  // GitHub's completion event can beat the signed result callback; the grace window merges them.
+  await f.completed("success", { workflowPath: ".github/workflows/publish-evolve.yml", resultRunId: publishRunId });
+  await f.report(true, { resultRunId: publishRunId });
+  await f.completed("success", { workflowPath: ".github/workflows/publish-evolve.yml", resultRunId: publishRunId });
+  for (let attempt = 0; attempt < 5 && f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state !== "published"; attempt++) {
+    await f.tick();
+  }
+  const finalReceipts = f.messages.filter((message) => message.text.includes("补丁已审核并推送"));
+  assert.equal(finalReceipts.length, 1);
+  assert.match(finalReceipts[0].text, /代码已推送|补丁已审核并推送/);
+  assert.ok(finalReceipts[0].text.includes(commit.slice(0, 12)));
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state, "published");
+});
+
+test("cancelling a pending review invalidates its button without dispatching publisher", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  await f.reviewReady();
+  const review = f.db.prepare("SELECT * FROM site_reviews WHERE task_id=?").get(f.task().task_id);
+  await f.callback("review_cancel", { id: review.review_id, messageId: review.message_id }, 301);
+  await f.finishEffects();
+  await f.callback("review_confirm", { id: review.review_id, messageId: review.message_id }, 302);
+  await f.finishEffects();
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state, "cancelled");
+  assert.equal(f.dispatchPaths.filter((path) => path.includes("publish-evolve.yml")).length, 0);
+});
+
+test("an ambiguous publisher dispatch is reconciled by exact run name without reposting", async (t) => {
+  const f = fixture(t, {
+    dispatch: ({ url }) => {
+      if (url.pathname.includes("publish-evolve.yml")) throw new TypeError("simulated dispatch timeout");
+      return Response.json({ workflow_run_id: runId });
+    },
+  });
+  await f.seedTask();
+  await f.tick();
+  await f.reviewReady();
+  const review = f.db.prepare("SELECT * FROM site_reviews WHERE task_id=?").get(f.task().task_id);
+  await f.callback("review_confirm", { id: review.review_id, messageId: review.message_id }, 351);
+  await f.finishEffects();
+  await f.tick();
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state, "checking");
+  await f.tick();
+  assert.equal(f.db.prepare("SELECT publish_run_id FROM site_reviews WHERE task_id=?").get(review.task_id).publish_run_id,
+    publishRunId);
+  assert.equal(f.dispatchPaths.filter((path) => path.includes("publish-evolve.yml")).length, 1);
+  assert.ok(f.lookups.some((url) => url.pathname.includes("publish-evolve.yml/runs")));
+});
+
+test("a failed publisher workflow produces one final Telegram receipt with its run link", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  await f.reviewReady();
+  const review = f.db.prepare("SELECT * FROM site_reviews WHERE task_id=?").get(f.task().task_id);
+  await f.callback("review_confirm", { id: review.review_id, messageId: review.message_id }, 371);
+  await f.finishEffects();
+  await f.tick();
+  await f.completed("failure", { workflowPath: ".github/workflows/publish-evolve.yml", resultRunId: publishRunId });
+  await f.completed("failure", { workflowPath: ".github/workflows/publish-evolve.yml", resultRunId: publishRunId });
+  await f.tick();
+  const receipts = f.messages.filter((message) => message.text.includes("已审核补丁的发布任务失败"));
+  assert.equal(receipts.length, 1);
+  assert.ok(receipts[0].text.includes("actions/runs/" + publishRunId));
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state, "failed");
+});
+
+test("an expired review removes its buttons and cannot start the publisher", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  await f.reviewReady();
+  const review = f.db.prepare("SELECT * FROM site_reviews WHERE task_id=?").get(f.task().task_id);
+  f.advance(12 * 60 * 60 * 1000 + 1);
+  await f.tick();
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(review.task_id).state, "expired");
+  assert.ok(f.edits.some((edit) => edit.message_id === review.message_id));
+  await f.callback("review_confirm", { id: review.review_id, messageId: review.message_id }, 401);
+  await f.finishEffects();
+  assert.equal(f.dispatchPaths.filter((path) => path.includes("publish-evolve.yml")).length, 0);
+});
+
+test("review callback rejects an invalid signature and out-of-scope file paths", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  const invalidSignature = await f.reviewReady({}, "wrong-key");
+  assert.equal(invalidSignature.status, 401);
+  const invalidPath = await f.reviewReady({ artifact_id: 7890124, summary: "bad path",
+    files: ["../commander-worker/src/index.mjs"] });
+  assert.equal(invalidPath.status, 400);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM site_reviews").get().n, 0);
 });
 
 test("signed result is stored silently and duplicate completion sends one receipt", async (t) => {
