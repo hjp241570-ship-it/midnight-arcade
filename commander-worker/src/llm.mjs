@@ -1,7 +1,6 @@
-import { fetchModelCompletion } from "./model-usage.mjs";
+import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
+import { chatModelConfig, chatModelEndpoint } from "./chat-models.mjs";
 
-const defaultBase = "https://api.deepseek.com/v1";
-const defaultModel = "deepseek-flash";
 export const modelTimeoutMs = 12_000;
 
 export class ModelReplyError extends Error {
@@ -15,6 +14,8 @@ export class ModelReplyError extends Error {
 const modelHttpMessages = {
   401: "对话服务的 API 密钥无效，请检查 Worker 配置。",
   402: "模型账户余额不足，请检查 DeepSeek 开放平台。",
+  403: "当前 API 密钥没有使用此模型的权限，请检查服务商的分组权限。",
+  404: "此模型或接口暂不可用，请核对服务商提供的模型名称和接口。",
   429: "模型请求太频繁，请稍后再试。",
 };
 
@@ -69,14 +70,12 @@ function parseReply(choice) {
   return { output: { reply, proposal: { summary, prompt } } };
 }
 
-export async function draftReply(env, text, history, previous, updateId) {
-  if (!env.DEEPSEEK_API_KEY) throw new Error("Missing DEEPSEEK_API_KEY");
-
-  const url = new URL(env.LLM_BASE_URL?.trim() || defaultBase);
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
-    throw new Error("Invalid LLM_BASE_URL");
+export async function draftReply(env, text, history, previous, updateId, modelId = "deepseek") {
+  const config = chatModelConfig(env, modelId);
+  if (!config.apiKey?.trim()) {
+    throw new ModelReplyError("missing_api_key", "对话服务尚未配置 " + config.secretName + "。");
   }
-  url.pathname = url.pathname.replace(/\/+$/, "") + "/chat/completions";
+  const url = chatModelEndpoint(config);
 
   const time = new Date(Date.now()).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
   const input = { message: text, currentTimeBeijing: time };
@@ -90,29 +89,63 @@ export async function draftReply(env, text, history, previous, updateId) {
     { role: "user", content: JSON.stringify(input) },
   ];
 
-  const model = env.LLM_MODEL?.trim() || defaultModel;
-  const signal = AbortSignal.timeout(modelTimeoutMs);
-  for (let attempt = 1; attempt <= 2 && !signal.aborted; attempt++) {
-    const { response, data } = await fetchModelCompletion("telegram", model, url, {
+  const model = config.model;
+  const responsesApi = config.api === "responses";
+  const signal = AbortSignal.timeout(config.timeoutMs);
+  // Third-party Responses requests can incur a charge: do not automatically repeat one for malformed output.
+  const attempts = responsesApi ? 1 : 2;
+  for (let attempt = 1; attempt <= attempts && !signal.aborted; attempt++) {
+    const call = responsesApi ? fetchResponsesCompletion : fetchModelCompletion;
+    const payload = responsesApi ? {
+      model,
+      instructions: messages[0].content,
+      input: messages.slice(1),
+      stream: true,
+      store: false,
+      max_output_tokens: 4096,
+      text: { format: { type: "json_object" } },
+    } : {
+      model,
+      messages,
+      response_format: { type: "json_object" },
+      max_tokens: 2048,
+      ...(url.hostname === "api.deepseek.com" ? { thinking: { type: "disabled" } } : {}),
+    };
+    let response, data;
+    try {
+      ({ response, data } = await call("telegram", model, url, {
       method: "POST",
-      headers: { Authorization: "Bearer " + env.DEEPSEEK_API_KEY, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        messages,
-        response_format: { type: "json_object" },
-        max_tokens: 2048,
-        ...(url.hostname === "api.deepseek.com" ? { thinking: { type: "disabled" } } : {}),
-      }),
+      headers: {
+        Authorization: "Bearer " + config.apiKey,
+        "Content-Type": "application/json",
+        "User-Agent": "midnight-arcade-commander/1.0",
+        ...(responsesApi ? { Accept: "text/event-stream" } : {}),
+      },
+      body: JSON.stringify(payload),
       redirect: "manual",
       signal,
-    });
+      }));
+    } catch (error) {
+      if (responsesApi && error?.name === "ResponsesProtocolError") {
+        throw new ModelReplyError("responses_protocol_error", "模型响应未完整收到或格式不兼容，请稍后重试或切换模型。");
+      }
+      throw error;
+    }
     if (!response.ok) {
-      throw new ModelReplyError("http_" + response.status, modelHttpMessages[response.status] ??
+      const message = response.status === 402 && responsesApi
+        ? "当前模型账户余额或额度不足，请检查贾维斯服务商账户。"
+        : modelHttpMessages[response.status];
+      throw new ModelReplyError("http_" + response.status, message ??
         (response.status >= 500 ? "模型服务暂时不可用，请稍后再试。" : undefined));
     }
 
     const { output, issue } = parseReply(data?.choices?.[0]);
     if (issue) console.warn({ event: "model_reply_validation", update_id: updateId, attempt, issue });
+    if (responsesApi && !output) {
+      throw new ModelReplyError(issue || "invalid_model_output", issue === "incomplete_generation"
+        ? "这次模型回复未完整生成，请缩短问题后重试或切换模型。"
+        : "模型回复格式不符合要求，请重新发送问题或切换模型；本次没有执行修改。");
+    }
     if (output || issue === "incomplete_generation") return output ?? null;
 
     if (attempt === 1) {

@@ -1,5 +1,6 @@
 import { taskIdFromRunName, validTaskId } from "./task-store.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
+import { normalizeChatModel } from "./chat-models.mjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -101,14 +102,17 @@ async function handleTelegram(payload, env, ctx) {
     if (typeof callback.id !== "string" || !callback.id || callback.id.length > 128) {
       return error(400, "Invalid Telegram callback ID");
     }
-    const [action, proposalId, extra] = typeof callback.data === "string" ? callback.data.split(":") : [];
-    if (!["confirm", "cancel"].includes(action) || !validTaskId(proposalId) || extra !== undefined ||
-        !isPositiveId(message.message_id)) {
+    const [action, proposalId, extra, overflow] = typeof callback.data === "string" ? callback.data.split(":") : [];
+    const modelId = action === "model" ? normalizeChatModel(proposalId) : null;
+    const validModel = action === "model" && modelId === proposalId && validTaskId(extra) && overflow === undefined;
+    const validExisting = ["confirm", "cancel"].includes(action) && validTaskId(proposalId) && extra === undefined;
+    if ((!validModel && !validExisting) || !isPositiveId(message.message_id) || encoder.encode(callback.data).length > 64) {
       return Response.json({
         method: "answerCallbackQuery", callback_query_id: callback.id, text: "此按钮不可用。",
       });
     }
-    Object.assign(update, { kind: "callback", action, proposalId, messageId: message.message_id });
+    Object.assign(update, { kind: "callback", action, proposalId, messageId: message.message_id,
+      ...(validModel ? { modelId, menuId: extra } : {}) });
   } else {
     const text = typeof message.text === "string" ? message.text.trim() : "";
     if (!text) return Response.json({ ok: true, ignored: true });
@@ -118,14 +122,17 @@ async function handleTelegram(payload, env, ctx) {
 
   const stored = await forward(env, "/telegram-update", update);
   if (!stored.ok) return stored;
-  const { reply, removeMessageId, announce } = await stored.json();
-  if (removeMessageId) ctx.waitUntil(removeTelegramButtons(env, chatId, removeMessageId));
+  const { reply, removeMessageId, removeMessageIds, announce, reply_markup: replyMarkup } = await stored.json();
+  for (const id of new Set([removeMessageId, ...(removeMessageIds ?? [])].filter(isPositiveId))) {
+    ctx.waitUntil(removeTelegramButtons(env, chatId, id));
+  }
   if (callback) {
     if (announce) ctx.waitUntil(sendTelegram(env, chatId, reply));
     // Telegram executes the acknowledgement directly from the successful webhook response.
     return Response.json({ method: "answerCallbackQuery", callback_query_id: callback.id, text: reply });
   }
-  if (reply) return Response.json({ method: "sendMessage", chat_id: chatId, text: reply });
+  if (reply) return Response.json({ method: "sendMessage", chat_id: chatId, text: reply,
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}) });
   return Response.json({ ok: true });
 }
 

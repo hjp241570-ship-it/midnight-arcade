@@ -1,5 +1,21 @@
 # Telegram 本地生图
 
+## Telegram 聊天模型切换
+
+发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。
+
+新增三个服务商模型 ID：`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.3-astra`。这些是用户提供的 Jarvis 网关模型名称，真实可用性与权限以服务商账户为准，不作为 OpenAI 官方型号声明。
+
+首次只需到 Cloudflare 的 **commander-worker → Settings → Variables and Secrets** 添加 **Secret `JARVIS_API_KEY`**，值填自己的 API Key，保存并部署。不要把 Key 写进仓库、发送到聊天或粘贴到浏览器地址栏。
+
+可选普通变量 `JARVIS_BASE_URL` 默认 `https://jarvisai.to/v1`。Jarvis 走 `/responses` 与 `stream: true`，不使用 `/chat/completions`；现有 DeepSeek 仍使用 `DEEPSEEK_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`。不用修改 Telegram Webhook、Bot Token 或 GitHub Secrets。未配置 Jarvis Secret 时，其选项会提示配置要求，现有模型仍可使用。
+
+切换聊天模型会携带最近对话历史；切换到不同模型时，旧的待确认提案和未发送回复失效，防止迟到的旧模型回复恢复可执行草案。模型输出仍校验固定 JSON，网站修改仍须用户确认。`/draw` 使用固定的本地生图模型；GitHub Actions 的网站执行模型单独配置，不随 `/model` 改变。
+
+Jarvis 请求最多等待 60 秒，输出预算上限 4096 tokens。不因错误自动换供应商，也不因不合法 JSON 自动再发一次付费请求。流读取有长度和事件数上限，未完整收到成功终态的回复不能成为提案。日志只记录模型名、耗时与 token 数，不记录密钥或对话正文。
+
+部署前检查使用 `node --test commander-worker/test/task-store.test.mjs`，其中也加载 Responses 适配与模型路由的回归测试。真实模型连通性需用户完成 Secret 配置后验证。
+
 ## 使用
 
 Telegram 私聊发送 `/draw 雨窗边的一只橘猫`；普通消息仍走原有聊天，网站修改仍需确认。`/status` 查看电脑和任务状态，`/help` 查看用法。

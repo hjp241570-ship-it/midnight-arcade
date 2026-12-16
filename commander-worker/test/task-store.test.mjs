@@ -5,6 +5,8 @@ import test from "node:test";
 import worker from "../src/index.mjs";
 import { TaskStore } from "../src/task-store.mjs";
 import { fetchModelCompletion } from "../src/model-usage.mjs";
+import "./responses-client.test.mjs";
+import "./llm-models.test.mjs";
 
 const chatId = 12345678;
 const runId = 45678901;
@@ -75,6 +77,13 @@ function fixture(t, options = {}) {
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input);
     assert.equal(init.redirect, "manual");
+    if (url.pathname.endsWith("/responses")) {
+      const body = JSON.parse(init.body);
+      modelRequests.push({ url, body, signal: init.signal });
+      if (options.responses) return options.responses(body);
+      return Response.json({ status: "completed", model: body.model, output: [{ type: "message", role: "assistant",
+        content: [{ type: "output_text", text: JSON.stringify({ reply: "这是普通回复。", proposal: null }) }] }] });
+    }
     if (url.pathname.endsWith("/chat/completions")) {
       const body = JSON.parse(init.body);
       modelRequests.push({ url, body, signal: init.signal });
@@ -136,7 +145,8 @@ function fixture(t, options = {}) {
         id: "query-" + updateId,
         from: { id: senderId },
         message: { message_id: proposal.messageId, chat: targetChat },
-        data: action + ":" + proposal.id,
+        data: action === "model" ? "model:" + proposal.modelId + ":" + proposal.menuId
+          : action + ":" + proposal.id,
       },
     }, { "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET });
   }
@@ -435,6 +445,91 @@ test("malformed model JSON falls back to a plain reply without a proposal or dis
   assert.equal(f.chat().proposal, null);
   assert.equal(f.task(), undefined);
   assert.equal(f.dispatches.length, 0);
+});
+
+test("/model is local, shows the four allowlisted options, and marks missing provider credentials", async (t) => {
+  const f = fixture(t, { env: { DEEPSEEK_API_KEY: "fixture-deepseek", JARVIS_API_KEY: undefined } });
+  const response = await f.sendText("/model", 100);
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.method, "sendMessage");
+  assert.match(body.text, /deepseek-flash/);
+  assert.match(body.text, /标为未配置/);
+  const rows = body.reply_markup.inline_keyboard;
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(([button]) => button.callback_data.split(":")[1]),
+    ["deepseek", "sol", "astra", "astra63"]);
+  assert.ok(rows.flat().every((button) => Buffer.byteLength(button.callback_data) <= 64));
+  assert.ok(rows[1][0].text.includes("未配置"));
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("/model selection is persistent, clears on /clear only the conversation, and reports in /status", async (t) => {
+  const missing = fixture(t);
+  assert.match((await (await missing.sendText("/model gpt-6.1-sol", 90)).json()).text, /尚未配置 JARVIS_API_KEY/);
+  assert.match((await (await missing.sendText("/status", 91)).json()).text, /当前聊天模型：deepseek-flash/);
+  const f = fixture(t, { env: { JARVIS_API_KEY: "fixture-jarvis" } });
+  assert.match((await (await f.sendText("/model gpt-6.1-sol", 100)).json()).text, /已切换聊天模型：gpt-6.1-sol/);
+  f.restart();
+  assert.match((await (await f.sendText("/status", 103)).json()).text, /当前聊天模型：gpt-6.1-sol/);
+  await f.sendText("/clear", 104);
+  f.restart();
+  assert.match((await (await f.sendText("/status", 105)).json()).text, /当前聊天模型：gpt-6.1-sol/);
+  await f.sendText("你好", 106);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.modelRequests.length, 1);
+  assert.equal(f.modelRequests[0].url.pathname, "/v1/responses");
+  assert.equal(f.modelRequests[0].body.model, "gpt-6.1-sol");
+});
+
+test("model keyboard consumes one allowlisted callback, invalidates stale keyboards and checks the caller", async (t) => {
+  const f = fixture(t, { env: { JARVIS_API_KEY: "fixture-jarvis" } });
+  const menu = await (await f.sendText("/model", 100)).json();
+  const menuId = menu.reply_markup.inline_keyboard[1][0].callback_data.split(":")[2];
+  const keyboard = { modelId: "sol", menuId, messageId: 101 };
+  const rejectedUser = await (await f.callback("model", keyboard, 101, chatId + 1)).json();
+  assert.deepEqual(rejectedUser, { ok: true, ignored: true });
+  const selected = await (await f.callback("model", keyboard, 102)).json();
+  assert.equal(selected.method, "answerCallbackQuery");
+  assert.match(selected.text, /已切换聊天模型/);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.modelRequests.length, 0);
+  assert.equal(f.chat().proposal, null);
+  await f.finishEffects();
+  assert.ok(f.edits.some((edit) => edit.message_id === keyboard.messageId));
+  assert.equal((await (await f.callback("model", keyboard, 102)).json()).method, "answerCallbackQuery");
+
+  const stale = await (await f.callback("model", { ...keyboard, menuId: crypto.randomUUID() }, 103)).json();
+  assert.equal(stale.method, "answerCallbackQuery");
+  assert.match(stale.text, /已失效/);
+  assert.match((await (await f.sendText("/status", 104)).json()).text, /当前聊天模型：gpt-6.1-sol/);
+});
+
+test("switching chat models prevents an in-flight old model response from recreating a draft", async (t) => {
+  const started = Promise.withResolvers();
+  const continuation = Promise.withResolvers();
+  const f = fixture(t, {
+    env: { JARVIS_API_KEY: "fixture-jarvis" },
+    model: () => { started.resolve(); return continuation.promise; },
+  });
+  await f.sendText("/model", 100);
+  await f.sendText("帮我修改首页", 101);
+  const pending = f.tick();
+  await started.promise;
+  const current = JSON.parse(f.chat().proposal ?? "null");
+  assert.equal(current, null);
+  const menu = await f.sendText("/model", 102);
+  const keyboard = (await menu.json()).reply_markup.inline_keyboard[1][0];
+  const [action, modelId, menuId] = keyboard.callback_data.split(":");
+  assert.equal(action, "model");
+  await f.callback("model", { modelId, menuId, messageId: 500 }, 103);
+  continuation.resolve(modelReply("旧模型迟到的回复。", racingDraft));
+  await pending;
+  assert.equal(f.chat().proposal, null);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.messages.some(({ text }) => /迟到的回复/.test(text)), false);
 });
 
 test("a whitespace-only HTTP 200 reply is repaired once within the same deadline", async (t) => {

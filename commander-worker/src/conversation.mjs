@@ -1,4 +1,5 @@
-import { draftReply, ModelReplyError, modelTimeoutMs } from "./llm.mjs";
+import { draftReply, ModelReplyError } from "./llm.mjs";
+import { chatModelConfig, chatModelLabel, chatModelOptions, defaultChatModel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 
 const updateRetentionMs = 7 * 24 * 60 * 60 * 1000;
@@ -10,6 +11,7 @@ const helpReply = [
   "我是 Midnight Arcade 助手。可以聊游戏点子、回答问题，或者帮你起草网站修改。",
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
   "本地生图：/draw 中文画面描述，例如 /draw 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
+  "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63。切换保留对话历史，未确认修改提案会失效。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
 
@@ -30,6 +32,13 @@ export class Conversation {
     );
     this.sql.exec(
       "CREATE INDEX IF NOT EXISTS telegram_pending ON telegram_updates(received_at, update_id) WHERE due_at IS NOT NULL",
+    );
+    if (!this.sql.exec("PRAGMA table_info(telegram_updates)").toArray().some(({ name }) => name === "model_id")) {
+      this.sql.exec("ALTER TABLE telegram_updates ADD COLUMN model_id TEXT");
+    }
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS chat_model_settings (chat_id INTEGER PRIMARY KEY, " +
+      "model_id TEXT NOT NULL DEFAULT 'deepseek', menu_id TEXT)",
     );
   }
 
@@ -61,7 +70,13 @@ export class Conversation {
     this.sql.exec("INSERT INTO chat_state (chat_id) VALUES (?) ON CONFLICT DO NOTHING", chatId);
     const chat = this.chat(chatId);
     if (kind === "callback") {
+      if (update.action === "model") return this.selectModel(update, chat, update.modelId);
       return this.confirmOrCancel(update, chat, update.action);
+    }
+    const modelCommand = /^\/model(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
+    if (modelCommand) {
+      const requested = (modelCommand[1] ?? "").trim();
+      return requested ? this.selectModel(update, chat, requested) : this.modelMenu(chat);
     }
     const draw = /^\/draw(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
     if (draw) return this.store.images.enqueue(update, (draw[1] ?? "").trim());
@@ -90,12 +105,75 @@ export class Conversation {
         const revision = chat.revision + 1;
         this.sql.exec("UPDATE chat_state SET revision = ? WHERE chat_id = ?", revision, chatId);
         this.sql.exec(
-          "UPDATE telegram_updates SET state = 'queued', due_at = ?, epoch = ?, revision = ?, user_text = ? " +
-          "WHERE update_id = ?", now, chat.epoch, revision, update.text, updateId,
+          "UPDATE telegram_updates SET state = 'queued', due_at = ?, epoch = ?, revision = ?, user_text = ?, model_id = ? " +
+          "WHERE update_id = ?", now, chat.epoch, revision, update.text, this.selectedModel(chatId), updateId,
         );
         return { removeMessageId: this.currentProposal(chat)?.messageId };
       }
     }
+  }
+
+  selectedModel(chatId) {
+    const settings = this.store.first("SELECT model_id FROM chat_model_settings WHERE chat_id = ?", chatId);
+    return normalizeChatModel(settings?.model_id) ?? defaultChatModel;
+  }
+
+  modelMenu(chat) {
+    const menuId = crypto.randomUUID();
+    this.sql.exec(
+      "INSERT INTO chat_model_settings (chat_id, model_id, menu_id) VALUES (?, ?, ?) " +
+      "ON CONFLICT(chat_id) DO UPDATE SET menu_id = excluded.menu_id",
+      chat.chat_id, this.selectedModel(chat.chat_id), menuId,
+    );
+    const options = chatModelOptions(this.store.env);
+    return {
+      reply: "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)) +
+        "\n选择下方模型，或发送 /model sol、/model astra、/model astra63、/model deepseek。" +
+        (options.some(({ configured }) => !configured) ? "\n标为未配置的模型需要先设置对应 API 密钥。" : ""),
+      reply_markup: { inline_keyboard: options.map(({ id, model, configured }) => [{
+        text: model + (configured ? "" : "（未配置）"), callback_data: "model:" + id + ":" + menuId,
+      }]) },
+    };
+  }
+
+  selectModel(update, chat, requested) {
+    const modelId = normalizeChatModel(requested);
+    const isButton = update.kind === "callback";
+    if (isButton) {
+      const settings = this.store.first("SELECT menu_id FROM chat_model_settings WHERE chat_id = ?", update.chatId);
+      if (!settings?.menu_id || settings.menu_id !== update.menuId) {
+        return { reply: "这个模型菜单已失效，请重新发送 /model。" };
+      }
+    }
+    if (!modelId) return { reply: "未知聊天模型。请发送 /model 查看选项。" };
+    const config = chatModelConfig(this.store.env, modelId);
+    if (typeof config.apiKey !== "string" || !config.apiKey.trim()) {
+      return { reply: "该聊天模型尚未配置 " + config.secretName + "，当前模型保持原选择。" };
+    }
+    const previous = this.selectedModel(update.chatId);
+    this.sql.exec(
+      "INSERT INTO chat_model_settings (chat_id, model_id, menu_id) VALUES (?, ?, NULL) " +
+      "ON CONFLICT(chat_id) DO UPDATE SET model_id = excluded.model_id, menu_id = NULL",
+      update.chatId, modelId,
+    );
+    const removeMessageIds = isButton ? [update.messageId] : [];
+    if (previous !== modelId) {
+      if (chat.proposal?.messageId) removeMessageIds.push(chat.proposal.messageId);
+      this.sql.exec(
+        "UPDATE chat_state SET proposal = NULL, epoch = epoch + 1, revision = revision + 1 WHERE chat_id = ?",
+        update.chatId,
+      );
+      this.sql.exec(
+        "UPDATE telegram_updates SET state = 'done', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "WHERE chat_id = ? AND due_at IS NOT NULL", update.chatId,
+      );
+    }
+    return {
+      reply: (previous === modelId ? "当前已使用：" : "已切换聊天模型：") + config.model +
+        (previous !== modelId ? "。对话历史已保留，旧的待确认提案和未发送回复已失效。" : "。"),
+      ...(removeMessageIds.length ? { removeMessageIds: [...new Set(removeMessageIds)] } : {}),
+      announce: isButton,
+    };
   }
 
   currentProposal(chat) {
@@ -145,6 +223,7 @@ export class Conversation {
     };
     const proposal = this.currentProposal(chat);
     return [
+      "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)),
       proposal ? "待确认提案：" + proposal.summary : "当前没有待确认提案。",
       ...(counts.length ? counts.map(({ dispatch_state, count }) => labels[dispatch_state] + "：" + count + " 项")
         : ["当前没有正在执行的任务。"]),
@@ -169,7 +248,7 @@ export class Conversation {
   async generateReply(job) {
     this.sql.exec(
       "UPDATE telegram_updates SET state = 'processing', due_at = ? WHERE update_id = ?",
-      Date.now() + modelTimeoutMs + 5000, job.update_id,
+      Date.now() + chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).timeoutMs + 5000, job.update_id,
     );
     await this.store.schedule();
     const chat = this.chat(job.chat_id);
@@ -178,7 +257,8 @@ export class Conversation {
     let output = null;
     let failureReply;
     try {
-      output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id);
+      output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id,
+        job.model_id ?? defaultChatModel);
     } catch (error) {
       let issue = "request_failed";
       if (error instanceof ModelReplyError) {
@@ -222,8 +302,8 @@ export class Conversation {
     this.sql.exec(
       "UPDATE telegram_updates SET state = 'ready', due_at = ?, user_text = NULL, reply = ?, proposal_id = ? " +
       "WHERE update_id = ?",
-      Date.now(), output?.reply ?? failureReply ?? (this.store.env.DEEPSEEK_API_KEY
-        ? fallbackReply : "对话服务尚未配置 DEEPSEEK_API_KEY。"),
+      Date.now(), output?.reply ?? failureReply ?? (chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).apiKey
+        ? fallbackReply : "对话服务尚未配置 " + chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).secretName + "。"),
       proposal?.id ?? null, job.update_id,
     );
   }

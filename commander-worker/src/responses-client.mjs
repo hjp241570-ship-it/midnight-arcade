@@ -1,0 +1,182 @@
+const maximumBodyBytes = 2 * 1024 * 1024;
+const maximumTextBytes = 64 * 1024;
+const maximumEvents = 4096;
+const encoder = new TextEncoder();
+
+const protocolCodes = new Set([
+  "invalid_response", "invalid_response_json", "invalid_utf8", "response_too_large",
+  "output_too_large", "too_many_events", "stream_truncated", "response_failed",
+  "response_refused", "unsupported_output", "incomplete_output", "missing_body",
+]);
+
+export class ResponsesProtocolError extends Error {
+  constructor(code) {
+    const safe = protocolCodes.has(code) ? code : "invalid_response";
+    super(safe);
+    this.name = "ResponsesProtocolError";
+    this.code = safe;
+  }
+}
+
+function object(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function checkedText(text) {
+  if (encoder.encode(text).length > maximumTextBytes) throw new ResponsesProtocolError("output_too_large");
+  return text;
+}
+
+function outputText(response, fallback, refused) {
+  if (refused) throw new ResponsesProtocolError("response_refused");
+  const pieces = [];
+  const output = response.output;
+  if (output !== undefined && !Array.isArray(output)) throw new ResponsesProtocolError("invalid_response");
+  for (const item of output ?? []) {
+    if (!object(item) || item.type !== "message" || item.role !== "assistant") continue;
+    if (item.status && item.status !== "completed") throw new ResponsesProtocolError("incomplete_output");
+    if (!Array.isArray(item.content)) throw new ResponsesProtocolError("invalid_response");
+    for (const part of item.content) {
+      if (part?.type === "refusal") throw new ResponsesProtocolError("response_refused");
+      if (part?.type === "output_text") {
+        if (typeof part.text !== "string") throw new ResponsesProtocolError("invalid_response");
+        pieces.push(part.text);
+      }
+    }
+  }
+  if (pieces.length) return checkedText(pieces.join(""));
+  if (typeof response.output_text === "string") return checkedText(response.output_text);
+  // Delta fallback is allowed only after a completed terminal response with no output items.
+  if ((!output || output.length === 0) && fallback) return checkedText(fallback);
+  throw new ResponsesProtocolError("unsupported_output");
+}
+
+function normalized(response, fallback = "", refused = false) {
+  if (!object(response)) throw new ResponsesProtocolError("invalid_response");
+  if (response.status === "failed" || response.status === "cancelled" || response.error) {
+    throw new ResponsesProtocolError("response_failed");
+  }
+  let finishReason;
+  let content = "";
+  if (response.status === "completed") {
+    content = outputText(response, fallback, refused);
+    finishReason = "stop";
+  } else if (response.status === "incomplete") {
+    finishReason = response.incomplete_details?.reason === "content_filter" ? "content_filter" : "length";
+    // Incomplete streams must never turn a valid-looking fragment into an executable draft.
+  } else {
+    throw new ResponsesProtocolError("invalid_response");
+  }
+  const usage = object(response.usage) ? response.usage : {};
+  return {
+    model: response.model,
+    choices: [{ finish_reason: finishReason, message: { role: "assistant", content } }],
+    usage: {
+      prompt_tokens: usage.input_tokens,
+      prompt_tokens_details: { cached_tokens: usage.input_tokens_details?.cached_tokens },
+      completion_tokens: usage.output_tokens,
+      completion_tokens_details: { reasoning_tokens: usage.output_tokens_details?.reasoning_tokens },
+    },
+  };
+}
+
+function parseJson(text) {
+  try { return JSON.parse(text); } catch { throw new ResponsesProtocolError("invalid_response_json"); }
+}
+
+function abortError(signal) {
+  return signal?.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+}
+
+export async function readResponsesCompletion(response, signal) {
+  if (!response.body) throw new ResponsesProtocolError("missing_body");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const streaming = /(?:^|;)\s*text\/event-stream(?:\s*;|\s*$)/i.test(response.headers.get("Content-Type") ?? "");
+  let totalBytes = 0, buffer = "", jsonBody = "", deltaText = "", refused = false, eventCount = 0;
+  let dataLines = [], eventName = "";
+  let terminal = null;
+  let rejectAbort;
+  const aborted = new Promise((_, reject) => { rejectAbort = reject; });
+  const onAbort = () => {
+    rejectAbort(abortError(signal));
+    void reader.cancel().catch(() => {});
+  };
+
+  function dispatch() {
+    const text = dataLines.join("\n");
+    const named = eventName;
+    dataLines = []; eventName = "";
+    if (!text) return;
+    if (++eventCount > maximumEvents) throw new ResponsesProtocolError("too_many_events");
+    if (text.trim() === "[DONE]") throw new ResponsesProtocolError("stream_truncated");
+    const event = parseJson(text);
+    if (!object(event)) throw new ResponsesProtocolError("invalid_response");
+    const type = typeof event.type === "string" ? event.type : named;
+    if (named && event.type && named !== event.type) throw new ResponsesProtocolError("invalid_response");
+    if (type === "error" || type === "response.failed") throw new ResponsesProtocolError("response_failed");
+    if (type === "response.refusal.delta" || type === "response.refusal.done") refused = true;
+    if (type === "response.output_text.delta") {
+      if (typeof event.delta !== "string") throw new ResponsesProtocolError("invalid_response");
+      deltaText = checkedText(deltaText + event.delta);
+    }
+    if (type === "response.completed" || type === "response.incomplete") {
+      if (!object(event.response) || event.response.status !== type.slice(9)) {
+        throw new ResponsesProtocolError("invalid_response");
+      }
+      terminal = normalized(event.response, deltaText, refused);
+    }
+  }
+
+  function line(value) {
+    if (value.endsWith("\r")) value = value.slice(0, -1);
+    if (!value) return dispatch();
+    if (value.startsWith(":")) return;
+    const split = value.indexOf(":");
+    const field = split < 0 ? value : value.slice(0, split);
+    let content = split < 0 ? "" : value.slice(split + 1);
+    if (content.startsWith(" ")) content = content.slice(1);
+    if (field === "data") dataLines.push(content);
+    if (field === "event") eventName = content;
+  }
+
+  function decode(bytes, final = false) {
+    try { return final ? decoder.decode() : decoder.decode(bytes, { stream: true }); }
+    catch { throw new ResponsesProtocolError("invalid_utf8"); }
+  }
+
+  try {
+    if (signal?.aborted) throw abortError(signal);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), aborted]);
+      if (signal?.aborted) throw abortError(signal);
+      if (chunk.done) {
+        const tail = decode(undefined, true);
+        if (!streaming) return normalized(parseJson(jsonBody + tail));
+        buffer += tail;
+        if (buffer) line(buffer);
+        if (!terminal && dataLines.length) dispatch();
+        if (!terminal) throw new ResponsesProtocolError("stream_truncated");
+        return terminal;
+      }
+      totalBytes += chunk.value.byteLength;
+      if (totalBytes > maximumBodyBytes) throw new ResponsesProtocolError("response_too_large");
+      const text = decode(chunk.value);
+      if (!streaming) { jsonBody += text; continue; }
+      buffer += text;
+      for (;;) {
+        const newline = buffer.indexOf("\n");
+        if (newline < 0) break;
+        const next = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        line(next);
+        if (terminal) return terminal;
+      }
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    try { await reader.cancel(); } catch { /* Parsing already owns the safe error. */ }
+    reader.releaseLock();
+  }
+}

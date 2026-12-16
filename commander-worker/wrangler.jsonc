@@ -19,6 +19,8 @@
   // Worker Secrets: TELEGRAM_WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN, ALLOWED_TG_ID,
   // GITHUB_DISPATCH_TOKEN, GITHUB_WEBHOOK_SECRET, TASK_RESULT_SECRET, DEEPSEEK_API_KEY
   // Optional vars: LLM_BASE_URL (https://api.deepseek.com/v1), LLM_MODEL (deepseek-flash)
+  // Optional Jarvis chat models: Secret JARVIS_API_KEY; var JARVIS_BASE_URL (https://jarvisai.to/v1).
+  // /model switches Telegram chat only; Jarvis uses streaming Responses, not Chat Completions.
   // ALLOWED_TG_CHAT_ID is optional and defaults to ALLOWED_TG_ID.
   // Local image bridge Secret: LOCAL_IMAGE_SECRET; optional var LOCAL_IMAGE_AGENT_ID (home-pc).
 }
