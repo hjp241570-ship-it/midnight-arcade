@@ -71,20 +71,24 @@ button,input{font-family:inherit}
 
 /* 游戏页 */
 .game-head{padding:34px 0 8px;display:flex;gap:var(--gap);align-items:flex-start;flex-wrap:wrap}
-.game-head h1{margin:0;font-size:clamp(24px,5vw,var(--fs-4))}
+.game-head h1{margin:0;font-size:clamp(24px,5vw,var(--fs-4));letter-spacing:-.5px}
 .game-head p{color:var(--muted);margin:6px 0 0;max-width:580px;font-size:var(--fs-1)}
 .game-head .back{margin-left:auto}
-.stage{border:var(--border);border-radius:var(--radius);padding:var(--pad);margin:16px 0 30px;text-align:center;background:var(--panel);box-shadow:var(--shadow)}
+.stage{border:var(--border);border-radius:var(--radius);padding:var(--pad);margin:16px 0 30px;text-align:center;background:linear-gradient(180deg,var(--panel2),var(--panel));box-shadow:var(--shadow)}
 .hud{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:14px;font-weight:800;font-family:var(--font-mono)}
-.hud span{border:var(--border);padding:6px 12px;border-radius:999px;font-size:var(--fs-1);background:var(--bg2)}
+.hud span{border:var(--border);padding:6px 12px;border-radius:999px;font-size:var(--fs-1);background:var(--bg2);transition:border-color .15s ease,transform .15s ease}
+.hud span.bump{border-color:var(--accent);transform:scale(1.06)}
 .hud b{color:var(--accent)}
 .controls{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}
+.controls .btn{min-width:120px}
+@media(max-width:720px){.controls .btn{flex:1 1 44%;min-width:0}}
 .keys{display:grid;grid-template-columns:repeat(3,56px);gap:6px;justify-content:center;margin:14px auto 0}
 .keys button{height:48px;font-size:18px;border-radius:var(--radius-sm);border:var(--border);background:var(--panel2);color:var(--ink);cursor:pointer;transition:.12s ease;touch-action:manipulation}
 .keys button:hover{border-color:var(--accent)}
 .keys button:active{background:var(--accent);color:var(--bg);transform:scale(.96)}
 canvas{max-width:100%;height:auto;background:var(--bg);border:var(--border);border-radius:var(--radius);touch-action:manipulation}
-.note{color:var(--muted);font-size:var(--fs-1);text-align:center;margin-top:10px}
+.note{color:var(--muted);font-size:var(--fs-1);text-align:center;margin-top:10px;line-height:1.7}
+.stage .note b{color:var(--accent2)}
 
 /* 页脚 */
 .footer{border-top:var(--border);padding:22px 0 34px;color:var(--muted);font-size:var(--fs-1);text-align:center}
@@ -181,18 +185,28 @@ body.home a:focus-visible,body.home button:focus-visible,body.home input:focus-v
 
 /* 打地鼠 */
 .holes{display:grid;grid-template-columns:repeat(3,92px);gap:10px;justify-content:center}
-.hole{width:92px;height:82px;border-radius:var(--radius-sm);background:var(--panel2);border:var(--border);font-size:36px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:.1s ease;touch-action:manipulation}
+.hole{width:92px;height:82px;border-radius:var(--radius-sm);background:var(--panel2);border:var(--border);font-size:36px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform .1s ease,background .1s ease,border-color .1s ease;touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:transparent}
 .hole:hover{border-color:var(--accent)}
 .hole.up{background:var(--accent);border-color:var(--accent);transform:scale(1.04)}
+.hole.hit{background:var(--teal);border-color:var(--teal);transform:scale(.94)}
+.hole.miss{background:var(--red);border-color:var(--red);transform:scale(.96)}
 
 /* 反应测试 */
 .react-box{min-height:200px;border-radius:var(--radius);display:flex;align-items:center;justify-content:center;font-size:var(--fs-3);font-weight:900;cursor:pointer;background:var(--panel2);border:var(--border);padding:20px;user-select:none;transition:background .12s ease,transform .12s ease}
 .react-box:active{transform:scale(.99)}
 .react-box.wait{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .react-box.go{background:var(--teal);color:var(--bg);border-color:var(--teal)}
+.react-box.early{background:var(--red);color:#fff;border-color:var(--red)}
+.react-box.done{background:var(--panel2);color:var(--ink)}
+.react-box{transition:background .1s ease,transform .1s ease,color .1s ease}
 
 @media(max-width:720px){
   body.home .nav{display:flex}
+  .stage{padding:14px}
+  .hud{gap:6px}
+  .hud span{padding:5px 10px;font-size:12px}
+  .keys{grid-template-columns:repeat(3,64px)}
+  .keys button{height:52px;font-size:20px}
   body.home .nav a{padding:6px 9px}
   .nav{display:none}
   .topbar .wrap{min-height:54px}
