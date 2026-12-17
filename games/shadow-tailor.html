@@ -1,0 +1,799 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#091323">
+<title>影子裁缝铺 · Midnight Arcade</title>
+<style>
+:root{color-scheme:dark;--bg:#091323;--panel:#111e33;--line:#2a415b;--ink:#e4edf7;--muted:#a6b8cc;--mint:#83edce;--gold:#ffd495;--pink:#ff9aaa}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 0,#1c3150,var(--bg) 65%);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}main{max-width:1080px;margin:auto;padding:24px 20px 40px}a{color:var(--mint);text-decoration:none}a:hover{text-decoration:underline}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}.brand{color:var(--muted);font-size:12px;letter-spacing:.18em}h1{font-size:clamp(25px,4vw,36px);line-height:1.2;margin:8px 0}h2{font-size:20px;margin:0 0 12px}p{margin:8px 0}.subtitle{color:var(--muted);margin-bottom:20px}.hud{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--line);border-radius:14px 14px 0 0;background:#101e32}.stat{min-width:95px}.stat small{display:block;color:var(--muted);font-size:11px;letter-spacing:.08em}.stat strong{font-size:20px;font-variant-numeric:tabular-nums}.stat.phase{flex:1;min-width:160px}.stat.phase strong{font-size:16px}.danger{color:var(--pink)}button{font:inherit;font-weight:600;border:1px solid #46617a;border-radius:9px;padding:9px 16px;color:var(--ink);background:#20344e;cursor:pointer}button:hover:not(:disabled){background:#2a4463}button.primary{background:var(--mint);color:#0b2630;border-color:var(--mint)}button.primary:hover{background:#a3f7de}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:3px solid var(--gold);outline-offset:4px}.stage{position:relative;background:#0b1627;border:1px solid var(--line);border-top:0;border-radius:0 0 14px 14px;overflow:hidden}canvas{display:block;width:100%;height:auto;aspect-ratio:5/3;touch-action:none;user-select:none}canvas:focus-visible{outline-offset:-5px}.overlay{position:absolute;inset:0;display:grid;place-items:center;padding:18px;background:#050d1edb;backdrop-filter:blur(5px)}[hidden]{display:none!important}.card{max-width:540px;padding:28px;border:1px solid #496078;border-radius:16px;background:#102039;box-shadow:0 16px 60px #0008}.eyebrow{font-size:12px;letter-spacing:.12em;color:var(--gold);margin-bottom:8px}.card p{color:#c7d6e7;white-space:pre-line}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:20px}.guide{display:flex;gap:16px;align-items:flex-start;padding:17px 0}.step-number{flex:none;display:grid;place-items:center;width:36px;height:36px;border:1px solid var(--mint);color:var(--mint);border-radius:50%;font-weight:bold}.guide strong{color:var(--mint)}#feedback{color:var(--gold);min-height:26px;margin-top:4px}.instructions{border-top:1px solid var(--line);padding-top:18px;display:grid;grid-template-columns:1fr 1fr;gap:24px;color:var(--muted);font-size:14px}.instructions h2{font-size:15px;color:var(--ink)}.instructions ol{padding-left:20px;margin:0}.instructions li{margin:5px 0}kbd{font:12px ui-monospace,monospace;padding:2px 5px;border:1px solid #4b6079;border-radius:4px;color:var(--ink);background:#14253b}.foot{margin-top:22px;color:#859bb2;font-size:12px}@media(max-width:600px){main{padding:16px 10px 28px}.hud{gap:10px;padding:10px}.stat{min-width:72px}.stat.phase{min-width:125px}.stat strong{font-size:18px}.hud button{padding:8px 10px;font-size:13px}.instructions{grid-template-columns:1fr;gap:16px}.card{padding:16px;font-size:13px}.card h2{font-size:19px}.card p{margin:5px 0}.actions{margin-top:12px}.overlay{padding:10px}.eyebrow{display:none}.subtitle{font-size:14px}.guide{font-size:14px}.stage{overflow:visible}.overlay{border-radius:0 0 14px 14px}canvas{border-radius:0 0 14px 14px}}@media(prefers-reduced-motion:reduce){.overlay{backdrop-filter:none}}
+#sound{font-size:13px;padding:8px 10px}#audioStatus{color:var(--muted);font-size:12px}.card{max-height:100%;overflow:auto;overscroll-behavior:contain}.instructions>div{min-width:0;overflow-wrap:break-word}@media(max-width:600px){canvas{aspect-ratio:5/9}.overlay{align-items:start;padding-top:16px}.card{width:100%;max-height:none}.hud .stat.phase{flex-basis:45%}.guide{gap:10px}.stage{overflow:hidden}}
+</style>
+</head>
+<body>
+<main>
+<header class="top"><div><div class="brand">MIDNIGHT ARCADE / 夜间营业</div><h1>影子裁缝铺</h1></div><a href="../index.html">← 返回游戏厅</a></header>
+<p class="subtitle">三夜营业 · 借一束灯光，为三位顾客剪裁影子，逐针找回他们的记忆。</p>
+<section aria-label="游戏状态" class="hud">
+<div class="stat"><small>剩余时间</small><strong id="time">60.0</strong><span> 秒</span></div>
+<div class="stat phase"><small id="levelLabel">第 1 关 / 单缺口</small><strong id="phase">等待开店</strong></div>
+<div class="stat"><small>本轮总分</small><strong id="score">0</strong></div>
+<div class="stat"><small>关内完美连击</small><strong id="combo">0</strong></div>
+<div class="stat"><small>本关星级</small><strong id="rating">待评定</strong></div>
+<div class="stat"><small>永久记忆</small><strong id="memoryCount">0 / 6</strong></div>
+<button id="pause" type="button" disabled>暂停</button><button id="restart" type="button" disabled>重开本关</button><button id="sound" type="button" aria-pressed="false" aria-describedby="audioStatus">音效：关</button>
+</section>
+<div class="stage">
+<canvas id="game" width="1000" height="600" tabindex="0" aria-label="影子裁缝铺操作画布，操作说明在下方" aria-describedby="guideText keyboardHelp">浏览器需要支持 Canvas 2D 才能游玩。</canvas>
+<section id="overlay" class="overlay" aria-label="游戏菜单">
+<div class="card" role="dialog" aria-modal="true" aria-labelledby="dialogTitle" aria-describedby="dialogBody">
+<div class="eyebrow">THE SHADOW TAILOR · THREE NIGHTS</div>
+<h2 id="dialogTitle">今夜，先学会缝一块影子</h2>
+<p id="dialogBody">每关独立 60 秒，共三关。左侧剪下补丁，拖到右侧亮起的缺口，再沿虚线快速缝合。
+从金色起点出发，按住走完一圈再松开。第一关台灯锁定；第二关开放光源，第三关有移动缺口与条纹废纸。
+完成每块修补都会解锁一段记忆；星级与永久记录的规则见工作台下方。</p>
+<div class="actions"><button id="primary" type="button" class="primary">开始营业</button><button id="secondary" type="button" hidden>重开本关</button></div>
+</div>
+</section>
+</div>
+<div class="guide"><span class="step-number" id="stepNumber">1</span><div><strong id="guideText">剪裁 → 匹配 → 缝合</strong><div id="feedback" role="status" aria-live="polite">准备好后开始；阅读说明时不计时。</div></div></div>
+<section class="instructions" aria-label="操作说明">
+<div><h2>鼠标 / 触屏</h2><ol><li>从左边轮廓的金色圆点出发，按住沿边缘绕一圈，再松开剪刀。偏离超过 22 个画布单位扣 4 秒。</li><li>按住剪下的纸片拖入右侧亮起的缺口，松开检查真实轮廓的交并比。至少 72% 才能缝合，放错扣 3 秒。多个缺口按编号依次修补。</li><li>从右侧金色起点出发，按住沿虚线绕一圈再松开。覆盖至少 94%，6 秒内且平均速度至少 80 单位/秒；缝错扣 4 秒。</li><li>第二、三关：剪裁前可拖动台灯的金色灯头，或拖动旁边的小圆环旋转灯光。位置与角度会实际改变纸片和缺口轮廓；剪裁开始后锁定至本块完成。第三关条纹纸是废纸，不是补丁。</li></ol><p>轻点不扣时；描线须闭合，不能穿过内部抄近路。取消手势或暂停会撤销未完成操作。第三关缺口缓慢移动，匹配成功后停稳，留出完整缝合窗口。</p></div>
+<div><h2>键盘与暂停</h2><p id="keyboardHelp">开始后画布自动获得焦点。<kbd>方向键</kbd>移动金色针尖，<kbd>Shift</kbd>加速。按住 <kbd>空格</kbd>相当于按住鼠标，松开即剪下、放置或结束缝合。剪裁前，<kbd>W A S D</kbd>移动台灯，<kbd>Q E</kbd>旋转灯光。可用 <kbd>Tab</kbd>选择菜单按钮，<kbd>Enter</kbd>确认。</p><p><kbd>Esc</kbd> 或 <kbd>P</kbd> 暂停 / 继续；切到后台自动暂停。暂停冻结计时、移动缺口与场景动画。重开恢复本关 60 秒，撤销本关得分与连击，但不删除永久记录。</p><p>窄屏时两张工作台上下排列：从上方剪纸，拖到下方对应缺口；可先滚动页面调整视野。仅画布内抑制触屏手势，画布外仍可正常滚动、缩放。移开焦点会取消未完成手势，不扣时。</p><p id="audioStatus" role="status">音效默认关闭；点击“音效：关”启用程序音效。不支持音频时可照常游玩。</p><h2>评分与星级</h2><p>每块基础分 = 重合百分比 × 10（取整）+ 缝合速度奖励。重合 ≥90%、缝合 ≤4.5 秒且本块无失误为完美：奖励 200 分，关内每多一次连续完美再加 100 分。普通修补或任何扣时失误使连击归零；取消操作不影响连击。过关另奖剩余整秒 × 10。</p><p>成功保底 1 星；平均重合 ≥80%、剩余 ≥15 秒且失误 ≤2 次得 2 星；平均重合 ≥90%、剩余 ≥25 秒且无失误得 3 星。超时单独记为失败、0 星，不覆盖最佳星级。</p></div>
+</section>
+<section class="instructions" aria-label="永久记录与记忆册">
+<div><h2>永久记录</h2><p id="recordSummary">最高分 0 · 最佳星级 ☆☆☆ / ☆☆☆ / ☆☆☆</p><p id="storageStatus" role="status">记录仅保存在当前浏览器；无需联网。</p><p>本轮从第一夜开始，关卡结算可前往下一夜或重开本关。第三夜结算后查看最终结算，再来一次将重置本轮得分。</p></div>
+<div><h2>顾客记忆册 <span id="bookProgress">0 / 6</span></h2><p id="memoryBook" style="white-space:pre-line">完成修补后，记忆将在这里留下。</p></div>
+</section>
+<p class="foot">程序绘制的夜城、纸片与针线 · 无外部资源 · 三夜六段记忆</p>
+</main>
+<script>
+'use strict';
+(() => {
+const canvas = document.getElementById('game');
+const displayCtx = canvas.getContext('2d');
+const sceneCanvas = document.createElement('canvas');
+const ctx = sceneCanvas.getContext('2d');
+const ui = Object.fromEntries(['time','phase','pause','restart','sound','audioStatus','overlay','primary','secondary','dialogTitle','dialogBody','stepNumber','guideText','feedback','levelLabel','score','combo','rating','memoryCount','recordSummary','storageStatus','bookProgress','memoryBook'].map(id => [id, document.getElementById(id)]));
+if (!ctx || !displayCtx) {
+  ui.dialogTitle.textContent = '暂时无法打开工作台';
+  ui.dialogBody.textContent = '此浏览器没有可用的 Canvas 2D 环境。请更换支持 Canvas 的浏览器后再试。';
+  ui.primary.hidden = true;
+  return;
+}
+const W = 1000, H = 600;
+let compactLayout = false, viewWidth = 0, viewHeight = 0;
+// 同一逻辑场景在窄屏拆成上下两张工作台；绘图与指针共用这组映射。
+const compactRegions = [
+  {sx:35,sy:65,sw:410,sh:360,dx:12,dy:20,dw:476,dh:418},
+  {sx:550,sy:65,sw:410,sh:360,dx:12,dy:450,dw:476,dh:418}
+];
+const reducedMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : {matches:false};
+let effects = [], impact = null, lampLocked = false;
+const source = {x:255,y:287};
+let target = {x:738,y:287};
+// 所有关卡继续使用同一套真实描线、几何裁剪与缝合判定。
+const templates = [
+  [{x:-66,y:-58},{x:38,y:-68},{x:80,y:-13},{x:53,y:65},{x:-43,y:73},{x:-82,y:13}],
+  [{x:-50,y:-72},{x:54,y:-48},{x:78,y:19},{x:30,y:74},{x:-57,y:52},{x:-79,y:-17}],
+  [{x:-70,y:-36},{x:12,y:-76},{x:73,y:-36},{x:68,y:48},{x:-20,y:75},{x:-77,y:29}]
+];
+const levels = [
+  {name:'迟归的旅人',count:1,scale:1,centers:[{x:738,y:287}]},
+  {name:'雨夜的邮差',count:2,scale:.73,centers:[{x:665,y:283},{x:835,y:293}]},
+  {name:'追月的舞者',count:3,scale:.61,centers:[{x:640,y:285},{x:752,y:315},{x:866,y:278}]}
+];
+const memories = [
+  [{id:'1-1',text:'旅人：小时候，母亲总在巷口留一盏灯。今夜他终于记起，回家不必先成为一个了不起的人。'}],
+  [{id:'2-1',text:'邮差：雨水洗去了信封上的地址，却没有洗去她每天绕远路，替独居老人送报的习惯。'},
+   {id:'2-2',text:'邮差：那封一直没有投出的信，原来写给年轻的自己——「你送到的每一句问候，都有人珍藏。」'}],
+  [{id:'3-1',text:'舞者：她的第一双舞鞋是父亲补过的布鞋。鞋底针脚歪斜，却陪她走过了最轻盈的一段路。'},
+   {id:'3-2',text:'舞者：谢幕那晚，她在人群里寻找一张熟悉的脸。空座位上，放着一束沾着夜露的月季。'},
+   {id:'3-3',text:'舞者：她终于记起那句嘱咐：「别为等我而停下。」影子重新起舞，她也朝明亮的街口迈出一步。'}]
+];
+let shape = templates[0].map(p=>({...p})), lengths = [], offsets = [], perimeter = 0;
+let levelIndex = 0, repairIndex = 0, gaps = [], lamp = {x:110,y:150,angle:0}, motionTime = 0;
+let score = 0, combo = 0, levelStartScore = 0, repairErrors = 0, accuracyTotal = 0;
+const runStars = [0,0,0], levelResults = [null,null,null];
+const BINS = 100;
+let state = 'menu', step = 'cut', remaining = 60, elapsed = 0, lastFrame = null;
+let patch = null, gesture = null, activePointer = null, feedbackUntil = -1;
+let accuracy = 0, stitchSeconds = 0, errors = 0;
+let keyboardMode = false, cursor = {x:source.x+shape[0].x,y:source.y+shape[0].y};
+const keys = new Set();
+const dist = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+const add = (a,b) => ({x:a.x+b.x,y:a.y+b.y});
+const sub = (a,b) => ({x:a.x-b.x,y:a.y-b.y});
+const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
+let audioContext = null, soundEnabled = false, audioPending = false;
+const audioVoices = new Set();
+function updateSoundUI(note) {
+  ui.sound.textContent = soundEnabled ? '音效：开' : '音效：关';
+  ui.sound.setAttribute('aria-pressed', String(soundEnabled));
+  if(note) ui.audioStatus.textContent = note;
+}
+function stopAudio() {
+  for(const voice of audioVoices) { try { voice.stop(); } catch (_) {} }
+  audioVoices.clear();
+}
+function audioFallback() {
+  soundEnabled = false;stopAudio();
+  updateSoundUI('音频不可用或未获许可，已静音；游戏不受影响。可再次点击音效按钮重试。');
+}
+// 仅从点击、指针按下或键盘事件调用；帧循环绝不创建或恢复音频。
+function unlockSound() {
+  if(!soundEnabled || audioPending) return;
+  try {
+    const AudioEngine = window.AudioContext || window.webkitAudioContext;
+    if(!AudioEngine) {audioFallback();return;}
+    if(!audioContext || audioContext.state==='closed') audioContext = new AudioEngine();
+    if(audioContext.state==='running') return;
+    audioPending = true;
+    Promise.resolve(audioContext.resume()).then(()=>{
+      audioPending = false;
+      if(!soundEnabled) return;
+      if(audioContext.state!=='running') {audioFallback();return;}
+      updateSoundUI('程序音效已开启；可随时静音。暂停与切到后台会停止当前音符。');
+      if(state!=='paused') playTone('start');
+    }).catch(()=>{audioPending=false;audioFallback();});
+  } catch (_) {audioPending=false;audioFallback();}
+}
+function playTone(kind) {
+  if(!soundEnabled || !audioContext || audioContext.state!=='running' || state==='paused') return;
+  const notes = {start:[330,440],cut:[520,660],fit:[440,660,880],repair:[523,659,784],win:[523,659,784,1047],error:[180,120]}[kind] || [440];
+  try {
+    notes.forEach((frequency,i)=>{
+      const oscillator=audioContext.createOscillator(),gain=audioContext.createGain();
+      const start=audioContext.currentTime+i*.065,end=start+.16;
+      oscillator.type=kind==='error'?'triangle':'sine';
+      oscillator.frequency.setValueAtTime(frequency,start);
+      gain.gain.setValueAtTime(0,start);
+      gain.gain.linearRampToValueAtTime(.035,start+.012);
+      gain.gain.exponentialRampToValueAtTime(.0001,end);
+      oscillator.connect(gain);gain.connect(audioContext.destination);
+      audioVoices.add(oscillator);
+      oscillator.onended=()=>{audioVoices.delete(oscillator);oscillator.disconnect();gain.disconnect();};
+      oscillator.start(start);oscillator.stop(end+.01);
+    });
+  } catch (_) {audioFallback();}
+}
+function burst(center,color) {
+  impact={center:{...center},color,born:elapsed};
+  if(reducedMotion.matches) return;
+  for(let i=0;i<18;i++) {
+    const angle=i*Math.PI*2/18,speed=35+(i%4)*16;
+    effects.push({x:center.x,y:center.y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-20,born:elapsed,color});
+  }
+  effects=effects.slice(-90);
+}
+function drawEffects() {
+  if(impact) {
+    const age=elapsed-impact.born;
+    if(age<.55) {
+      ctx.save();ctx.globalAlpha=(1-age/.55)*.65;
+      ctx.beginPath();ctx.arc(impact.center.x,impact.center.y,reducedMotion.matches?30:18+age*100,0,Math.PI*2);
+      ctx.strokeStyle=impact.color;ctx.lineWidth=3;ctx.stroke();ctx.restore();
+    } else impact=null;
+  }
+  effects=effects.filter(p=>elapsed-p.born<.8);
+  if(reducedMotion.matches) return;
+  ctx.save();
+  for(const p of effects) {
+    const age=elapsed-p.born;
+    ctx.globalAlpha=Math.max(0,1-age/.8);ctx.fillStyle=p.color;
+    ctx.beginPath();ctx.arc(p.x+p.vx*age,p.y+p.vy*age+45*age*age,2.2,0,Math.PI*2);ctx.fill();
+  }
+  ctx.restore();
+}
+function canAdjustLamp() {return levelIndex>0 && step==='cut' && !lampLocked;}
+const SAVE_KEY = 'midnightArcade.shadowTailor.v1';
+const allMemories = memories.flat();
+let storageNote = '记录仅保存在当前浏览器；无需联网。';
+function loadRecords() {
+  const clean = {version:1,highScore:0,stars:[0,0,0],memories:[]};
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if(!raw) return clean;
+    const data = JSON.parse(raw);
+    if(!data || data.version!==1 || !Number.isSafeInteger(data.highScore) || data.highScore<0 || data.highScore>100000000 || !Array.isArray(data.stars) || data.stars.length!==3 || !data.stars.every(n=>Number.isInteger(n)&&n>=0&&n<=3) || !Array.isArray(data.memories) || !data.memories.every(id=>typeof id==='string'&&allMemories.some(m=>m.id===id))) throw new Error('Invalid save');
+    return {version:1,highScore:data.highScore,stars:data.stars.slice(),memories:[...new Set(data.memories)]};
+  } catch (_) {
+    storageNote = '旧记录无法读取，本次以临时记录继续；游戏不受影响。';
+    return clean;
+  }
+}
+const records = loadRecords();
+function starsText(n) { return '★'.repeat(n)+'☆'.repeat(3-n); }
+function renderRecords() {
+  ui.recordSummary.textContent='最高分 '+records.highScore+' · 最佳星级 '+records.stars.map(starsText).join(' / ');
+  ui.storageStatus.textContent=storageNote;
+  ui.memoryCount.textContent=ui.bookProgress.textContent=records.memories.length+' / 6';
+  ui.memoryBook.textContent=memories.map((list,i)=>'第 '+(i+1)+' 夜 · '+levels[i].name+'\n'+list.map((m,j)=>(j+1)+'. '+(records.memories.includes(m.id)?m.text:'尚未找回：完成本夜第 '+(j+1)+' 块修补。')).join('\n')).join('\n\n');
+}
+function persist() {
+  records.highScore=Math.max(records.highScore,score);
+  try { localStorage.setItem(SAVE_KEY,JSON.stringify(records)); }
+  catch (_) { storageNote='无法写入浏览器存储；记录暂存在内存，关闭或刷新页面可能丢失。'; }
+  renderRecords();
+}
+function contour(index) {
+  const scale=levels[levelIndex].scale;
+  const sx=levelIndex===0?1:1+(lamp.x-110)/240;
+  const sy=levelIndex===0?1:1+(lamp.y-150)/240;
+  const shear=levelIndex===0?0:Math.sin(lamp.angle)*.23;
+  const angle=levelIndex===0?0:lamp.angle*.22;
+  const c=Math.cos(angle),s=Math.sin(angle);
+  // 可逆仿射变换保持凸性、拓扑和可解性；目标与影纸使用相同投影。
+  return templates[(levelIndex+index)%templates.length].map(p=>{
+    const x=(p.x*sx+p.y*shear)*scale,y=p.y*sy*scale;
+    return {x:x*c-y*s,y:x*s+y*c};
+  });
+}
+function refreshShape() {
+  shape=contour(repairIndex);
+  lengths=shape.map((p,i)=>dist(p,shape[(i+1)%shape.length]));
+  offsets=[0];
+  for(const length of lengths) offsets.push(offsets[offsets.length-1]+length);
+  perimeter=offsets[offsets.length-1];
+}
+function updateTargets() {
+  const dx=levelIndex===2?Math.sin(motionTime*.7)*12:0;
+  const dy=levelIndex===2?Math.sin(motionTime*.9)*9:0;
+  gaps.forEach((g,i)=>{const p=levels[levelIndex].centers[i];g.center={x:p.x+dx,y:p.y+dy};});
+  if(gaps[repairIndex]) target={...gaps[repairIndex].center};
+}
+function changeLamp(next) {
+  lamp={x:clamp(next.x,65,155),y:clamp(next.y,120,195),angle:clamp(next.angle,-.65,.65)};
+  refreshShape();
+  if(keyboardMode) cursor=add(source,shape[0]);
+}
+function lampKnob() {
+  return {x:lamp.x+Math.cos(lamp.angle+.9)*42,y:lamp.y+Math.sin(lamp.angle+.9)*42};
+}
+function world(poly, center) { return poly.map(p => add(p,center)); }
+function signedArea(poly) {
+  let a = 0;
+  for (let i=0;i<poly.length;i++) { const p=poly[i],q=poly[(i+1)%poly.length]; a+=p.x*q.y-q.x*p.y; }
+  return a/2;
+}
+function area(poly) { return Math.abs(signedArea(poly)); }
+function closest(point, center) {
+  const p = sub(point,center);
+  let best = {distance:Infinity,along:0};
+  for (let i=0;i<shape.length;i++) {
+    const a=shape[i],b=shape[(i+1)%shape.length],dx=b.x-a.x,dy=b.y-a.y;
+    const t=clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy),0,1);
+    const q={x:a.x+t*dx,y:a.y+t*dy},d=dist(p,q);
+    if(d<best.distance) best={distance:d,along:offsets[i]+t*lengths[i]};
+  }
+  return best;
+}
+function contains(p,poly) {
+  let inside=false;
+  for(let i=0,j=poly.length-1;i<poly.length;j=i++) {
+    const a=poly[i],b=poly[j];
+    if((a.y>p.y)!==(b.y>p.y) && p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x) inside=!inside;
+  }
+  return inside;
+}
+// Sutherland–Hodgman：用实际手绘闭合纸片与凸缺口求交，不按距离或随机数判定。
+function intersection(subject, clip) {
+  let out=subject.slice();
+  const sign=signedArea(clip)>=0?1:-1;
+  const cross=(a,b,p)=>sign*((b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x));
+  for(let i=0;i<clip.length && out.length;i++) {
+    const a=clip[i],b=clip[(i+1)%clip.length],input=out;
+    out=[];
+    let prev=input[input.length-1],cp=cross(a,b,prev);
+    for(const cur of input) {
+      const cc=cross(a,b,cur);
+      if((cc>=0)!==(cp>=0)) {
+        const t=cp/(cp-cc);
+        out.push({x:prev.x+(cur.x-prev.x)*t,y:prev.y+(cur.y-prev.y)*t});
+      }
+      if(cc>=0) out.push(cur);
+      prev=cur;cp=cc;
+    }
+  }
+  return out;
+}
+function overlap() {
+  const a=world(patch.points,patch.center),b=world(shape,target);
+  const common=area(intersection(a,b));
+  return clamp(common/Math.max(1,area(a)+area(b)-common),0,1);
+}
+function hint(text,seconds=4) { ui.feedback.textContent=text;feedbackUntil=elapsed+seconds; }
+function updateGuide() {
+  const data={cut:['1','剪裁：从左侧金点按住，沿轮廓绕一圈后松开。'],fit:['2','匹配：拖动剪下的补丁，覆盖右侧缺口后松开。'],stitch:['3','缝合：从右侧金点按住，沿虚线快速走完一圈。']}[step];
+  ui.stepNumber.textContent=data[0];ui.guideText.textContent=data[1];
+}
+function updateHUD() {
+  ui.time.textContent=Math.max(0,remaining).toFixed(1);
+  ui.time.classList.toggle('danger',remaining<=15);
+  ui.levelLabel.textContent='第 '+(levelIndex+1)+' 关 / '+levels[levelIndex].name+' · 缺口 '+(repairIndex+1)+' / '+levels[levelIndex].count;
+  ui.phase.textContent=state==='menu'?'等待开店':state==='paused'?'已暂停':state==='won'?'本关修补完成':state==='final'?'三夜营业结束':state==='lost'?'时间耗尽':({cut:'① 剪裁纸片',fit:'② 匹配缺口',stitch:'③ 沿线缝合'}[step]);
+  ui.score.textContent=score;
+  ui.combo.textContent=combo;
+  ui.rating.textContent=state==='lost'?'失败 · 0 星':runStars[levelIndex]?starsText(runStars[levelIndex]):'待评定';
+  ui.pause.disabled=!['playing','paused'].includes(state);
+  ui.pause.textContent=state==='paused'?'继续':'暂停';
+  ui.restart.disabled=state==='menu';
+}
+function showDialog(title,body,primary,secondary=false) {
+  ui.dialogTitle.textContent=title;ui.dialogBody.textContent=body;ui.primary.textContent=primary;
+  ui.secondary.hidden=!secondary;ui.overlay.hidden=false;
+  ui.primary.focus({preventScroll:true});
+}
+function cancelGesture(message=false) {
+  if(gesture && gesture.kind==='drag' && patch) patch.center={...gesture.origin};
+  if(gesture && (gesture.kind==='lampMove'||gesture.kind==='lampRotate')) {lamp={...gesture.origin};refreshShape();}
+  gesture=null;keys.clear();
+  const id=activePointer;activePointer=null;
+  if(id!==null) { try { if(canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id); } catch (_) {} }
+  if(message && state==='playing') hint('操作已取消，不扣时。请从本步起点重新开始。');
+}
+function startGame(index=0,newRun=false) {
+  cancelGesture();stopAudio();effects=[];impact=null;lampLocked=false;
+  if(newRun) {
+    score=0;levelStartScore=0;runStars.fill(0);levelResults.fill(null);
+  } else if(index!==levelIndex) levelStartScore=score;
+  levelIndex=index;repairIndex=0;score=levelStartScore;combo=0;
+  runStars[levelIndex]=0;levelResults[levelIndex]=null;
+  state='playing';step='cut';remaining=60;elapsed=0;motionTime=0;
+  patch=null;accuracy=0;accuracyTotal=0;stitchSeconds=0;errors=0;repairErrors=0;feedbackUntil=-1;
+  lamp={x:110,y:150,angle:0};
+  gaps=levels[levelIndex].centers.map(center=>({center:{...center},done:false,points:null}));
+  refreshShape();updateTargets();
+  cursor=add(source,shape[0]);keyboardMode=false;
+  ui.overlay.hidden=true;lastFrame=performance.now();
+  updateGuide();
+  hint(levelIndex===0?'台灯固定。先从左侧金点按住，沿箭头剪完一圈。':levelIndex===1?'双缺口按编号修补。剪裁前可拖灯头、圆环，或用 WASD / Q E 调整真实轮廓。':'三块补丁依次剪裁。亮边才是当前缺口；条纹废纸不要拿，匹配后目标会停稳。',8);
+  updateHUD();canvas.focus({preventScroll:true});
+}
+function pauseGame() {
+  if(state!=='playing') return;
+  cancelGesture();stopAudio();state='paused';updateHUD();
+  showDialog('先歇一针','计时与场景已冻结。未完成的手势已撤销，继续后从当前步骤重新落针。','继续修补',true);
+}
+function resumeGame() {
+  if(state!=='paused') return;
+  unlockSound();
+  state='playing';lastFrame=performance.now();ui.overlay.hidden=true;updateHUD();canvas.focus({preventScroll:true});
+  hint('继续营业。请重新按住开始本次操作。');
+}
+function finishGame(won) {
+  cancelGesture();stopAudio();state=won?'won':'lost';
+  playTone(won?'win':'error');
+  ui.secondary.textContent='重开本关';
+  if(won) {
+    const average=accuracyTotal/levels[levelIndex].count;
+    const stars=average>=.9&&remaining>=25&&errors===0?3:average>=.8&&remaining>=15&&errors<=2?2:1;
+    const timeBonus=Math.floor(remaining)*10;
+    score+=timeBonus;runStars[levelIndex]=stars;
+    records.stars[levelIndex]=Math.max(records.stars[levelIndex],stars);
+    levelResults[levelIndex]={stars,score:score-levelStartScore,remaining,average,errors};
+    persist();
+    ui.guideText.textContent='第 '+(levelIndex+1)+' 夜完成 · '+levels[levelIndex].name;ui.stepNumber.textContent='✓';
+    showDialog('第 '+(levelIndex+1)+' 夜 · '+starsText(stars),
+      '全部 '+levels[levelIndex].count+' 处影子已修好。\n平均重合 '+Math.round(average*100)+'% · 剩余 '+remaining.toFixed(1)+' 秒 · 失误 '+errors+' 次\n本关 '+(score-levelStartScore)+' 分（含时间奖励 '+timeBonus+'）· 本轮 '+score+' 分\n'+memories[levelIndex].map(m=>m.text).join('\n')+'\n'+(stars===3?'三项三星条件全部达成。':stars===2?'达到二星条件；争取零失误、90% 重合与 25 秒余时可得三星。':'完成即得一星；星级详细条件见下方说明。'),
+      levelIndex<2?'前往第 '+(levelIndex+2)+' 夜':'查看最终结算',true);
+    ui.feedback.textContent='本关记忆已收好。下一关有独立的 60 秒；也可重开争取更高星级。';
+  } else {
+    combo=0;persist();
+    ui.guideText.textContent='打烊了 · 本关超时失败';ui.stepNumber.textContent='!';
+    const completed=gaps.filter(g=>g.done).length;
+    showDialog('第 '+(levelIndex+1)+' 夜 · 超时 / 0 星',
+      '已修补 '+completed+' / '+levels[levelIndex].count+' 处，未能在 60 秒内完成本关。\n本轮暂得 '+score+' 分 · 本关失误 '+errors+' 次。\n重试恢复本关开始时的分数与完整 60 秒。已解锁记忆、最高分与最佳星级不会丢失。','重试本关');
+    ui.feedback.textContent='可以立即重试。永久记录保留，不会因为超时被覆盖。';
+  }
+  updateHUD();
+}
+function completeRepair(duration) {
+  burst(target,'#83edce');playTone('repair');
+  stitchSeconds=duration;accuracyTotal+=accuracy;
+  const perfect=accuracy>=.9&&duration<=4.5&&repairErrors===0;
+  combo=perfect?combo+1:0;
+  const bonus=perfect?200+(combo-1)*100:0;
+  const earned=Math.round(accuracy*1000)+Math.round(Math.max(0,6-duration)*50)+bonus;
+  score+=earned;
+  gaps[repairIndex].done=true;gaps[repairIndex].points=shape.map(p=>({...p}));
+  const memory=memories[levelIndex][repairIndex];
+  if(!records.memories.includes(memory.id)) records.memories.push(memory.id);
+  persist();
+  if(repairIndex+1===levels[levelIndex].count) {finishGame(true);return;}
+  repairIndex++;step='cut';patch=null;accuracy=0;repairErrors=0;lampLocked=false;
+  refreshShape();updateTargets();cursor=add(source,shape[0]);updateGuide();updateHUD();
+  hint((perfect?'完美！连击 '+combo:'修补成功，连击归零')+' · +'+earned+' 分\n记忆：'+memory.text+'\n接着修补第 '+(repairIndex+1)+' 个亮起的缺口。',9);
+}
+function showFinal() {
+  state='final';updateHUD();
+  const totalStars=runStars.reduce((a,b)=>a+b,0);
+  showDialog('三夜终章 · 影子与归途',
+    '三位顾客走回夜城，六段记忆各自找到了归处。\n本轮总分 '+score+' · 总星级 '+totalStars+' / 9\n'+levelResults.map((r,i)=>'第 '+(i+1)+' 夜：'+starsText(r.stars)+' · '+r.score+' 分 · 剩余 '+r.remaining.toFixed(1)+' 秒').join('\n')+'\n永久最高分 '+records.highScore+' · 记忆 '+records.memories.length+' / 6\n再来一次会从第一夜重新计分，永久记录保留。','再来一次');
+  ui.guideText.textContent='三夜完成 · 感谢你为夜城留一盏灯';
+}
+function mistake(reason,seconds) {
+  // 失败也必须释放捕获和按键，不能等待一个可能永远收不到的 pointerup。
+  cancelGesture();errors++;repairErrors++;combo=0;remaining=Math.max(0,remaining-seconds);
+  burst(step==='cut'?source:target,'#ff9aaa');playTone('error');
+  if(keyboardMode) cursor=step==='cut'?add(source,shape[0]):step==='stitch'?add(target,shape[0]):{...source};
+  hint(reason+' −'+seconds+' 秒；可立即重试。',5);updateHUD();
+  if(remaining<=0) finishGame(false);
+}
+function begin(p,who) {
+  if(state!=='playing'||gesture) return;
+  if(canAdjustLamp()) {
+    if(dist(p,lampKnob())<=18) {
+      gesture={kind:'lampRotate',who,origin:{...lamp}};return;
+    }
+    if(dist(p,lamp)<=18) {
+      gesture={kind:'lampMove',who,origin:{...lamp},offset:sub(p,lamp)};return;
+    }
+  }
+  if(levelIndex===2&&p.x>=310&&p.x<=415&&p.y>=115&&p.y<=210) {
+    hint('条纹废纸不是补丁。请沿左侧实线轮廓，从金点开始剪裁。');return;
+  }
+  if(step==='fit') {
+    if(!contains(p,world(patch.points,patch.center))) {hint('请按住纸片内部，再拖向右侧缺口。');return;}
+    gesture={kind:'drag',who,offset:sub(p,patch.center),origin:{...patch.center}};
+    return;
+  }
+  const center=step==='cut'?source:target;
+  if(dist(p,add(center,shape[0]))>24) { hint('先从'+(step==='cut'?'左':'右')+'侧金色起点落针，再按住沿边缘走一圈。');return; }
+  if(step==='cut') lampLocked=true;
+  gesture={kind:step,who,center:{...center},start:{...p},last:{...p},points:[{...p}],bins:new Set(),length:0,started:performance.now()};
+  sample(p);
+}
+function sample(p) {
+  const g=gesture;
+  if(!g || g.kind==='drag') return false;
+  const nearest=closest(p,g.center);
+  if(nearest.distance>22) {
+    mistake(g.kind==='cut'?'剪刀离开轮廓太远，纸片重新铺好':'针脚偏离虚线，已拆线',4);
+    return false;
+  }
+  const bin=Math.floor(nearest.along/perimeter*BINS)%BINS;
+  g.bins.add(bin);
+  g.bins.add((bin+1)%BINS);
+  g.bins.add((bin+BINS-1)%BINS);
+  return true;
+}
+function move(p) {
+  if(state!=='playing'||!gesture) return;
+  if(gesture.kind==='lampMove') {
+    const c=sub(p,gesture.offset);changeLamp({...lamp,x:c.x,y:c.y});return;
+  }
+  if(gesture.kind==='lampRotate') {
+    changeLamp({...lamp,angle:Math.atan2(p.y-lamp.y,p.x-lamp.x)-.9});return;
+  }
+  if(gesture.kind==='drag') {
+    const c=sub(p,gesture.offset);
+    patch.center={x:clamp(c.x,90,910),y:clamp(c.y,140,425)};
+    return;
+  }
+  const g=gesture,from=g.last,d=dist(from,p);
+  // 补采样避免快速移动跨过边界，亦用于缝合覆盖检测。
+  const n=Math.max(1,Math.ceil(d/4));
+  for(let i=1;i<=n;i++) {
+    const q={x:from.x+(p.x-from.x)*i/n,y:from.y+(p.y-from.y)*i/n};
+    if(!sample(q)) return;
+    g.length+=dist(g.last,q);g.last=q;
+    if(dist(g.points[g.points.length-1],q)>=2) g.points.push(q);
+  }
+}
+function end(p) {
+  if(state!=='playing'||!gesture) return;
+  move(p);
+  if(!gesture) return;
+  const g=gesture;gesture=null;
+  if(g.kind==='lampMove'||g.kind==='lampRotate') {
+    hint('光源已调整：影纸与缺口轮廓同步改变。现在从金点剪裁；完成本块前光源锁定。',5);return;
+  }
+  if(g.kind==='drag') {
+    const match=overlap();
+    if(match>=.72) {
+      accuracy=match;patch.center={...target};step='stitch';cursor=add(target,shape[0]);updateGuide();updateHUD();
+      burst(target,'#ffd495');playTone('fit');
+      hint('重合度 '+Math.round(match*100)+'%，匹配成功！从右侧金点开始，6 秒内缝完一圈。',6);
+    } else {
+      patch.center={...source};
+      mistake('重合度仅 '+Math.round(match*100)+'%，未达到 72%，补丁已放回左侧',3);
+    }
+    return;
+  }
+  if(g.length<15) { hint('按住并移动，绕完整一圈后再松开。');return; }
+  const coverage=g.bins.size/BINS,closed=dist(g.last,g.start)<=24;
+  const lengthOK=g.length>=perimeter*.85 && g.length<=perimeter*1.55;
+  if(coverage<.94||!closed||!lengthOK) {
+    const reason=coverage<.94?'轮廓覆盖不足 '+Math.round(coverage*100)+'%':!closed?'首尾没有闭合':'有过多折返或抄近路';
+    mistake((g.kind==='cut'?'剪裁未完成：':'缝合未完成：')+reason,4);return;
+  }
+  if(g.kind==='cut') {
+    // 保留玩家真实剪裁的轮廓，而非用预设正确纸片替换。
+    const points=g.points.map(q=>sub(q,source));
+    if(area(points)<area(shape)*.65) {mistake('剪下的纸片太小，请完整沿边缘剪裁',4);return;}
+    patch={points,center:{...source}};step='fit';cursor={...source};updateGuide();updateHUD();
+    burst(source,'#ffd495');playTone('cut');
+    hint('纸片已剪下！按住纸片内部，将它拖到右侧缺口。',6);
+  } else {
+    const duration=(performance.now()-g.started)/1000;
+    if(duration>6 || g.length/Math.max(.01,duration)<80) {
+      mistake('针脚太慢，请更连贯地在 6 秒内完成一圈',4);return;
+    }
+    completeRepair(duration);
+  }
+}
+function canvasPoint(event) {
+  const rect=canvas.getBoundingClientRect();
+  if(!rect.width || !rect.height) return {...cursor};
+  if(compactLayout) {
+    const x=(event.clientX-rect.left)*500/rect.width,y=(event.clientY-rect.top)*900/rect.height;
+    const r=compactRegions[y<444?0:1];
+    return {x:r.sx+(x-r.dx)*r.sw/r.dw,y:r.sy+(y-r.dy)*r.sh/r.dh};
+  }
+  return {x:(event.clientX-rect.left)*W/rect.width,y:(event.clientY-rect.top)*H/rect.height};
+}
+canvas.addEventListener('pointerdown',e=>{
+  if(state!=='playing'||activePointer!==null||gesture||e.button!==0||e.isPrimary===false) return;
+  e.preventDefault();unlockSound();keys.clear();keyboardMode=false;canvas.focus({preventScroll:true});
+  const p=canvasPoint(e);cursor=p;activePointer=e.pointerId;
+  try {canvas.setPointerCapture(e.pointerId);} catch (_) {}
+  begin(p,e.pointerId);
+});
+canvas.addEventListener('pointermove',e=>{
+  if(e.pointerId!==activePointer) return;
+  e.preventDefault();
+  // 捕获后即使离开画布也继续换算；鼠标按键异常释放时安全撤销。
+  if(e.pointerType==='mouse' && !(e.buttons&1)) {cancelGesture(true);return;}
+  let samples=[];
+  try {if(e.getCoalescedEvents) samples=e.getCoalescedEvents();} catch (_) {}
+  for(const sampleEvent of samples) {
+    if(e.pointerId!==activePointer) break;
+    cursor=canvasPoint(sampleEvent);move(cursor);
+  }
+  if(e.pointerId===activePointer) {cursor=canvasPoint(e);move(cursor);}
+});
+canvas.addEventListener('pointerup',e=>{
+  if(e.pointerId!==activePointer) return;
+  e.preventDefault();const id=activePointer;activePointer=null;
+  end(canvasPoint(e));
+  try {if(canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);} catch (_) {}
+});
+canvas.addEventListener('pointercancel',e=>{if(e.pointerId===activePointer) cancelGesture(true);});
+canvas.addEventListener('lostpointercapture',e=>{if(e.pointerId===activePointer) cancelGesture(true);});
+canvas.addEventListener('blur',()=>{
+  if(state==='playing' && (gesture || activePointer!==null || keys.size)) cancelGesture(true);
+});
+canvas.addEventListener('keydown',e=>{
+  if(state!=='playing') return;
+  unlockSound();
+  if(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) {
+    e.preventDefault();
+    if(levelIndex===0) {hint('第一关是固定光源教学，第二关起可调整台灯。');return;}
+    if(!canAdjustLamp()||gesture||activePointer!==null) {hint('已开始本块修补，光源锁定；下一块剪裁前可再次调整。');return;}
+    keyboardMode=true;
+    const next={...lamp};
+    if(e.code==='KeyW') next.y-=5;
+    if(e.code==='KeyS') next.y+=5;
+    if(e.code==='KeyA') next.x-=5;
+    if(e.code==='KeyD') next.x+=5;
+    if(e.code==='KeyQ') next.angle-=.08;
+    if(e.code==='KeyE') next.angle+=.08;
+    changeLamp(next);hint('光源已调整，针尖已移到新的剪裁起点。');return;
+  }
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','Space'].includes(e.code)) {
+    e.preventDefault();
+    if(activePointer!==null || (gesture && gesture.who!=='keyboard')) return;
+    keyboardMode=true;keys.add(e.code);
+    if(e.code==='Space'&&!e.repeat&&activePointer===null) begin(cursor,'keyboard');
+  }
+});
+document.addEventListener('keyup',e=>{
+  keys.delete(e.code);
+  if(e.code==='Space'&&gesture&&gesture.who==='keyboard') {e.preventDefault();end(cursor);}
+});
+document.addEventListener('keydown',e=>{
+  if((e.code==='Escape'||e.code==='KeyP')&&!e.repeat && ['playing','paused'].includes(state)) {
+    e.preventDefault();state==='playing'?pauseGame():resumeGame();
+  }
+  // 菜单为模态：Tab 不进入被遮住的工作台。
+  if(!ui.overlay.hidden&&e.key==='Tab') {
+    const buttons=ui.secondary.hidden?[ui.primary]:[ui.primary,ui.secondary];
+    if(!buttons.includes(document.activeElement)) {e.preventDefault();buttons[e.shiftKey?buttons.length-1:0].focus();}
+    else if(buttons.length===1) {e.preventDefault();buttons[0].focus();}
+    else if(e.shiftKey&&document.activeElement===buttons[0]) {e.preventDefault();buttons[1].focus();}
+    else if(!e.shiftKey&&document.activeElement===buttons[1]) {e.preventDefault();buttons[0].focus();}
+  }
+});
+window.addEventListener('blur',()=>{if(state==='playing') pauseGame();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&state==='playing') pauseGame();});
+ui.sound.addEventListener('click',()=>{
+  soundEnabled=!soundEnabled;
+  updateSoundUI(soundEnabled?'正在启用程序音效……':'已静音；可随时再次开启。');
+  if(soundEnabled) {
+    unlockSound();
+    if(audioContext && audioContext.state==='running') {
+      updateSoundUI('程序音效已开启；可随时静音。');playTone('start');
+    }
+  } else stopAudio();
+});
+ui.primary.addEventListener('click',()=>{
+  unlockSound();
+  if(state==='paused') resumeGame();
+  else if(state==='won') {if(levelIndex<2) startGame(levelIndex+1);else showFinal();}
+  else if(state==='lost') startGame(levelIndex);
+  else startGame(0,true);
+});
+ui.secondary.addEventListener('click',()=>{unlockSound();startGame(levelIndex);});
+ui.restart.addEventListener('click',()=>{unlockSound();startGame(levelIndex);});
+ui.pause.addEventListener('click',()=>state==='paused'?resumeGame():pauseGame());
+function path(poly,center={x:0,y:0}) {
+  ctx.beginPath();poly.forEach((p,i)=>i?ctx.lineTo(p.x+center.x,p.y+center.y):ctx.moveTo(p.x+center.x,p.y+center.y));ctx.closePath();
+}
+function text(str,x,y,size=16,color='#b5c9dc',align='left') {
+  ctx.font=size+'px system-ui, sans-serif';ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(str,x,y);
+}
+function line(a,b,color,width=1) {ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();}
+function drawStart(center) {
+  const p=add(center,shape[0]),next=add(center,shape[1]);
+  const t=.28,q={x:p.x+(next.x-p.x)*t,y:p.y+(next.y-p.y)*t},angle=Math.atan2(next.y-p.y,next.x-p.x);
+  ctx.beginPath();ctx.arc(p.x,p.y,12+(reducedMotion.matches?0:Math.sin(elapsed*3)*1.5),0,Math.PI*2);ctx.fillStyle='#ffd49522';ctx.fill();
+  ctx.beginPath();ctx.arc(p.x,p.y,6,0,Math.PI*2);ctx.fillStyle='#ffd495';ctx.fill();
+  line(q,{x:q.x-12*Math.cos(angle-.6),y:q.y-12*Math.sin(angle-.6)},'#ffd495',3);
+  line(q,{x:q.x-12*Math.cos(angle+.6),y:q.y-12*Math.sin(angle+.6)},'#ffd495',3);
+  text('起点',p.x-10,p.y-21,13,'#ffd495','center');
+}
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  const bg=ctx.createLinearGradient(0,0,0,H);bg.addColorStop(0,'#09142a');bg.addColorStop(1,'#16283a');ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  // 无随机生成：夜城与星光在重开时保持一致。
+  for(let i=0;i<18;i++) {
+    const x=i*61-22,h=65+(i*31)%85;
+    ctx.fillStyle=i%2?'#0e1d31':'#102137';ctx.fillRect(x,160-h,54,h+22);
+    for(let j=0;j<3;j++) {ctx.fillStyle=(i+j)%3?'#c3caa21b':'#97d9ff35';ctx.fillRect(x+12+j*12,150-h,5,9);}
+  }
+  ctx.beginPath();ctx.arc(880,47,19,0,Math.PI*2);ctx.fillStyle='#c3dbdd66';ctx.fill();
+  text('SHADOW REPAIR / 0'+(levelIndex+1),45,43,13,'#8da6bd');text(levels[levelIndex].name+' · '+(levelIndex===0?'光源锁定':canAdjustLamp()?'光源可调':'修补中锁光'),955,43,13,'#d8c29c','right');
+  ctx.fillStyle='#142438';ctx.fillRect(42,99,393,323);ctx.fillStyle='#102033';ctx.fillRect(555,99,403,323);
+  ctx.strokeStyle='#355069';ctx.lineWidth=1;ctx.strokeRect(42,99,393,323);ctx.strokeRect(555,99,403,323);
+  text('① 灯下的影纸',240,83,18,'#d9e9f2','center');text('② 顾客的缺口 · 按编号修补',752,83,17,'#d9e9f2','center');
+  // 灯位、灯角实际参与 contour() 的影子投影，而不仅是装饰。
+  ctx.beginPath();ctx.moveTo(lamp.x,lamp.y);ctx.lineTo(source.x+95,source.y+93);ctx.lineTo(source.x-100,source.y+93);ctx.closePath();ctx.fillStyle='#ffe2a711';ctx.fill();
+  line({x:89,y:201},{x:89,y:139},'#72859a',5);line({x:89,y:139},lamp,'#72859a',5);
+  ctx.save();ctx.translate(lamp.x,lamp.y);ctx.rotate(lamp.angle);
+  ctx.fillStyle='#ddc18d';ctx.beginPath();ctx.moveTo(-10,-5);ctx.lineTo(21,14);ctx.lineTo(-5,27);ctx.closePath();ctx.fill();ctx.restore();
+  if(levelIndex>0) {
+    const knob=lampKnob();line(lamp,knob,'#b9bd9255',1);
+    ctx.beginPath();ctx.arc(knob.x,knob.y,9,0,Math.PI*2);ctx.strokeStyle=canAdjustLamp()?'#ffd495':'#66798c';ctx.lineWidth=2;ctx.stroke();
+    text(canAdjustLamp()?'拖灯头 / 圆环':'本块光源锁定',57,232,11,'#c5b58b');
+  } else text('固定台灯',69,229,12,'#c5b58b');
+  if(levelIndex===2) {
+    const scraps=[[{x:323,y:124},{x:379,y:134},{x:354,y:173},{x:315,y:160}],[{x:375,y:170},{x:407,y:184},{x:389,y:206},{x:360,y:198}]];
+    for(const scrap of scraps) {
+      path(scrap);ctx.fillStyle='#423746';ctx.fill();ctx.strokeStyle='#c89bad';ctx.lineWidth=1;ctx.stroke();
+      ctx.save();path(scrap);ctx.clip();
+      for(let x=285;x<430;x+=10) line({x,y:115},{x:x+65,y:215},'#e8b0c877',3);
+      ctx.restore();
+    }
+    text('条纹废纸 ×',365,114,11,'#dba3b4','center');
+  }
+  // 旅人的大衣与头部，缺口覆盖于真实目标位置。
+  ctx.fillStyle='#080f20';ctx.beginPath();ctx.arc(741,158,29,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.moveTo(692,191);ctx.lineTo(782,191);ctx.lineTo(845,389);ctx.lineTo(632,389);ctx.closePath();ctx.fill();
+  line({x:707,y:387},{x:690,y:408},'#080f20',22);line({x:773,y:387},{x:793,y:408},'#080f20',22);
+  for(let i=0;i<gaps.length;i++) {
+    const gap=gaps[i],poly=gap.done?gap.points:i===repairIndex?shape:contour(i);
+    path(poly,gap.center);ctx.fillStyle=gap.done?'#294c50':'#183648';ctx.fill();
+    ctx.setLineDash(gap.done?[]:[6,6]);ctx.strokeStyle=gap.done?'#6ebca9':i===repairIndex?'#83edce':'#6f849b';ctx.lineWidth=i===repairIndex?2.5:1.5;ctx.stroke();ctx.setLineDash([]);
+    const top=Math.min(...poly.map(p=>p.y))+gap.center.y;
+    text(gap.done?'✓ '+(i+1):'缺口 '+(i+1),gap.center.x,top-13,12,gap.done?'#83edce':i===repairIndex?'#ffd495':'#8da0b6','center');
+    if(gap.done) {
+      for(let j=0;j<poly.length;j++) {
+        const a=add(poly[j],gap.center),b=add(poly[(j+1)%poly.length],gap.center),m={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+        line({x:m.x-3,y:m.y-4},{x:m.x+3,y:m.y+4},'#b1e5cf',2);
+      }
+    }
+  }
+  if(step==='cut') {
+    path(shape,source);ctx.fillStyle='#26374c';ctx.fill();ctx.strokeStyle='#c7e5e8';ctx.lineWidth=2.5;ctx.stroke();drawStart(source);
+  } else {
+    path(shape,source);ctx.setLineDash([4,7]);ctx.strokeStyle='#65819866';ctx.lineWidth=1.5;ctx.stroke();ctx.setLineDash([]);
+    text('影纸已剪下',255,390,13,'#88a2b8','center');
+  }
+  if(patch) {
+    ctx.save();ctx.shadowColor='#83edce44';ctx.shadowBlur=14;
+    path(patch.points,patch.center);ctx.fillStyle=state==='won'?'#294c50':'#354355';ctx.fill();ctx.strokeStyle=step==='fit'?'#ffd495':'#83edce';ctx.lineWidth=2;ctx.stroke();ctx.restore();
+  }
+  if(step==='stitch') {
+    path(shape,target);ctx.setLineDash([9,7]);ctx.strokeStyle='#ffd495';ctx.lineWidth=3;ctx.stroke();ctx.setLineDash([]);
+    if(state!=='won') drawStart(target);
+  }
+  if(gesture && (gesture.kind==='cut'||gesture.kind==='stitch')) {
+    const g=gesture;ctx.beginPath();g.points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.strokeStyle=g.kind==='cut'?'#ffd495':'#83edce';ctx.lineWidth=g.kind==='cut'?3:4;ctx.lineJoin='round';ctx.lineCap='round';ctx.stroke();
+    const pct=Math.round(g.bins.size/BINS*100);
+    text((g.kind==='cut'?'剪裁':'缝合')+'覆盖 '+pct+'%',500,465,16,'#83edce','center');
+    if(g.kind==='stitch') text('落针 '+Math.min(6,(performance.now()-g.started)/1000).toFixed(1)+' / 6 秒',500,490,13,'#ffd495','center');
+  } else if(step==='fit') {
+    text(gesture?'当前实际重合 '+Math.round(overlap()*100)+'% · 松开检查':'把补丁拖到右侧第 '+(repairIndex+1)+' 个缺口',500,465,16,'#ffd495','center');
+  } else text(state==='won'?'针脚收束，影子完好。':'沿着边缘走，不要穿过纸片内部。',500,465,15,'#a3b9cc','center');
+  drawEffects();
+  // 木质工作台与线轴。
+  ctx.fillStyle='#203044';ctx.fillRect(0,515,W,85);line({x:0,y:515},{x:W,y:515},'#4b5c6b',2);
+  for(let i=0;i<5;i++) line({x:0,y:534+i*14},{x:W,y:534+i*14},'#8b9b9b0d');
+  ctx.fillStyle='#809b9c';ctx.fillRect(74,535,21,35);ctx.fillStyle='#405b69';ctx.fillRect(68,533,33,6);ctx.fillRect(68,568,33,6);
+  ctx.beginPath();ctx.moveTo(95,553);ctx.bezierCurveTo(130,568,143,525,188,551);ctx.strokeStyle='#9be2cc';ctx.lineWidth=2;ctx.stroke();
+  text('第 '+(levelIndex+1)+' 夜 / '+levels[levelIndex].name,500,555,16,'#d5e1e9','center');text('剪裁 · 匹配 · 缝合  |  已修 '+gaps.filter(g=>g.done).length+' / '+levels[levelIndex].count,500,578,12,'#8ea6bc','center');
+  text(levelIndex===0?'台灯已锁定':canAdjustLamp()?'WASD 移灯 / QE 转光':'完成本块后可调灯',943,558,12,'#d0b88d','right');
+  if(keyboardMode && state==='playing') {
+    ctx.beginPath();ctx.arc(cursor.x,cursor.y,8,0,Math.PI*2);ctx.strokeStyle='#fff4bf';ctx.lineWidth=2;ctx.stroke();
+    line({x:cursor.x-13,y:cursor.y},{x:cursor.x+13,y:cursor.y},'#fff4bf');line({x:cursor.x,y:cursor.y-13},{x:cursor.x,y:cursor.y+13},'#fff4bf');
+  }
+  ctx.lineCap='butt';
+}
+function resize() {
+  const rect=canvas.getBoundingClientRect(),dpr=Math.min(3,window.devicePixelRatio||1);
+  const nextCompact=window.matchMedia('(max-width:600px)').matches;
+  if(viewWidth && (Math.abs(rect.width-viewWidth)>.5 || Math.abs(rect.height-viewHeight)>.5 || compactLayout!==nextCompact)) {
+    if(gesture || activePointer!==null || keys.size) cancelGesture(true);
+  }
+  compactLayout=nextCompact;viewWidth=rect.width;viewHeight=rect.height;
+  const width=Math.max(1,Math.round(rect.width*dpr)),height=Math.max(1,Math.round(rect.height*dpr));
+  if(canvas.width!==width||canvas.height!==height) {canvas.width=width;canvas.height=height;}
+  const scale=compactLayout?width/500*476/410:width/W;
+  const sceneWidth=Math.max(1,Math.ceil(W*scale)),sceneHeight=Math.max(1,Math.ceil(H*scale));
+  if(sceneCanvas.width!==sceneWidth || sceneCanvas.height!==sceneHeight) {sceneCanvas.width=sceneWidth;sceneCanvas.height=sceneHeight;}
+  ctx.setTransform(sceneCanvas.width/W,0,0,sceneCanvas.height/H,0,0);
+}
+function present() {
+  const view=displayCtx;
+  view.setTransform(1,0,0,1,0,0);view.clearRect(0,0,canvas.width,canvas.height);
+  if(!compactLayout) {view.drawImage(sceneCanvas,0,0,canvas.width,canvas.height);return;}
+  view.setTransform(canvas.width/500,0,0,canvas.height/900,0,0);
+  view.fillStyle='#0b1627';view.fillRect(0,0,500,900);
+  for(const r of compactRegions) {
+    view.drawImage(sceneCanvas,r.sx*sceneCanvas.width/W,r.sy*sceneCanvas.height/H,r.sw*sceneCanvas.width/W,r.sh*sceneCanvas.height/H,r.dx,r.dy,r.dw,r.dh);
+  }
+  view.font='13px system-ui, sans-serif';view.textAlign='center';view.fillStyle='#ffd495';
+  let label=step==='cut'?'上方剪裁 → 下方匹配 → 沿线缝合':step==='fit'?'将上方补丁拖到下方亮起的缺口':'下方金点落针，6 秒内缝合';
+  if(gesture && (gesture.kind==='cut'||gesture.kind==='stitch')) label='描线覆盖 '+Math.round(gesture.bins.size/BINS*100)+'%'+(gesture.kind==='stitch'?' · 落针 '+Math.min(6,(performance.now()-gesture.started)/1000).toFixed(1)+' / 6 秒':'');
+  else if(gesture && gesture.kind==='drag') label='当前实际重合 '+Math.round(overlap()*100)+'% · 松开检查';
+  view.fillText(label,250,889);
+}
+window.addEventListener('resize',resize);
+if(typeof ResizeObserver!=='undefined') new ResizeObserver(resize).observe(canvas);
+function frame(now) {
+  const dt=lastFrame===null?0:Math.max(0,(now-lastFrame)/1000);lastFrame=now;
+  if(state==='playing') {
+    elapsed+=dt;remaining=Math.max(0,remaining-dt);
+    if(remaining<=0) finishGame(false);
+    else {
+      // 缝合时停稳目标；暂停时不推进此时钟，恢复不会产生位置跳跃。
+      if(step!=='stitch') {motionTime+=dt;updateTargets();}
+      if(keyboardMode&&document.activeElement===canvas) {
+        let dx=(keys.has('ArrowRight')?1:0)-(keys.has('ArrowLeft')?1:0);
+        let dy=(keys.has('ArrowDown')?1:0)-(keys.has('ArrowUp')?1:0);
+        const len=Math.hypot(dx,dy),speed=(keys.has('ShiftLeft')||keys.has('ShiftRight'))?360:180;
+        if(len) {
+          const delta=Math.min(.05,dt)*speed/len;
+          cursor={x:clamp(cursor.x+dx*delta,12,W-12),y:clamp(cursor.y+dy*delta,12,H-12)};
+          if(gesture&&gesture.who==='keyboard') move(cursor);
+        }
+      }
+      if(gesture&&gesture.kind==='stitch'&&(now-gesture.started)>6000) mistake('针脚超过 6 秒，已拆线，请更连贯地沿线缝合',4);
+      if(feedbackUntil>=0 && elapsed>feedbackUntil) {ui.feedback.textContent=(levelIndex===0?'台灯固定':canAdjustLamp()?'剪裁前可调灯':'本块光源锁定')+' · 匹配 ≥72% · 描线覆盖 ≥94% · 缝合限时 6 秒';feedbackUntil=-1;}
+      updateHUD();
+    }
+  }
+  // CSS 像素与实际像素分离，所有交互保持同一个逻辑坐标系。
+  const rect=canvas.getBoundingClientRect(),dpr=Math.min(3,window.devicePixelRatio||1);
+  if(canvas.width!==Math.max(1,Math.round(rect.width*dpr))||canvas.height!==Math.max(1,Math.round(rect.height*dpr))) resize();
+  draw();present();requestAnimationFrame(frame);
+}
+gaps=levels[0].centers.map(center=>({center:{...center},done:false,points:null}));
+refreshShape();updateTargets();renderRecords();
+resize();updateHUD();requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
