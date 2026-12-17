@@ -120,7 +120,9 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
     outcome = "received";
     return { response, data };
   } catch (error) {
-    if (error instanceof ResponsesProtocolError) outcome = "protocol_error";
+    if (error instanceof ResponsesProtocolError) {
+      outcome = error.code === "stream_idle_timeout" ? "idle_timeout" : "protocol_error";
+    }
     if (error?.name === "TimeoutError") outcome = "timeout";
     if (error?.name === "AbortError") outcome = "aborted";
     throw error;

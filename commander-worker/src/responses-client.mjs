@@ -2,18 +2,20 @@ const defaultLimits = Object.freeze({
   maxBodyBytes: 2 * 1024 * 1024,
   maxOutputTextBytes: 64 * 1024,
   maxEvents: 4096,
+  idleTimeoutMs: null,
 });
 const absoluteLimits = Object.freeze({
   maxBodyBytes: 8 * 1024 * 1024,
   maxOutputTextBytes: 512 * 1024,
   maxEvents: 32768,
+  idleTimeoutMs: 300_000,
 });
 const encoder = new TextEncoder();
 
 const protocolCodes = new Set([
   "invalid_response", "invalid_response_json", "invalid_utf8", "response_too_large",
   "output_too_large", "too_many_events", "stream_truncated", "response_failed",
-  "response_refused", "unsupported_output", "incomplete_output", "missing_body",
+  "response_refused", "unsupported_output", "incomplete_output", "missing_body", "stream_idle_timeout",
 ]);
 
 export class ResponsesProtocolError extends Error {
@@ -131,6 +133,17 @@ export async function readResponsesCompletion(response, signal, diagnostics) {
   let terminal = null;
   let rejectAbort;
   const aborted = new Promise((_, reject) => { rejectAbort = reject; });
+  let idleTimer = null;
+  let rejectIdle;
+  const idle = limits.idleTimeoutMs === null ? null : new Promise((_, reject) => { rejectIdle = reject; });
+  function armIdleTimer() {
+    if (!idle) return;
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      rejectIdle(new ResponsesProtocolError("stream_idle_timeout"));
+      void reader.cancel().catch(() => {});
+    }, limits.idleTimeoutMs);
+  }
   const onAbort = () => {
     rejectAbort(abortError(signal));
     void reader.cancel().catch(() => {});
@@ -192,8 +205,11 @@ export async function readResponsesCompletion(response, signal, diagnostics) {
   try {
     if (signal?.aborted) throw abortError(signal);
     signal?.addEventListener("abort", onAbort, { once: true });
+    armIdleTimer();
     for (;;) {
-      const chunk = await Promise.race([reader.read(), aborted]);
+      const pending = [reader.read(), aborted];
+      if (idle) pending.push(idle);
+      const chunk = await Promise.race(pending);
       if (signal?.aborted) throw abortError(signal);
       if (chunk.done) {
         const tail = decode(undefined, true);
@@ -204,6 +220,7 @@ export async function readResponsesCompletion(response, signal, diagnostics) {
         if (!terminal) throw new ResponsesProtocolError("stream_truncated");
         return terminal;
       }
+      armIdleTimer();
       totalBytes += chunk.value.byteLength;
       if (totalBytes > limits.maxBodyBytes) throw new ResponsesProtocolError("response_too_large");
       if (diagnostics?.metrics) {
@@ -223,6 +240,7 @@ export async function readResponsesCompletion(response, signal, diagnostics) {
       }
     }
   } finally {
+    if (idleTimer !== null) clearTimeout(idleTimer);
     signal?.removeEventListener("abort", onAbort);
     try { await reader.cancel(); } catch { /* Parsing already owns the safe error. */ }
     reader.releaseLock();

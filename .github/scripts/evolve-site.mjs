@@ -1,7 +1,9 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fetchModelCompletion, fetchResponsesCompletion } from "../../commander-worker/src/model-usage.mjs";
 import { ResponsesProtocolError } from "../../commander-worker/src/responses-client.mjs";
 import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "../../commander-worker/src/chat-models.mjs";
@@ -18,14 +20,22 @@ const siteResponseLimits = Object.freeze({
   maxBodyBytes: 8 * 1024 * 1024,
   maxOutputTextBytes: 512 * 1024,
   maxEvents: 32768,
+  idleTimeoutMs: 180_000,
 });
-const siteStreamLimitErrors = new Set(["too_many_events", "response_too_large", "output_too_large"]);
+const siteStreamLimitErrors = new Set(["too_many_events", "response_too_large", "output_too_large", "stream_idle_timeout"]);
+const newGameMaximumBatchContextBytes = 256 * 1024;
+const newGameMilestones = Object.freeze([
+  "阶段 1：只实现可运行的游戏骨架和核心循环。创建目标游戏文件，完成开始、进行中、暂停/重开、结束状态与第 1 关的真实玩法；不要改首页，不要写占位按钮。",
+  "阶段 2：在现有目标游戏文件上补齐用户要求的完整玩法、关卡递进、计分、存档与结果和重玩流程；不适用的功能不要强加。保留已经可运行的核心玩法。",
+  "阶段 3：在现有目标游戏文件上完善交互与表现。补齐鼠标/触屏 pointer 事件、窄屏布局、Canvas 特效、WebAudio 用户手势启用和静音降级；修复状态切换与输入卡死风险。",
+  "阶段 4：只做集成和收尾。把新游戏入口加入 index.html，检查相对路径、已有导航、键盘/触屏可用性和脚本语法；不要修改其他游戏。",
+]);
 // One cap for the whole workflow run, including planning and repair calls.
 const taskModelBudget = Object.freeze({ calls: 24, promptTokens: 250_000, completionTokens: 48_000 });
 const editableRoots = new Set(["games", "css", "js"]);
 const systemPrompt = [
   "你维护 Midnight Arcade 静态游戏站。只能修改 index.html、games/、css/ 和 js/ 内的公开站点文件。",
-  "新增游戏必须同时更新首页入口。保留现有页面风格、链接、触屏操作和无关功能。",
+  "新增游戏在最终集成阶段必须更新首页入口；分阶段执行时只完成当前阶段允许的目标。保留现有页面风格、链接、触屏操作和无关功能。",
   "按用户要求返回一个完整 JSON 对象，包含一行中文 summary 和 files 对象。只列出本次确实需要变更的文件。",
   "已有文件的局部修改必须返回 [{\"before\":\"原文\",\"after\":\"替换后\"}]。before 从文件原样复制，含空格和换行，在原文件中只能出现一次。",
   "同一文件可用多条片段，各自匹配原文件且互不重叠。插入内容时以稳定原文作锚点，删除片段时 after 设为空字符串。",
@@ -116,6 +126,23 @@ export function isBroadSiteRequest(prompt) {
   const broadAction = new RegExp("(?:全面|整体|统一视觉)?(?:升级|改造|优化|重构|翻新|检查|审查|梳理).{0,12}" + scope +
     "|" + scope + ".{0,12}(?:全面升级|整体升级|升级|改造|优化|重构|翻新|检查|审查|梳理|统一视觉)", "u");
   return value.split(/[。！？；\n]+/u).some((clause) => !negatesScope.test(clause) && broadAction.test(clause));
+}
+
+export function classifySiteTask(prompt) {
+  const value = String(prompt ?? "");
+  const createsGame = value.split(/[。！？；\n]+/u).some((clause) =>
+    !/(?:不要|无需|禁止|不必|别).{0,12}(?:新增|新建|创建|制作|开发|加入)/u.test(clause) &&
+    /(?:新增|新建|创建|制作|开发)\s*[^。！？；\n]{0,32}(?:小游戏|游戏)(?!入口|卡片|链接|按钮)/u.test(clause));
+  // Check this before broad-site wording: a new-game prompt often says that all
+  // graphics should use Canvas, which must not turn it into a whole-site job.
+  if (createsGame) return "new_game";
+  if (isBroadSiteRequest(value)) return "site_wide";
+  return "targeted";
+}
+
+function explicitNewGamePath(prompt) {
+  const match = String(prompt ?? "").match(/(?:^|[^A-Za-z0-9_])((?:games)\/[A-Za-z0-9][A-Za-z0-9._-]*\.html)(?:$|[^A-Za-z0-9_.-])/u);
+  return match?.[1] ?? null;
 }
 
 function findJsonObjectEnd(text, start) {
@@ -297,22 +324,24 @@ function targetBatches(targets, catalog) {
   return batches;
 }
 
-function batchSource(siteDir, batch, catalog, sourceContents, paths, prompt) {
+function batchSource(siteDir, batch, catalog, sourceContents, paths, prompt,
+  contextLimit = maximumBatchContextBytes, includeReferences = true) {
   const entries = new Map(catalog.map((entry) => [entry.path, entry]));
   const writable = new Set(batch);
-  const newFiles = batch.filter((name) => !entries.has(name));
-  const readonly = new Set(batch.flatMap((name) => entries.get(name)?.references ?? [])
+  const newFiles = batch.filter((name) => !sourceContents.has(name));
+  const readonly = new Set((includeReferences ? batch.flatMap((name) => entries.get(name)?.references ?? []) : [])
     .filter((name) => !writable.has(name)));
   const files = Object.create(null);
   let totalBytes = 0;
-  for (const name of [...batch.filter((entry) => entries.has(entry)), ...readonly]) {
+  for (const name of [...batch, ...readonly]) {
     const entry = entries.get(name);
     const content = sourceContents.get(name);
-    if (!entry || typeof content !== "string") {
+    if (typeof content !== "string") {
+      if (!entry) continue;
       throw new Error("Selected site source is too large to safely include: " + name + ".");
     }
     totalBytes += Buffer.byteLength(content);
-    if (totalBytes > maximumBatchContextBytes) {
+    if (totalBytes > contextLimit) {
       throw new Error("Site batch context is too large. Split the request into smaller changes.");
     }
     files[name] = content;
@@ -362,6 +391,134 @@ async function getBatchedSitePlan(modelConfig, budget, prompt, context) {
   return { summary: summaries.join("；").slice(0, 120), files };
 }
 
+function applyBuiltChanges(changes) {
+  for (const [rel, { target, original, next }] of changes) {
+    if (original === next) continue;
+    if (next === null) fs.unlinkSync(target);
+    else {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, next, "utf8");
+    }
+  }
+}
+
+function requireNewGameMilestone(plan, gamePath, index) {
+  if (!isObject(plan.files)) throw new Error("New game milestone returned no files.");
+  if (Object.hasOwn(plan.files, gamePath) && plan.files[gamePath] === null) {
+    throw new Error("New game milestones cannot delete " + gamePath + ".");
+  }
+  if (index < newGameMilestones.length - 1) {
+    const value = plan.files[gamePath];
+    if (value === null || (typeof value !== "string" && !Array.isArray(value))) {
+      throw new Error("New game milestone " + (index + 1) + " did not provide a safe update for " + gamePath + ".");
+    }
+  }
+  if (index === newGameMilestones.length - 1 &&
+      (!Object.hasOwn(plan.files, "index.html") || plan.files["index.html"] === null)) {
+    throw new Error("The final new game milestone did not provide an index.html entry update.");
+  }
+}
+
+function validateMilestone(siteDir, baselineDir) {
+  const validator = path.join(path.dirname(fileURLToPath(import.meta.url)), "validate-site.py");
+  const interpreters = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  let result = null;
+  for (const interpreter of interpreters) {
+    result = spawnSync(interpreter, [validator, baselineDir, siteDir], { encoding: "utf8" });
+    if (!result.error) break;
+  }
+  if (!result || result.error || result.status !== 0) {
+    const detail = String(result?.stderr || result?.stdout || "").trim().split(/\r?\n/).slice(-4).join(" ");
+    throw new Error("Milestone site validation failed" + (detail ? ": " + detail : "."));
+  }
+}
+
+async function evolveNewGame(modelConfig, budget, prompt, context) {
+  let gamePath = explicitNewGamePath(prompt);
+  if (!gamePath) {
+    const targets = await selectBatchTargets(modelConfig, budget,
+      prompt + '\n只为新增游戏选择一个尚不存在的 games/*.html 路径；不要列出任何现有文件，首页入口由最终阶段单独处理。',
+      context.catalog, context.paths, context.siteDir);
+    if (targets.length !== 1) throw new Error("The new game planner must select exactly one new game page.");
+    gamePath = targets[0];
+  }
+  if (!gamePath || !/^games\/[A-Za-z0-9][A-Za-z0-9._-]*\.html$/u.test(gamePath)) {
+    throw new Error("New game planner must select a new page such as games/shadow-tailor.html.");
+  }
+  const siteTarget = fileTarget(context.siteDir, gamePath);
+  if (siteTarget.exists) throw new Error("New game target already exists; refusing to overwrite " + gamePath + ".");
+  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), "midnight-arcade-new-game-"));
+  try {
+    fs.cpSync(context.siteDir, stagingDir, { recursive: true });
+    const workingContents = new Map(context.sourceContents);
+    const catalog = [...context.catalog];
+    const paths = [...context.paths];
+    const summaries = [];
+    for (let index = 0; index < newGameMilestones.length; index++) {
+      const baselineDir = fs.mkdtempSync(path.join(os.tmpdir(), "midnight-arcade-milestone-"));
+      try {
+        fs.cpSync(stagingDir, baselineDir, { recursive: true });
+        const targets = index === newGameMilestones.length - 1 ? [gamePath, "index.html"] : [gamePath];
+        const phasePrompt = [
+        newGameMilestones[index],
+        "用户原始需求：", prompt,
+        "本阶段只允许修改：", JSON.stringify(targets),
+        "前面阶段已经完成并保存在隔离临时站点中；必须在现有代码上增量修改，不要重写或删除已经可用的玩法。",
+          "当前目标游戏页面：", gamePath,
+        ].join("\n");
+        const batchPrompt = batchSource(stagingDir, targets, catalog, workingContents, paths, phasePrompt,
+          newGameMaximumBatchContextBytes, false);
+        let plan = await getSitePlan(modelConfig, budget, batchPrompt, true);
+        validateBatchPaths(plan, stagingDir, new Set(targets));
+        ({ plan } = await repairSiteFragments(modelConfig, budget, phasePrompt, plan, stagingDir, new Set()));
+        requireNewGameMilestone(plan, gamePath, index);
+        const built = buildChanges(stagingDir, plan, new Set());
+        applyBuiltChanges(built.changes);
+        validateMilestone(stagingDir, baselineDir);
+        for (const [name] of Object.entries(plan.files)) {
+          const target = fileTarget(stagingDir, name);
+          const next = built.changes.get(target.rel)?.next;
+          if (next === null) workingContents.delete(target.rel);
+          else if (typeof next === "string") workingContents.set(target.rel, next);
+          if (!catalog.some((entry) => entry.path === target.rel)) {
+            const content = workingContents.get(target.rel);
+            if (typeof content === "string") catalog.push({ path: target.rel, bytes: Buffer.byteLength(content), references: [] });
+            if (!paths.includes(target.rel)) paths.push(target.rel);
+          } else if (typeof next === "string") {
+            const entry = catalog.find((item) => item.path === target.rel);
+            entry.bytes = Buffer.byteLength(next);
+          }
+        }
+        if (index === 0 && !fs.existsSync(path.join(stagingDir, gamePath))) {
+          throw new Error("The first game milestone did not create its requested game file.");
+        }
+        if (typeof plan.summary === "string" && plan.summary.trim()) summaries.push(plan.summary.trim());
+        console.log("Site milestone complete", { milestone: index + 1, total: newGameMilestones.length });
+      } finally {
+        fs.rmSync(baselineDir, { recursive: true, force: true });
+      }
+    }
+    const generatedGame = path.join(stagingDir, gamePath);
+    if (!fs.existsSync(generatedGame) || !fs.statSync(generatedGame).isFile() || fs.statSync(generatedGame).size === 0) {
+      throw new Error("The staged game is missing or empty; no site files were changed.");
+    }
+    if (!fs.readFileSync(path.join(stagingDir, "index.html"), "utf8").includes(gamePath)) {
+      throw new Error("The final milestone did not add the new game entry; no site files were changed.");
+    }
+    validateMilestone(stagingDir, context.siteDir);
+    for (const rel of [gamePath, "index.html"]) {
+      const source = path.join(stagingDir, rel);
+      const destination = path.join(context.siteDir, rel);
+      if (!fs.existsSync(source)) continue;
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.copyFileSync(source, destination);
+    }
+    return summaries.join("；").slice(0, 120) || "完成新游戏分阶段实现";
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
 function validateBatchPaths(plan, siteDir, allowedPaths) {
   const seen = new Set();
   for (const name of Object.keys(plan.files)) {
@@ -408,8 +565,7 @@ async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget)
   };
   const requestIndex = ++budget.calls;
   budget.reservedPromptTokens += estimatedPromptTokens;
-  const minimumTimeoutMs = modelConfig.id === "astra" || modelConfig.id === "astra63"
-    ? 360_000 : modelConfig.id === "deepseek" ? 120_000 : 300_000;
+  const minimumTimeoutMs = modelConfig.api === "responses" ? 900_000 : 120_000;
   const signal = AbortSignal.timeout(Math.max(modelConfig.timeoutMs, minimumTimeoutMs));
   try {
     const result = await call("evolve", modelConfig.model, endpoint, {
@@ -700,7 +856,11 @@ export async function evolveSite({ siteDir, prompt, modelId, env = {}, apiKey, t
       "【因上下文限制未提供源码的文件】", JSON.stringify(omitted),
       "【用户指令】", prompt,
     ].join("\n");
-    const batched = omitted.length > 0 || isBroadSiteRequest(prompt);
+    const taskMode = classifySiteTask(prompt);
+    if (taskMode === "new_game") {
+      return await evolveNewGame(modelConfig, budget, prompt, context);
+    }
+    const batched = omitted.length > 0 || taskMode === "site_wide";
     const plan = batched
       ? await getBatchedSitePlan(modelConfig, budget, prompt, context)
       : await getSitePlan(modelConfig, budget, userPrompt);

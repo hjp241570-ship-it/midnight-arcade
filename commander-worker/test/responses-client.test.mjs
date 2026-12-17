@@ -37,6 +37,30 @@ function stream(events, { chunkSize = 70000, crlf = false, multiline = false, fi
   }), { headers: { "Content-Type": contentType } });
 }
 
+function delayedStream(chunks, { delayMs = 0, contentType = "text/event-stream; charset=utf-8", onCancel } = {}) {
+  let index = 0;
+  let cancelled = false;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  return new Response(new ReadableStream({
+    async pull(controller) {
+      if (cancelled) return;
+      if (index >= chunks.length) {
+        controller.close();
+        return;
+      }
+      const waitMs = typeof delayMs === "function" ? delayMs(index) : delayMs;
+      if (waitMs) await wait(waitMs);
+      if (cancelled) return;
+      controller.enqueue(typeof chunks[index] === "string" ? encoder.encode(chunks[index]) : chunks[index]);
+      index++;
+    },
+    cancel() {
+      cancelled = true;
+      onCancel?.();
+    },
+  }), { headers: { "Content-Type": contentType } });
+}
+
 function protocol(code) {
   return (error) => error instanceof ResponsesProtocolError && error.code === code && error.message === code;
 }
@@ -153,6 +177,45 @@ test("reader is cancelled promptly after terminal completion even if stream rema
   assert.equal(data.choices[0].finish_reason, "stop");
   assert.equal(cancelled, 1);
   assert.equal(response.body.locked, false);
+});
+
+test("opt-in idle timeout resets for each arriving chunk and is cleared after completion", async () => {
+  const created = 'event: response.created\ndata: {"type":"response.created","response":{"status":"in_progress"}}\n\n';
+  const completedEvent = "event: response.completed\ndata: " + JSON.stringify({
+    type: "response.completed", response: completed(),
+  }) + "\n\n";
+  let cancelled = 0;
+  const data = await readResponsesCompletion(delayedStream([created, completedEvent], {
+    delayMs: 5, onCancel: () => cancelled++,
+  }), undefined, { limits: { idleTimeoutMs: 30 } });
+  assert.equal(data.choices[0].finish_reason, "stop");
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  assert.equal(cancelled, 1);
+});
+
+test("opt-in idle timeout aborts a stalled SSE stream and releases the reader", async () => {
+  let cancelled = 0;
+  const response = delayedStream([
+    'event: response.created\ndata: {"type":"response.created","response":{"status":"in_progress"}}\n\n',
+    'event: response.completed\ndata: ' + JSON.stringify({ type: "response.completed", response: completed() }) + "\n\n",
+  ], { delayMs: (index) => index === 0 ? 1 : 60, onCancel: () => cancelled++ });
+  await assert.rejects(readResponsesCompletion(response, undefined, { limits: { idleTimeoutMs: 15 } }),
+    protocol("stream_idle_timeout"));
+  assert.equal(response.body.locked, false);
+  assert.equal(cancelled, 1);
+});
+
+test("opt-in idle timeout applies to buffered JSON bodies and external abort still wins", async () => {
+  const body = JSON.stringify(completed());
+  await assert.rejects(readResponsesCompletion(delayedStream([body.slice(0, 20), body.slice(20)], {
+    delayMs: (index) => index === 0 ? 1 : 60, contentType: "application/json",
+  }), undefined, { limits: { idleTimeoutMs: 15 } }), protocol("stream_idle_timeout"));
+
+  const controller = new AbortController();
+  const response = delayedStream([body], { delayMs: 60, contentType: "application/json" });
+  const promise = readResponsesCompletion(response, controller.signal, { limits: { idleTimeoutMs: 100 } });
+  setTimeout(() => controller.abort(new DOMException("fixture abort", "AbortError")), 15);
+  await assert.rejects(promise, (error) => error.name === "AbortError");
 });
 
 test("malformed JSON and invalid UTF-8 yield bounded protocol errors", async () => {
@@ -375,4 +438,33 @@ test("protocol failure and fetch timeout or abort produce safe telemetry outcome
   await assert.rejects(call(), (error) => error.name === "AbortError");
   assert.deepEqual(events.map((entry) => entry.outcome), ["protocol_error", "timeout", "aborted"]);
   assert.doesNotMatch(JSON.stringify(events), /private|fixture/);
+});
+
+test("idle stream failures have a safe telemetry outcome", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (entry) => events.push(entry));
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ start() {} }), {
+    headers: { "Content-Type": "text/event-stream" },
+  }));
+  await assert.rejects(fetchResponsesCompletion("evolve", "gpt-6-astra", "https://fixture.invalid", {
+    signal: AbortSignal.timeout(1000),
+  }, { responseLimits: { idleTimeoutMs: 10 } }), protocol("stream_idle_timeout"));
+  const eventEntry = JSON.parse(events[0]);
+  assert.equal(eventEntry.outcome, "idle_timeout");
+  assert.equal(eventEntry.response_model, null);
+});
+
+test("Telegram ignores an evolve-only idle timeout override", async (t) => {
+  const events = [];
+  t.mock.method(console, "log", (entry) => events.push(entry));
+  const first = 'event: response.created\ndata: {"type":"response.created","response":{"status":"in_progress"}}\n\n';
+  const second = 'event: response.completed\ndata: ' + JSON.stringify({ type: "response.completed", response: completed() }) + "\n\n";
+  t.mock.method(globalThis, "fetch", async () => delayedStream([first, second], {
+    delayMs: (index) => index === 0 ? 0 : 40,
+  }));
+  const result = await fetchResponsesCompletion("telegram", "gpt-6.1-sol", "https://fixture.invalid", {}, {
+    responseLimits: { idleTimeoutMs: 5 },
+  });
+  assert.equal(result.data.choices[0].finish_reason, "stop");
+  assert.equal(events[0].outcome, "received");
 });

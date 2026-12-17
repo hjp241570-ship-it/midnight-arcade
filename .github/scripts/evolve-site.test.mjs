@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { evolveSite, isBroadSiteRequest } from "./evolve-site.mjs";
+import { evolveSite, isBroadSiteRequest, classifySiteTask } from "./evolve-site.mjs";
 
 const original = "<html><title>旧标题</title><p>测试段落</p></html>";
 
@@ -111,21 +111,73 @@ test("whole-site detection requires explicit scope and ignores incidental or neg
   }
 });
 
+test("new game classification outranks incidental whole-site wording", () => {
+  assert.equal(classifySiteTask("新增游戏；所有游戏图形由 Canvas 绘制"), "new_game");
+  assert.equal(classifySiteTask("新增游戏入口，全面升级首页文案"), "targeted");
+  assert.equal(classifySiteTask("全面升级所有游戏"), "site_wide");
+  assert.equal(classifySiteTask("只改赛车游戏，不要对全站改造"), "targeted");
+});
+
+test("new game tasks fail closed for missing or existing destination paths", async (t) => {
+  const missing = setup(t, [responsesScope(["index.html"])], { modelId: "astra" });
+  await assert.rejects(missing.run("新增一款完整 HTML5 游戏", "astra"), /must select a new page/);
+  assert.equal(missing.requests.length, 1);
+
+  const collision = setup(t, [], { modelId: "astra" });
+  fs.writeFileSync(collision.path("games/existing.html"), "<html>KEEP</html>", "utf8");
+  await assert.rejects(collision.run("新增游戏 games/existing.html", "astra"), /already exists/);
+  assert.equal(collision.read("games/existing.html"), "<html>KEEP</html>");
+  assert.equal(collision.requests.length, 0);
+});
+
+test("a failed new game milestone never changes the isolated site snapshot", async (t) => {
+  const f = setup(t, [responsesPlan({
+    "games/shadow-tailor.html": '<!doctype html><html><body><main id="bad">broken<script>function (</script></main></body></html>',
+  }, "invalid first milestone", "gpt-6-astra")], { modelId: "astra" });
+  const baseline = f.read("index.html");
+  await assert.rejects(f.run("新增游戏 games/shadow-tailor.html", "astra"), /Milestone site validation failed/);
+  assert.equal(f.read("index.html"), baseline);
+  assert.equal(fs.existsSync(f.path("games/shadow-tailor.html")), false);
+});
+
+test("a later game milestone cannot change an unrelated game", async (t) => {
+  const f = setup(t, [
+    responsesPlan({ "games/shadow-tailor.html": '<!doctype html><html><body>NEW</body></html>' }, "one", "gpt-6-astra"),
+    responsesPlan({
+      "games/shadow-tailor.html": [{ before: "NEW", after: "NEW TWO" }],
+      "games/old.html": "<html>NOT ALLOWED</html>",
+    }, "two", "gpt-6-astra"),
+  ], { modelId: "astra" });
+  fs.writeFileSync(f.path("games/unrelated.html"), "<html>KEEP</html>", "utf8");
+  const baseline = f.read("index.html");
+  await assert.rejects(f.run("新增游戏 games/shadow-tailor.html", "astra"), /outside its planned batch/);
+  assert.equal(f.read("index.html"), baseline);
+  assert.equal(f.read("games/unrelated.html"), "<html>KEEP</html>");
+  assert.equal(fs.existsSync(f.path("games/shadow-tailor.html")), false);
+});
+
 test("a new game request mentioning all game graphics selects only relevant files", async (t) => {
-  const game = "<main><canvas id=\"game\"></canvas></main>";
-  const f = setup(t, [responsesScope(["index.html", "games/shadow-tailor.html"]), responsesPlan({
+  const stage1 = '<!doctype html><html><body><main id="stage1">STAGE1_MARKER</main><script>const milestone = "stage-one";</script></body></html>';
+  const f = setup(t, [responsesPlan({
+    "games/shadow-tailor.html": stage1,
+  }, "建立骨架", "gpt-6-astra"), responsesPlan({
+    "games/shadow-tailor.html": [{ before: "STAGE1_MARKER", after: "STAGE1_MARKER STAGE2" }],
+  }, "补齐玩法", "gpt-6-astra"), responsesPlan({
+    "games/shadow-tailor.html": [{ before: "STAGE1_MARKER STAGE2", after: "STAGE1_MARKER STAGE2 STAGE3" }],
+  }, "完善交互", "gpt-6-astra"), responsesPlan({
     "index.html": [{ before: "<p>测试段落</p>", after: '<a href="games/shadow-tailor.html">影子裁缝铺</a>' }],
-    "games/shadow-tailor.html": game,
-  })], { modelId: "astra" });
+  }, "加入入口", "gpt-6-astra")], { modelId: "astra" });
   for (let index = 0; index < 11; index++) {
     fs.writeFileSync(f.path(`games/unrelated-${index}.html`), `UNRELATED_${index}_` + "x".repeat(12 * 1024), "utf8");
   }
-  await f.run("在网站新增一款游戏；所有游戏图形均由 Canvas 程序绘制。", "astra");
-  assert.equal(f.requests.length, 2);
-  const batchPrompt = f.requests[1].input[0].content;
-  assert.match(batchPrompt, /本批允许修改的文件/);
-  assert.doesNotMatch(batchPrompt, /UNRELATED_/);
-  assert.equal(f.read("games/shadow-tailor.html"), game);
+  await f.run("在网站新增一款游戏 games/shadow-tailor.html；所有游戏图形均由 Canvas 程序绘制。", "astra");
+  assert.equal(f.requests.length, 4);
+  assert.match(f.requests[0].input[0].content, /阶段 1/);
+  assert.match(f.requests[1].input[0].content, /STAGE1_MARKER/);
+  assert.match(f.requests[2].input[0].content, /STAGE1_MARKER STAGE2/);
+  assert.match(f.requests[3].input[0].content, /index\.html/);
+  assert.doesNotMatch(f.requests[0].input[0].content, /UNRELATED_/);
+  assert.match(f.read("games/shadow-tailor.html"), /STAGE1_MARKER STAGE2 STAGE3/);
   assert.match(f.read("index.html"), /games\/shadow-tailor\.html/);
 });
 
@@ -160,7 +212,7 @@ test("every allowlisted Jarvis model is routed consistently for site edits", asy
         "index.html": [{ before: "旧标题", after: modelId }],
       }, "更新网站", model)], { modelId });
       await f.run("更新首页标题");
-      assert.deepEqual(timeouts, [modelId === "sol" ? 300_000 : 360_000]);
+      assert.deepEqual(timeouts, [900_000]);
       assert.equal(String(f.requests[0].model), model);
       assert.equal(f.requests[0].stream, true);
       assert.equal(f.requests[0].store, false);
