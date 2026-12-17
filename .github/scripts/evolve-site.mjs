@@ -108,8 +108,14 @@ function sourcePath(value) {
   return typeof value === "string" && /\.(html|css|js|mjs|md|json|svg)$/i.test(value);
 }
 
-function isBroadSiteRequest(prompt) {
-  return /全站|所有|全部|逐个|每款|每个游戏|各游戏/u.test(prompt);
+export function isBroadSiteRequest(prompt) {
+  const value = String(prompt ?? "");
+  const scope = "(?:全站|整站|整个网站|网站整体|(?:所有|全部|逐个|每款|每个|各个?)(?:内置)?(?:小游戏|游戏|页面))";
+  const negatesScope = new RegExp("(?:不|别|不要|无需|禁止|避免|仅限).{0,10}" + scope + "|" +
+    scope + ".{0,8}(?:不|别|不要|无需|禁止|避免)", "u");
+  const broadAction = new RegExp("(?:全面|整体|统一视觉)?(?:升级|改造|优化|重构|翻新|检查|审查|梳理).{0,12}" + scope +
+    "|" + scope + ".{0,12}(?:全面升级|整体升级|升级|改造|优化|重构|翻新|检查|审查|梳理|统一视觉)", "u");
+  return value.split(/[。！？；\n]+/u).some((clause) => !negatesScope.test(clause) && broadAction.test(clause));
 }
 
 function findJsonObjectEnd(text, start) {

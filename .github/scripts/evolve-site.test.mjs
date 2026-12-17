@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { evolveSite } from "./evolve-site.mjs";
+import { evolveSite, isBroadSiteRequest } from "./evolve-site.mjs";
 
 const original = "<html><title>旧标题</title><p>测试段落</p></html>";
 
@@ -57,6 +57,12 @@ function responsesPlan(files, summary = "更新游戏站", model = "gpt-6.1-sol"
   ], usage: { input_tokens: 42, output_tokens: 18, input_tokens_details: { cached_tokens: 10 } } });
 }
 
+function responsesScope(paths, model = "gpt-6-astra") {
+  return Response.json({ status: "completed", model, output: [
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ files: paths }) }] },
+  ] });
+}
+
 function responsesPlanWithManyEvents(files, model = "gpt-6-astra", eventCount = 5000) {
   const completedResponse = {
     status: "completed", model,
@@ -89,6 +95,38 @@ test("a small edit uses original anchors and can be combined with creating and d
   assert.equal(f.read("index.html"), '<html><title>新标题</title><a href="games/new.html">新游戏</a></html>');
   assert.equal(f.read("games/new.html"), "<html>新游戏</html>");
   assert.equal(fs.existsSync(f.path("games/old.html")), false);
+});
+
+test("whole-site detection requires explicit scope and ignores incidental or negated terms", () => {
+  for (const prompt of ["全面升级所有游戏", "全站统一视觉升级", "全面升级全站", "检查所有内置游戏",
+    "不做全站改造；全面升级所有游戏"]) {
+    assert.equal(isBroadSiteRequest(prompt), true, prompt);
+  }
+  for (const prompt of [
+    "新增游戏；所有游戏图形由 Canvas 绘制",
+    "只改这个游戏的页面，不要对全站改造",
+    "为一款游戏调整样式",
+  ]) {
+    assert.equal(isBroadSiteRequest(prompt), false, prompt);
+  }
+});
+
+test("a new game request mentioning all game graphics selects only relevant files", async (t) => {
+  const game = "<main><canvas id=\"game\"></canvas></main>";
+  const f = setup(t, [responsesScope(["index.html", "games/shadow-tailor.html"]), responsesPlan({
+    "index.html": [{ before: "<p>测试段落</p>", after: '<a href="games/shadow-tailor.html">影子裁缝铺</a>' }],
+    "games/shadow-tailor.html": game,
+  })], { modelId: "astra" });
+  for (let index = 0; index < 11; index++) {
+    fs.writeFileSync(f.path(`games/unrelated-${index}.html`), `UNRELATED_${index}_` + "x".repeat(12 * 1024), "utf8");
+  }
+  await f.run("在网站新增一款游戏；所有游戏图形均由 Canvas 程序绘制。", "astra");
+  assert.equal(f.requests.length, 2);
+  const batchPrompt = f.requests[1].input[0].content;
+  assert.match(batchPrompt, /本批允许修改的文件/);
+  assert.doesNotMatch(batchPrompt, /UNRELATED_/);
+  assert.equal(f.read("games/shadow-tailor.html"), game);
+  assert.match(f.read("index.html"), /games\/shadow-tailor\.html/);
 });
 
 test("a complete whole-file rewrite remains supported", async (t) => {
