@@ -113,7 +113,10 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
       return { response, data: null };
     }
     outcome = "invalid_response";
-    data = await readResponsesCompletion(response, init?.signal, { metrics, startedAt: started });
+    data = await readResponsesCompletion(response, init?.signal, {
+      metrics, startedAt: started,
+      limits: source === "evolve" ? context.responseLimits : undefined,
+    });
     outcome = "received";
     return { response, data };
   } catch (error) {

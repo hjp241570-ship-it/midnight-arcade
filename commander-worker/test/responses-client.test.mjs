@@ -176,6 +176,28 @@ test("too many SSE events cannot keep the parser busy indefinitely", async () =>
     protocol("too_many_events"));
 });
 
+test("large site edit streams get an opt-in larger budget while Telegram retains defaults", async (t) => {
+  const logs = [];
+  t.mock.method(console, "log", (entry) => logs.push(entry));
+  const text = "x".repeat(96 * 1024);
+  const events = [
+    event("response.in_progress", { padding: "p".repeat(2 * 1024 * 1024) }),
+    ...Array.from({ length: 5000 }, () => event("response.in_progress")),
+    event("response.output_text.delta", { delta: text }),
+    event("response.completed", { response: completed(undefined, { output: [] }) }),
+  ];
+  t.mock.method(globalThis, "fetch", async () => stream(events));
+  const limits = { maxBodyBytes: 4 * 1024 * 1024, maxOutputTextBytes: 128 * 1024, maxEvents: 6000 };
+  const result = await fetchResponsesCompletion("evolve", "gpt-6-astra", "https://fixture.invalid", {}, {
+    responseLimits: limits,
+  });
+  assert.equal(result.data.choices[0].message.content.length, text.length);
+  await assert.rejects(fetchResponsesCompletion("telegram", "gpt-6-astra", "https://fixture.invalid", {}, {
+    responseLimits: limits,
+  }), protocol("response_too_large"));
+  assert.equal(logs.length, 2);
+});
+
 test("abort and timeout interrupt a stalled body and release its reader", async () => {
   for (const name of ["AbortError", "TimeoutError"]) {
     const controller = new AbortController();

@@ -57,6 +57,23 @@ function responsesPlan(files, summary = "更新游戏站", model = "gpt-6.1-sol"
   ], usage: { input_tokens: 42, output_tokens: 18, input_tokens_details: { cached_tokens: 10 } } });
 }
 
+function responsesPlanWithManyEvents(files, model = "gpt-6-astra", eventCount = 5000) {
+  const completedResponse = {
+    status: "completed", model,
+    output: [{ type: "message", role: "assistant", status: "completed", content: [
+      { type: "output_text", text: JSON.stringify({ summary: "更新网站", files }) },
+    ] }],
+    usage: { input_tokens: 42, output_tokens: 18 },
+  };
+  const lifecycle = 'event: response.in_progress\ndata: {"type":"response.in_progress"}\n\n';
+  const terminal = "event: response.completed\ndata: " + JSON.stringify({
+    type: "response.completed", response: completedResponse,
+  }) + "\n\n";
+  return new Response(lifecycle.repeat(eventCount) + terminal, {
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
 test("a small edit uses original anchors and can be combined with creating and deleting files", async (t) => {
   const f = setup(t, [response({
     "index.html": [
@@ -105,13 +122,32 @@ test("every allowlisted Jarvis model is routed consistently for site edits", asy
         "index.html": [{ before: "旧标题", after: modelId }],
       }, "更新网站", model)], { modelId });
       await f.run("更新首页标题");
-      assert.deepEqual(timeouts, [300_000]);
+      assert.deepEqual(timeouts, [modelId === "sol" ? 300_000 : 360_000]);
       assert.equal(String(f.requests[0].model), model);
       assert.equal(f.requests[0].stream, true);
       assert.equal(f.requests[0].store, false);
       assert.equal(f.requests[0].text.format.type, "json_object");
     });
   }
+});
+
+test("site edit Responses calls accept a large but bounded SSE event stream", async (t) => {
+  const f = setup(t, [responsesPlanWithManyEvents({
+    "index.html": [{ before: "旧标题", after: "Astra 标题" }],
+  })], { modelId: "astra" });
+  await f.run("更新首页标题");
+  assert.equal(f.read("index.html"), original.replace("旧标题", "Astra 标题"));
+});
+
+test("a stream beyond the site safety cap fails clearly without retrying or writing files", async (t) => {
+  const lifecycle = 'event: response.in_progress\ndata: {"type":"response.in_progress"}\n\n';
+  const tooManyEvents = new Response(lifecycle.repeat(32769), {
+    headers: { "Content-Type": "text/event-stream" },
+  });
+  const f = setup(t, [tooManyEvents], { modelId: "astra" });
+  await assert.rejects(f.run("更新首页标题"), /safety limit \(too_many_events\); no files were written/);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.read("index.html"), original);
 });
 
 test("DeepSeek site edits keep the existing 120 second timeout", async (t) => {

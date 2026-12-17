@@ -3,6 +3,7 @@ import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { fetchModelCompletion, fetchResponsesCompletion } from "../../commander-worker/src/model-usage.mjs";
+import { ResponsesProtocolError } from "../../commander-worker/src/responses-client.mjs";
 import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "../../commander-worker/src/chat-models.mjs";
 
 const outputLimits = [8192, 16384];
@@ -13,6 +14,12 @@ const maximumFragmentRepairRounds = 2;
 const maximumBatchBytes = 32 * 1024;
 const maximumBatchContextBytes = 72 * 1024;
 const maximumBatchCount = 12;
+const siteResponseLimits = Object.freeze({
+  maxBodyBytes: 8 * 1024 * 1024,
+  maxOutputTextBytes: 512 * 1024,
+  maxEvents: 32768,
+});
+const siteStreamLimitErrors = new Set(["too_many_events", "response_too_large", "output_too_large"]);
 // One cap for the whole workflow run, including planning and repair calls.
 const taskModelBudget = Object.freeze({ calls: 24, promptTokens: 250_000, completionTokens: 48_000 });
 const editableRoots = new Set(["games", "css", "js"]);
@@ -395,8 +402,8 @@ async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget)
   };
   const requestIndex = ++budget.calls;
   budget.reservedPromptTokens += estimatedPromptTokens;
-  const jarvisModel = modelConfig.id !== "deepseek";
-  const minimumTimeoutMs = jarvisModel ? 300_000 : 120_000;
+  const minimumTimeoutMs = modelConfig.id === "astra" || modelConfig.id === "astra63"
+    ? 360_000 : modelConfig.id === "deepseek" ? 120_000 : 300_000;
   const signal = AbortSignal.timeout(Math.max(modelConfig.timeoutMs, minimumTimeoutMs));
   try {
     const result = await call("evolve", modelConfig.model, endpoint, {
@@ -410,7 +417,11 @@ async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget)
       body: JSON.stringify(payload),
       redirect: "error",
       signal,
-    }, { taskId: budget.taskId, callIndex: requestIndex });
+    }, {
+      taskId: budget.taskId,
+      callIndex: requestIndex,
+      ...(responsesApi ? { responseLimits: siteResponseLimits } : {}),
+    });
     recordModelUsage(budget, result.data, estimatedPromptTokens,
       !result.response?.ok ? 0 : maxTokens);
     if (budget.promptTokens > budget.limits.promptTokens) throw new ModelBudgetExceeded("prompt token");
@@ -419,6 +430,10 @@ async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget)
   } catch (error) {
     if (budget.reservedPromptTokens >= estimatedPromptTokens) {
       recordModelUsage(budget, null, estimatedPromptTokens, maxTokens);
+    }
+    if (error instanceof ResponsesProtocolError && siteStreamLimitErrors.has(error.code)) {
+      throw new Error("Site generation stopped because the selected model response exceeded a safety limit (" +
+        error.code + "); no files were written. Split the request into smaller changes.");
     }
     throw error;
   }
