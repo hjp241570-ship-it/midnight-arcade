@@ -105,13 +105,26 @@ test("every allowlisted Jarvis model is routed consistently for site edits", asy
         "index.html": [{ before: "旧标题", after: modelId }],
       }, "更新网站", model)], { modelId });
       await f.run("更新首页标题");
-      assert.deepEqual(timeouts, [modelId === "sol" ? 120_000 : 300_000]);
+      assert.deepEqual(timeouts, [300_000]);
       assert.equal(String(f.requests[0].model), model);
       assert.equal(f.requests[0].stream, true);
       assert.equal(f.requests[0].store, false);
       assert.equal(f.requests[0].text.format.type, "json_object");
     });
   }
+});
+
+test("DeepSeek site edits keep the existing 120 second timeout", async (t) => {
+  const timeouts = [];
+  t.mock.method(AbortSignal, "timeout", (milliseconds) => {
+    timeouts.push(milliseconds);
+    return new AbortController().signal;
+  });
+  const f = setup(t, [response({
+    "index.html": [{ before: "旧标题", after: "DeepSeek 标题" }],
+  })]);
+  await f.run("更新首页标题");
+  assert.deepEqual(timeouts, [120_000]);
 });
 
 test("a selected Jarvis model fails closed when its key is missing, even if DeepSeek is configured", async (t) => {
