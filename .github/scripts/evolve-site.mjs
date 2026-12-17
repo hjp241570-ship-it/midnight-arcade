@@ -395,7 +395,9 @@ async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget)
   };
   const requestIndex = ++budget.calls;
   budget.reservedPromptTokens += estimatedPromptTokens;
-  const signal = AbortSignal.timeout(Math.max(modelConfig.timeoutMs, 120_000));
+  const astraModel = modelConfig.id === "astra" || modelConfig.id === "astra63";
+  const minimumTimeoutMs = astraModel ? 300_000 : 120_000;
+  const signal = AbortSignal.timeout(Math.max(modelConfig.timeoutMs, minimumTimeoutMs));
   try {
     const result = await call("evolve", modelConfig.model, endpoint, {
       method: "POST",

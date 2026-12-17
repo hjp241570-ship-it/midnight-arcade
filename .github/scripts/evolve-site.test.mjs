@@ -96,10 +96,16 @@ test("the selected Sol model uses its Jarvis Responses endpoint and credentials"
 test("every allowlisted Jarvis model is routed consistently for site edits", async (t) => {
   for (const [modelId, model] of [["sol", "gpt-6.1-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
     await t.test(modelId, async (st) => {
+      const timeouts = [];
+      st.mock.method(AbortSignal, "timeout", (milliseconds) => {
+        timeouts.push(milliseconds);
+        return new AbortController().signal;
+      });
       const f = setup(st, [responsesPlan({
         "index.html": [{ before: "旧标题", after: modelId }],
       }, "更新网站", model)], { modelId });
       await f.run("更新首页标题");
+      assert.deepEqual(timeouts, [modelId === "sol" ? 120_000 : 300_000]);
       assert.equal(String(f.requests[0].model), model);
       assert.equal(f.requests[0].stream, true);
       assert.equal(f.requests[0].store, false);
