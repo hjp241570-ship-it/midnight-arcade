@@ -1,6 +1,7 @@
 import { draftReply, ModelReplyError } from "./llm.mjs";
 import { chatModelConfig, chatModelLabel, chatModelOptions, defaultChatModel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
+import { executeConfirmedTool, proposalText } from "./tool-registry.mjs";
 
 const updateRetentionMs = 7 * 24 * 60 * 60 * 1000;
 const fallbackReply = "暂时无法生成回复，请稍后再试。";
@@ -14,6 +15,7 @@ const helpReply = [
   "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63。切换保留对话历史，未确认修改提案会失效。",
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
   "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
+  "/reminders [页码] 查看提醒，/cancelreminder 提醒ID 取消提醒。提醒只能设置在 1 分钟至 30 天之后。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
 
@@ -52,7 +54,13 @@ export class Conversation {
 
   chat(chatId) {
     const row = this.store.first("SELECT * FROM chat_state WHERE chat_id = ?", chatId);
-    return { ...row, history: JSON.parse(row.history), proposal: JSON.parse(row.proposal) };
+    const proposal = JSON.parse(row.proposal);
+    if (proposal && !proposal.toolId && typeof proposal.prompt === "string") {
+      proposal.toolId = "site_edit";
+      proposal.toolVersion = 1;
+      proposal.input = { prompt: proposal.prompt };
+    }
+    return { ...row, history: JSON.parse(row.history), proposal };
   }
 
   receive(update) {
@@ -86,6 +94,17 @@ export class Conversation {
     if (draw) return this.store.images.enqueue(update, (draw[2] ?? "").trim(), draw[1].toLowerCase() === "preview" ? "preview" : "standard");
     const taskCommand = /^\/task(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i.exec(update.text);
     if (taskCommand) return { reply: this.store.taskDetails(chatId, taskCommand[1] ?? null) };
+    const remindersCommand = /^\/reminders(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i.exec(update.text);
+    if (remindersCommand) {
+      return { reply: this.store.reminderList(chatId, remindersCommand[1] ?? "1") };
+    }
+    const cancelReminderCommand = /^\/cancelreminder(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i.exec(update.text);
+    if (cancelReminderCommand) {
+      const reminderId = cancelReminderCommand[1];
+      return { reply: reminderId
+        ? this.store.cancelReminder(chatId, reminderId.toLowerCase())
+        : "用法：/cancelreminder 提醒ID。发送 /reminders 查看提醒 ID。" };
+    }
 
     switch (update.text) {
       case "/push":
@@ -199,26 +218,9 @@ export class Conversation {
     }
     if (!proposal) return { reply: "当前没有可确认的提案。" };
     if (action === "cancel") return { ...this.cancel(chat), announce: true };
-    const { GITHUB_DISPATCH_TOKEN, GITHUB_OWNER, GITHUB_REPO } = this.store.env;
-    if (!GITHUB_DISPATCH_TOKEN || !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(GITHUB_OWNER ?? "") ||
-        !/^[A-Za-z0-9_.-]+$/.test(GITHUB_REPO ?? "")) {
-      return { reply: "网站修改暂时无法派发，GitHub 配置待检查。提案已保留。" };
-    }
-
-    // The caller already holds the transaction that deduplicates the update and consumes the proposal.
-    const modelId = normalizeChatModel(proposal.modelId);
-    if (!modelId) {
-      this.sql.exec("UPDATE chat_state SET proposal = NULL WHERE chat_id = ?", update.chatId);
-      return {
-        reply: "这个旧提案没有记录模型。请重新发送需求生成新提案，再确认执行。",
-        removeMessageId: proposal.messageId,
-      };
-    }
-    if (!this.store.enqueueTask(update.updateId, update.chatId, proposal.prompt, modelId)) return {};
-    this.sql.exec(
-      "UPDATE chat_state SET proposal = NULL, revision = revision + 1 WHERE chat_id = ?", update.chatId,
-    );
-    return { reply: confirmedReply, removeMessageId: proposal.messageId, announce: isButton };
+    return executeConfirmedTool({
+      store: this.store, sql: this.sql, update, chat, proposal, confirmedReply,
+    });
   }
 
   cancel(chat) {
@@ -258,6 +260,9 @@ export class Conversation {
         "（" + (normalizeChatModel(model_id) ? chatModelLabel(this.store.env, model_id) : "模型未绑定") + "）：" + count + " 项")
         : [review ? "除待审核补丁外，当前没有其它正在执行的任务。" : "当前没有正在执行的任务。"]),
       this.store.images.status(chat.chat_id),
+      "待执行提醒：" + this.store.first(
+        "SELECT COUNT(*) AS count FROM reminders WHERE chat_id=? AND state IN ('scheduled','sending')", chat.chat_id,
+      ).count,
     ].join("\n");
   }
 
@@ -421,8 +426,8 @@ export class Conversation {
     if (!claimed || chat.epoch !== job.epoch) return;
 
     const proposal = chat.proposal?.id === job.proposal_id && chat.revision === job.revision ? chat.proposal : null;
-    const text = proposal ? job.reply + "\n\n修改提案：" + proposal.summary + "\n\n实际指令：\n" + proposal.prompt : job.reply;
-    const delivery = await sendTelegram(this.store.env, job.chat_id, text, proposal?.id);
+    const text = proposal ? job.reply + "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : job.reply;
+    const delivery = await sendTelegram(this.store.env, job.chat_id, text, proposal?.id, proposal?.toolId);
     if (delivery.status === 429 && job.state === "ready" && delivery.retryAfterMs <= 60_000 &&
         this.chat(job.chat_id).epoch === job.epoch) {
       this.sql.exec(

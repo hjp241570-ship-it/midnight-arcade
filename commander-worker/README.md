@@ -2,7 +2,9 @@
 
 ## Telegram 聊天模型切换
 
-发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。发送 `/tasks` 查看最近网站和生图任务，再用 `/task <完整任务ID>` 看状态与回执。发送 `/usage` 可查看近 30 天聊天与网站任务的真实 token 统计。
+发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。发送 `/tasks` 查看最近网站、生图和提醒任务，再用 `/task <完整任务ID>` 看状态与回执。发送 `/usage` 可查看近 30 天聊天与网站任务的真实 token 统计。
+
+明确要求创建提醒时，模型会先生成时间和正文提案；点击确认后才会写入 SQLite Durable Object。提醒时间必须在 1 分钟至 30 天之间，最多保留 20 个待执行提醒。发送 `/reminders [页码]` 查看列表，`/cancelreminder <提醒ID>` 取消待执行项。提醒依靠 Durable Object Alarm 触发，Telegram 明确限流时有限重试；网络结果不明时标为待核实并停止自动重发，避免重复提醒。
 
 新增三个服务商模型 ID：`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.3-astra`。这些是用户提供的 Jarvis 网关模型名称，真实可用性与权限以服务商账户为准，不作为 OpenAI 官方型号声明。
 

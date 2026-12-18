@@ -1107,7 +1107,7 @@ test("a new message freezes the old button before a slow refinement finishes", a
   await f.tick();
   const updated = JSON.parse(f.chat().proposal);
   assert.notEqual(updated.id, old.id);
-  assert.match(updated.prompt, /手机适配/);
+  assert.match(updated.input.prompt, /手机适配/);
   assert.equal(f.dispatches.length, 0);
 });
 
@@ -1792,4 +1792,76 @@ test("terminal task retention cleanup deletes at most one bounded batch per call
   const next = f.store.storage.transactionSync(() => f.store.cleanupTerminalTasks());
   assert.equal(next, 3);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM tasks").get().count, 0);
+});
+
+test("confirmed reminder is scheduled once, duplicate confirmation is inert, and alarm sends once", async (t) => {
+  const dueAt = new Date(1_800_000_000_000 + 5 * 60_000).toISOString();
+  const f = fixture(t, { model: () => modelReply("确认后我会提醒你。", {
+    tool: "reminder_create", summary: "提交资料提醒",
+    input: { due_at: dueAt, message: "提交资料" },
+  }) });
+  await f.sendText("提醒我五分钟后提交资料", 2_100);
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM reminders").get().count, 0);
+  assert.equal(f.messages[0].reply_markup.inline_keyboard[0][0].text, "✅ 确认设置提醒");
+
+  await f.callback("confirm", proposal, 2_101);
+  await f.finishEffects();
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM reminders").get().count, 1);
+  assert.equal(f.db.prepare("SELECT state FROM reminders").get().state, "scheduled");
+  await f.callback("confirm", proposal, 2_102);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM reminders").get().count, 1);
+
+  await f.tick();
+  assert.equal(f.db.prepare("SELECT state FROM reminders").get().state, "sent");
+  assert.equal(f.messages.filter(({ text }) => text.startsWith("⏰ 提醒：")).length, 1);
+});
+
+test("reminder commands are local and cancellation is scoped to the chat", async (t) => {
+  const dueAt = new Date(1_800_000_000_000 + 10 * 60_000).toISOString();
+  const f = fixture(t, { model: () => modelReply("确认后我会提醒你。", {
+    tool: "reminder_create", summary: "提交资料提醒",
+    input: { due_at: dueAt, message: "提交资料" },
+  }) });
+  await f.sendText("提醒我十分钟后提交资料", 2_200);
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  await f.callback("confirm", proposal, 2_201);
+  await f.finishEffects();
+
+  const modelCalls = f.modelRequests.length;
+  const list = await (await f.sendText("/reminders", 2_202)).json();
+  const reminder = f.db.prepare("SELECT * FROM reminders").get();
+  assert.match(list.text, new RegExp(reminder.reminder_id.slice(0, 8)));
+  assert.equal(f.modelRequests.length, modelCalls);
+  assert.match(f.store.cancelReminder(chatId + 1, reminder.reminder_id.slice(0, 8)), /没有找到/);
+  const cancelled = await (await f.sendText("/cancelreminder " + reminder.reminder_id.slice(0, 8), 2_203)).json();
+  assert.match(cancelled.text, /已取消提醒/);
+  assert.equal(f.db.prepare("SELECT state FROM reminders").get().state, "cancelled");
+  const invalid = await (await f.sendText("/cancelreminder 12345678%", 2_204)).json();
+  assert.match(invalid.text, /格式无效/);
+  assert.equal(f.modelRequests.length, modelCalls);
+});
+
+test("a reminder interrupted during Telegram delivery is marked unknown and never retried", async (t) => {
+  const dueAt = new Date(1_800_000_000_000 + 5 * 60_000).toISOString();
+  const f = fixture(t, { model: () => modelReply("确认后我会提醒你。", {
+    tool: "reminder_create", summary: "提交资料提醒",
+    input: { due_at: dueAt, message: "提交资料" },
+  }) });
+  await f.sendText("提醒我五分钟后提交资料", 2_300);
+  await f.tick();
+  await f.tick();
+  const proposal = JSON.parse(f.chat().proposal);
+  await f.callback("confirm", proposal, 2_301);
+  await f.finishEffects();
+  f.db.prepare("UPDATE reminders SET state='sending',next_at=NULL").run();
+  f.restart();
+  assert.equal(f.db.prepare("SELECT state FROM reminders").get().state, "unknown");
+  await f.tick();
+  assert.equal(f.messages.filter(({ text }) => text.startsWith("⏰ 提醒：")).length, 0);
+  assert.equal(f.modelRequests.length, 1);
 });

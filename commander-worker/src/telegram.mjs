@@ -1,3 +1,5 @@
+import { proposalConfirmationLabel } from "./tool-registry.mjs";
+
 async function callTelegram(env, method, payload) {
   try {
     const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method, {
@@ -21,13 +23,14 @@ async function callTelegram(env, method, payload) {
   }
 }
 
-export function sendTelegram(env, chatId, text, proposalId) {
+export function sendTelegram(env, chatId, text, proposalId, proposalTool = "site_edit") {
   return callTelegram(env, "sendMessage", {
     chat_id: chatId,
     text,
     ...(proposalId ? {
       reply_markup: { inline_keyboard: [[
-        { text: "✅ 确认推送修改", callback_data: "confirm:" + proposalId },
+        { text: proposalConfirmationLabel({ toolId: proposalTool }),
+          callback_data: "confirm:" + proposalId },
         { text: "❌ 取消", callback_data: "cancel:" + proposalId },
       ]] },
     } : {}),

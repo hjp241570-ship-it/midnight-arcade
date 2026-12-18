@@ -1,5 +1,6 @@
 import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
 import { chatModelConfig, chatModelEndpoint, defaultChatModel } from "./chat-models.mjs";
+import { normalizeToolProposal } from "./tool-registry.mjs";
 
 export const modelTimeoutMs = 12_000;
 
@@ -20,14 +21,17 @@ const modelHttpMessages = {
 };
 
 const instructions = [
-  "你是 Midnight Arcade 的 Telegram 助手。可以聊天、回答问题、讨论游戏点子，并起草网站修改。",
-  "最新用户输入的 message 是本轮原文，currentTimeBeijing 是北京时间，previousDraft（如有）供修改时参考。",
-  "仅当用户正在要求或细化对该站点的实际修改时才生成草案。闲聊、建议或信息查询时 proposal 为 null。",
-  "草案的 prompt 必须是独立、完整的中文修改指令，包含本轮与此前仍适用的要求。",
-  "修改范围仅限 index.html、games/、css/ 和 js/。禁止声称任务已执行或发布。",
+  "你是 Telegram 个人助理。可以聊天、回答问题、讨论点子，并在合适时提议调用已注册工具。",
+  "最新用户输入的 message 是本轮原文，currentTimeBeijing 是北京时间，previousDraft（如有）供继续修改提案时参考。",
+  "闲聊、建议或信息查询时 proposal 必须为 null。用户明确要求修改 Midnight Arcade 网站时，可提议 site_edit。该工具只改 index.html、games/、css/ 和 js/。",
+  "用户明确要求设置提醒时，可提议 reminder_create。只有用户提供了明确的未来日期和具体时间才可创建提案。时间模糊、上午下午不清或缺少具体时刻时，先追问，不得猜时间。",
+  "提醒 due_at 必须是带时区的 ISO 8601 时间，例如 2026-12-20T15:00:00+08:00。message 是提醒正文，不能超过 500 字。",
+  "工具提案必须独立完整。reply 可以说明会做什么，但绝不能声称已经执行。工具只能由 Worker 校验后等待用户明确确认。",
   "输出一个 JSON 对象，只包含 reply 和 proposal 两个键。不要输出代码围栏。",
-  '示例 {"reply":"可以从两个赛道点子开始讨论。","proposal":null}',
-  '示例 {"reply":"我已把你的要求整理成一份草案。","proposal":{"summary":"赛车暗黑风","prompt":"将 games/racing.html 调整为暗黑风格，保留现有触屏操作和玩法。"}}',
+  '闲聊示例 {"reply":"可以聊聊你的新点子。","proposal":null}',
+  '网站示例 {"reply":"我整理了网站修改提案，确认后才会派发。","proposal":{"tool":"site_edit","summary":"赛车暗黑风","input":{"prompt":"将 games/racing.html 调整为暗黑风格，保留现有触屏操作和玩法。"}}}',
+  '提醒示例 {"reply":"确认后我会在北京时间 2026 年 12 月 20 日 15:00 提醒你。","proposal":{"tool":"reminder_create","summary":"周日三点提醒","input":{"due_at":"2026-12-20T15:00:00+08:00","message":"给妈妈打电话"}}}',
+  "旧版网站提案格式中的 summary 和 prompt 字段仍然可以解析。",
   "reply 最多 1500 字，summary 最多 160 字，prompt 最多 1800 字。",
 ].join("\n");
 
@@ -57,17 +61,14 @@ function parseReply(choice) {
   if (!reply) return { issue: "invalid_reply" };
 
   const output = { reply, proposal: null };
-  if (Object.keys(value).length !== 2 || !Object.hasOwn(value, "proposal")) {
+  if (!plainObject(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, "proposal")) {
     return { output, issue: "invalid_response_fields" };
   }
   if (value.proposal === null) return { output };
-  if (!plainObject(value.proposal) || Object.keys(value.proposal).length !== 2) {
-    return { output, issue: "invalid_proposal" };
-  }
-  const summary = boundedText(value.proposal.summary, 160);
-  const prompt = boundedText(value.proposal.prompt, 1800);
-  if (!summary || !prompt) return { output, issue: "invalid_proposal" };
-  return { output: { reply, proposal: { summary, prompt } } };
+  const proposal = normalizeToolProposal(value.proposal);
+  return proposal
+    ? { output: { reply, proposal } }
+    : { output, issue: "invalid_proposal" };
 }
 
 export async function draftReply(env, text, history, previous, updateId, modelId = defaultChatModel, queueWaitMs = 0,
@@ -80,7 +81,16 @@ export async function draftReply(env, text, history, previous, updateId, modelId
 
   const time = new Date(Date.now()).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
   const input = { message: text, currentTimeBeijing: time };
-  if (previous) input.previousDraft = { summary: previous.summary, prompt: previous.prompt };
+  if (previous) {
+    const previousInput = previous.input ?? { prompt: previous.prompt };
+    input.previousDraft = {
+      tool: previous.toolId ?? "site_edit",
+      summary: previous.summary,
+      input: previous.toolId === "reminder_create"
+        ? { due_at: new Date(previousInput.dueAt).toISOString(), message: previousInput.message }
+        : previousInput,
+    };
+  }
   const messages = [
     { role: "system", content: instructions },
     ...history.flatMap(({ user, assistant }) => assistant === null ? [

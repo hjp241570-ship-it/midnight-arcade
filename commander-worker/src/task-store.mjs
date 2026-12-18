@@ -61,6 +61,14 @@ export class TaskStore {
       "publish_attempt INTEGER, publish_conclusion TEXT, changed INTEGER, commit_sha TEXT, publish_summary TEXT, " +
       "notify_state TEXT, notify_due_at INTEGER, notify_tries INTEGER NOT NULL DEFAULT 0)",
     );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS reminders (" +
+      "reminder_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, proposal_id TEXT NOT NULL UNIQUE, " +
+      "confirmation_update_id INTEGER NOT NULL UNIQUE, created_at INTEGER NOT NULL, remind_at INTEGER NOT NULL, " +
+      "next_at INTEGER, message TEXT NOT NULL, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0)",
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS reminders_due ON reminders(state, next_at)");
+    this.sql.exec("UPDATE reminders SET state='unknown',next_at=NULL WHERE state='sending'");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_retention ON tasks(created_at, dispatch_state)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS runs_due ON runs(notify_due_at)");
@@ -132,14 +140,18 @@ export class TaskStore {
       "ELSE tasks.dispatch_state END AS state, tasks.model_id, tasks.created_at " +
       "FROM tasks LEFT JOIN site_reviews AS reviews USING(task_id) WHERE tasks.chat_id = ? " +
       "UNION ALL SELECT task_id, '生图' AS kind, state, NULL AS model_id, created_at " +
-      "FROM image_tasks WHERE chat_id = ? ORDER BY created_at DESC LIMIT 8",
-      chatId, chatId,
+      "FROM image_tasks WHERE chat_id = ? " +
+      "UNION ALL SELECT reminder_id, '提醒' AS kind, " +
+      "CASE WHEN state='unknown' THEN 'reminder_unknown' ELSE state END AS state, NULL AS model_id, created_at " +
+      "FROM reminders WHERE chat_id = ? ORDER BY created_at DESC LIMIT 8",
+      chatId, chatId, chatId,
     ).toArray();
     if (!tasks.length) return "当前没有历史任务。";
     const labels = {
       queued: "已入队", checking: "核对中", dispatched: "等待回执", unknown: "待核实", failed: "失败",
       pending: "等待审核", dispatching: "准备发布", publishing: "发布中", published: "已发布",
-      cancelled: "已取消", expired: "已过期",
+      cancelled: "已取消", expired: "已过期", scheduled: "等待提醒", sending: "正在发送提醒",
+      sent: "提醒已发送", reminder_unknown: "提醒发送待核实",
     };
     return ["最近任务", ...tasks.map(({ task_id: id, kind, state, model_id: modelId }) => {
       const stateKey = state.startsWith("review:") ? state.slice(7) : state;
@@ -187,7 +199,20 @@ export class TaskStore {
     }
     const image = this.first("SELECT task_id, mode, state, phase, created_at FROM image_tasks WHERE task_id = ? AND chat_id = ?",
       taskId, chatId);
-    if (!image) return "没有找到这个任务，或它不属于当前聊天。";
+    if (!image) {
+      const reminder = this.first(
+        "SELECT reminder_id, message, remind_at, state FROM reminders WHERE reminder_id = ? AND chat_id = ?",
+        taskId, chatId,
+      );
+      if (!reminder) return "没有找到这个任务，或它不属于当前聊天。";
+      const reminderStates = {
+        scheduled: "等待提醒", sending: "正在发送", sent: "已发送", unknown: "发送结果待核实",
+        cancelled: "已取消", failed: "发送失败",
+      };
+      return ["提醒 " + reminder.reminder_id,
+        "时间（北京时间）：" + new Date(reminder.remind_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
+        "状态：" + (reminderStates[reminder.state] ?? reminder.state), "内容：" + reminder.message].join("\n");
+    }
     const phaseLabels = {
       queued: "等待电脑领取", waiting_comfy: "等待本地生成器空闲", loading: "准备模型",
       encoding: "编码提示词", generating: "生成中", sampling: "采样中", decoding: "解码图片",
@@ -197,6 +222,96 @@ export class TaskStore {
     return ["生图任务 " + image.task_id, "模式：" + (image.mode === "preview" ? "预览" : "标准"),
       "阶段：" + (phaseLabels[image.phase] ?? phaseLabels[image.state] ?? image.state),
       "创建时间：" + new Date(image.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })].join("\n");
+  }
+
+  createReminder(updateId, chatId, proposal) {
+    const now = Date.now();
+    const remindAt = proposal?.input?.dueAt;
+    if (!Number.isSafeInteger(remindAt) || remindAt < now + 60_000 || remindAt > now + 30 * 24 * 60 * 60 * 1000) {
+      return null;
+    }
+    const { count } = this.first(
+      "SELECT COUNT(*) AS count FROM reminders WHERE chat_id = ? AND state IN ('scheduled','sending')", chatId,
+    );
+    if (count >= 20) return null;
+    const id = crypto.randomUUID();
+    const inserted = this.first(
+      "INSERT INTO reminders (reminder_id, chat_id, proposal_id, confirmation_update_id, created_at, remind_at, " +
+      "next_at, message, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled') " +
+      "ON CONFLICT DO NOTHING RETURNING reminder_id",
+      id, chatId, proposal.id, updateId, now, remindAt, remindAt, proposal.input.message,
+    );
+    if (!inserted) return null;
+    return {
+      reminderId: inserted.reminder_id,
+      dueLabel: new Date(remindAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
+    };
+  }
+
+  reminderList(chatId, requestedPage = "1") {
+    if (!/^\d{1,2}$/.test(String(requestedPage))) return "用法：/reminders [页码]。";
+    const page = Number(requestedPage);
+    if (!Number.isSafeInteger(page) || page < 1 || page > 99) return "提醒页码无效。";
+    const { total } = this.first(
+      "SELECT COUNT(*) AS total FROM reminders WHERE chat_id = ? " +
+      "AND state IN ('scheduled','sending','unknown','failed')", chatId,
+    );
+    const pageSize = 6;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    if (page > pages) return "没有这一页提醒。当前共 " + total + " 项，最多 " + pages + " 页。";
+    const rows = this.sql.exec(
+      "SELECT reminder_id, remind_at, message, state FROM reminders WHERE chat_id = ? " +
+      "AND state IN ('scheduled','sending','unknown','failed') ORDER BY remind_at LIMIT ? OFFSET ?",
+      chatId, pageSize, (page - 1) * pageSize,
+    ).toArray();
+    if (!rows.length) return "当前没有待执行或待核实的提醒。";
+    const labels = { scheduled: "等待", sending: "正在发送", unknown: "发送结果待核实", failed: "发送失败" };
+    return ["提醒列表（第 " + page + " / " + pages + " 页，共 " + total + " 项）",
+      ...rows.map((reminder) => reminder.reminder_id + " · " +
+      new Date(reminder.remind_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) +
+      " · " + (labels[reminder.state] ?? reminder.state) + " · " + reminder.message)].join("\n");
+  }
+
+  cancelReminder(chatId, prefix) {
+    if (typeof prefix !== "string" || !/^[a-f0-9-]{8,36}$/i.test(prefix)) {
+      return "提醒 ID 格式无效，请发送 /reminders 查看 ID。";
+    }
+    const rows = this.sql.exec(
+      "SELECT reminder_id FROM reminders WHERE chat_id = ? AND state = 'scheduled' AND reminder_id LIKE ? LIMIT 2",
+      chatId, prefix + "%",
+    ).toArray();
+    if (!rows.length) return "没有找到可取消的待执行提醒。发送 /reminders 查看提醒状态。";
+    if (rows.length > 1) return "提醒 ID 不唯一，请复制更长的 ID。";
+    this.sql.exec("UPDATE reminders SET state='cancelled',next_at=NULL WHERE reminder_id=? AND chat_id=? AND state='scheduled'",
+      rows[0].reminder_id, chatId);
+    return "已取消提醒 " + rows[0].reminder_id.slice(0, 8) + "。";
+  }
+
+  async sendReminder(reminder) {
+    const claimed = this.first(
+      "UPDATE reminders SET state='sending',next_at=NULL,tries=tries+1 " +
+      "WHERE reminder_id=? AND state='scheduled' AND next_at<=? RETURNING *",
+      reminder.reminder_id, Date.now(),
+    );
+    if (!claimed) return;
+    await this.schedule();
+    const delivery = await sendTelegram(this.env, claimed.chat_id, "⏰ 提醒：" + claimed.message);
+    if (delivery.result?.message_id) {
+      this.sql.exec("UPDATE reminders SET state='sent',next_at=NULL WHERE reminder_id=? AND state='sending'",
+        claimed.reminder_id);
+      return;
+    }
+    if (delivery.status === 429 && claimed.tries < 2 && delivery.retryAfterMs <= 60 * 60 * 1000) {
+      this.sql.exec(
+        "UPDATE reminders SET state='scheduled',next_at=? WHERE reminder_id=? AND state='sending'",
+        Date.now() + delivery.retryAfterMs, claimed.reminder_id,
+      );
+      return;
+    }
+    const state = delivery.status === null || delivery.status >= 500 ? "unknown" : "failed";
+    this.sql.exec("UPDATE reminders SET state=?,next_at=NULL WHERE reminder_id=? AND state='sending'",
+      state, claimed.reminder_id);
+    console.warn("Reminder delivery " + state + " for reminder", claimed.reminder_id);
   }
 
   async fetch(request) {
@@ -272,6 +387,13 @@ export class TaskStore {
 
   cleanupTerminalTasks(now = Date.now()) {
     const cutoff = now - terminalTaskRetentionMs;
+    const oldReminders = this.sql.exec(
+      "SELECT reminder_id FROM reminders WHERE created_at < ? AND state IN ('sent','cancelled','failed','unknown') " +
+      "ORDER BY created_at LIMIT ?", cutoff, terminalCleanupBatchSize,
+    ).toArray();
+    for (const { reminder_id: reminderId } of oldReminders) {
+      this.sql.exec("DELETE FROM reminders WHERE reminder_id=?", reminderId);
+    }
     const oldReviews = this.sql.exec(
       "SELECT task_id FROM site_reviews WHERE created_at < ? AND state IN ('published','cancelled','expired','failed') " +
       "AND (notify_state IS NULL OR notify_state IN ('sent','failed','uncertain')) " +
@@ -295,7 +417,7 @@ export class TaskStore {
       this.sql.exec("DELETE FROM tasks WHERE task_id = ? AND created_at < ?", taskId, cutoff);
     }
     if (candidates.length) console.log("Pruned terminal GitHub task history", candidates.length);
-    return candidates.length;
+    return candidates.length + oldReminders.length;
   }
 
   recordReviewReady(data) {
@@ -356,7 +478,8 @@ export class TaskStore {
       "UNION ALL SELECT MIN(notify_due_at) FROM runs " +
       "UNION ALL SELECT MIN(dispatch_due_at) FROM site_reviews " +
       "UNION ALL SELECT MIN(notify_due_at) FROM site_reviews " +
-      "UNION ALL SELECT MIN(expires_at) FROM site_reviews WHERE state='pending')",
+      "UNION ALL SELECT MIN(expires_at) FROM site_reviews WHERE state='pending' " +
+      "UNION ALL SELECT MIN(next_at) FROM reminders WHERE state='scheduled')",
     );
     const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity, this.images.nextDue() ?? Infinity);
     if (!Number.isFinite(next)) return;
@@ -750,7 +873,12 @@ export class TaskStore {
       );
       if (expired?.message_id) await removeTelegramButtons(this.env, expired.chat_id, expired.message_id);
 
-      if (!run && !reviewNotice && !task && !reviewDispatch && !expired) {
+      const reminder = this.first(
+        "SELECT * FROM reminders WHERE state='scheduled' AND next_at <= ? ORDER BY next_at LIMIT 1", Date.now(),
+      );
+      if (reminder) await this.sendReminder(reminder);
+
+      if (!run && !reviewNotice && !task && !reviewDispatch && !expired && !reminder) {
         if ((this.images.nextDue() ?? Infinity) <= Date.now()) await this.images.processProgress();
         else await this.conversation.process();
       }

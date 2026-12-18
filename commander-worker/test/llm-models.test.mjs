@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chatModelConfig, chatModelEndpoint, chatModelOptions, normalizeChatModel } from "../src/chat-models.mjs";
 import { draftReply, ModelReplyError } from "../src/llm.mjs";
+import { normalizeToolProposal } from "../src/tool-registry.mjs";
 
 const env = { DEEPSEEK_API_KEY: "fixture-deepseek", JARVIS_API_KEY: "fixture-jarvis" };
 const reply = { reply: "这是模型切换后的回复。", proposal: null };
@@ -25,6 +26,18 @@ test("chat model registry resolves only approved aliases without exposing creden
   assert.ok(options.every((entry) => entry.configured));
   assert.doesNotMatch(JSON.stringify(options), /fixture-|apiKey|secretName/);
   assert.equal(chatModelOptions({})[1].configured, false);
+});
+
+test("tool proposal validation keeps legacy site drafts and bounds reminder times", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const valid = (dueAt) => normalizeToolProposal({ tool: "reminder_create", summary: "稍后提醒我",
+    input: { due_at: dueAt, message: "提交资料" } }, now);
+  assert.equal(normalizeToolProposal({ summary: "暗黑赛车", prompt: "调整赛车游戏" }, now).toolId, "site_edit");
+  assert.equal(valid("2026-12-18T21:02:00+08:00").toolId, "reminder_create");
+  assert.equal(valid("2026-12-18T20:00:30+08:00"), null);
+  assert.equal(valid("2026-02-30T21:00:00+08:00"), null);
+  assert.equal(valid("2026-12-18T21:00:00"), null);
+  assert.equal(valid("2027-01-18T12:00:01Z"), null);
 });
 
 test("model endpoint selection rejects unsafe bases before any request", () => {
@@ -64,6 +77,21 @@ test("each Jarvis model uses Responses streaming and its dedicated credential wi
   }
   assert.deepEqual(usageEvents.map(({ update_id, queue_wait_ms }) => [update_id, queue_wait_ms]),
     [[100, 321], [100, 321], [100, 321]]);
+});
+
+test("a reminder draft is serialized back to the model as timezone-qualified ISO time", async (t) => {
+  let payload;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    payload = JSON.parse(init.body);
+    return completed();
+  });
+  t.mock.method(console, "log", () => {});
+  await draftReply(env, "改到五点", [], {
+    toolId: "reminder_create", summary: "五点提醒", input: { dueAt: Date.parse("2026-12-19T09:00:00Z"), message: "提交资料" },
+  }, 101, "sol");
+  const finalInput = payload.input.at(-1).content;
+  assert.match(finalInput, /"due_at":"2026-12-19T09:00:00\.000Z"/);
+  assert.doesNotMatch(finalInput, /dueAt/);
 });
 
 test("switching back to DeepSeek preserves the original chat completion contract", async (t) => {
