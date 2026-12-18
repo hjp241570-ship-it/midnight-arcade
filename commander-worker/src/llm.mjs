@@ -70,7 +70,8 @@ function parseReply(choice) {
   return { output: { reply, proposal: { summary, prompt } } };
 }
 
-export async function draftReply(env, text, history, previous, updateId, modelId = defaultChatModel, queueWaitMs = 0) {
+export async function draftReply(env, text, history, previous, updateId, modelId = defaultChatModel, queueWaitMs = 0,
+  onUsage = null) {
   const config = chatModelConfig(env, modelId);
   if (!config.apiKey?.trim()) {
     throw new ModelReplyError("missing_api_key", "对话服务尚未配置 " + config.secretName + "。");
@@ -82,7 +83,9 @@ export async function draftReply(env, text, history, previous, updateId, modelId
   if (previous) input.previousDraft = { summary: previous.summary, prompt: previous.prompt };
   const messages = [
     { role: "system", content: instructions },
-    ...history.flatMap(({ user, assistant }) => [
+    ...history.flatMap(({ user, assistant }) => assistant === null ? [
+      { role: "user", content: user },
+    ] : [
       { role: "user", content: user },
       { role: "assistant", content: JSON.stringify({ reply: assistant, proposal: null }) },
     ]),
@@ -124,7 +127,7 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       body: JSON.stringify(payload),
       redirect: "manual",
       signal,
-      }, { updateId, queueWaitMs }));
+      }, { updateId, queueWaitMs, callIndex: attempt, onUsage }));
     } catch (error) {
       if (responsesApi && error?.name === "ResponsesProtocolError") {
         throw new ModelReplyError("responses_protocol_error", "模型响应未完整收到或格式不兼容，请稍后重试或切换模型。");

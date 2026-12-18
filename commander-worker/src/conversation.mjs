@@ -12,6 +12,8 @@ const helpReply = [
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
   "本地生图：/draw 中文画面描述（1024），/preview 中文描述（768 预览）。例如 /preview 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
   "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63。切换保留对话历史，未确认修改提案会失效。",
+  "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
+  "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
 
@@ -82,6 +84,8 @@ export class Conversation {
     }
     const draw = /^\/(draw|preview)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
     if (draw) return this.store.images.enqueue(update, (draw[2] ?? "").trim(), draw[1].toLowerCase() === "preview" ? "preview" : "standard");
+    const taskCommand = /^\/task(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i.exec(update.text);
+    if (taskCommand) return { reply: this.store.taskDetails(chatId, taskCommand[1] ?? null) };
 
     switch (update.text) {
       case "/push":
@@ -101,6 +105,10 @@ export class Conversation {
         return { reply: "已清空对话历史和待确认提案。", removeMessageId: chat.proposal?.messageId };
       case "/status":
         return { reply: this.status(chat) };
+      case "/tasks":
+        return { reply: this.store.taskList(chat.chat_id) };
+      case "/usage":
+        return { reply: this.usage(chat.chat_id) };
       case "/help":
         return { reply: helpReply };
       default: {
@@ -253,6 +261,39 @@ export class Conversation {
     ].join("\n");
   }
 
+  usage(chatId) {
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const offsetMs = 8 * 60 * 60 * 1000;
+    const todayStart = Math.floor((now + offsetMs) / dayMs) * dayMs - offsetMs;
+    const rows = this.sql.exec(
+      "SELECT model_id, source, COUNT(*) AS calls, " +
+      "SUM(CASE WHEN recorded_at >= ? THEN 1 ELSE 0 END) AS today_calls, " +
+      "SUM(prompt_tokens) AS input_tokens, SUM(completion_tokens) AS output_tokens, " +
+      "SUM(cache_hit_tokens) AS cache_hit_tokens, SUM(cache_miss_tokens) AS cache_miss_tokens, " +
+      "SUM(CASE WHEN prompt_tokens IS NULL OR completion_tokens IS NULL THEN 1 ELSE 0 END) AS unknown_calls, " +
+      "SUM(CASE WHEN recorded_at >= ? THEN prompt_tokens ELSE 0 END) AS today_input, " +
+      "SUM(CASE WHEN recorded_at >= ? THEN completion_tokens ELSE 0 END) AS today_output " +
+      "FROM model_usage WHERE chat_id = ? AND recorded_at >= ? GROUP BY model_id, source ORDER BY model_id, source",
+      todayStart, todayStart, todayStart, chatId, now - 30 * dayMs,
+    ).toArray();
+    if (!rows.length) return "最近 30 天还没有可查询的模型调用记录。";
+    const lines = rows.map((row) => {
+      const name = (row.model_id ?? "未知模型") + (row.source === "evolve" ? "（网站任务）" : "（聊天）");
+      const input = row.input_tokens ?? 0;
+      const output = row.output_tokens ?? 0;
+      const todayInput = row.today_input ?? 0;
+      const todayOutput = row.today_output ?? 0;
+      const cacheHit = row.cache_hit_tokens ?? 0;
+      const cacheMiss = row.cache_miss_tokens ?? 0;
+      return name + "：今日 " + row.today_calls + " 次，输入 " + todayInput + " / 输出 " + todayOutput +
+        " tokens；近 30 天 " + row.calls + " 次，输入 " + input + " / 输出 " + output +
+        " tokens（缓存命中 " + cacheHit + "，未命中 " + cacheMiss +
+        (row.unknown_calls ? "，" + row.unknown_calls + " 次用量未知" : "") + "）";
+    });
+    return ["模型用量（按服务商返回值统计，不等于费用）", ...lines].join("\n");
+  }
+
   async process() {
     const job = this.head();
     if (!job || job.due_at > Date.now()) return;
@@ -275,13 +316,28 @@ export class Conversation {
     await this.store.schedule();
     const chat = this.chat(job.chat_id);
     if (chat.epoch !== job.epoch) return;
+    if (chat.revision !== job.revision) {
+      const history = [...chat.history, { user: job.user_text, assistant: null }].slice(-12);
+      const lengthOf = (turn) => turn.user.length + (turn.assistant ?? "").length;
+      let length = history.reduce((sum, turn) => sum + lengthOf(turn), 0);
+      while (history.length > 1 && length > 16_000) length -= lengthOf(history.shift());
+      this.sql.exec(
+        "UPDATE chat_state SET history = ? WHERE chat_id = ? AND epoch = ? AND revision = ?",
+        JSON.stringify(history), job.chat_id, job.epoch, chat.revision,
+      );
+      this.sql.exec(
+        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "WHERE update_id = ? AND state = ?", job.update_id, job.state,
+      );
+      return;
+    }
 
     let output = null;
     let failureReply;
     try {
       const queueWaitMs = Math.max(0, Date.now() - job.received_at);
       output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id,
-        job.model_id ?? defaultChatModel, queueWaitMs);
+        job.model_id ?? defaultChatModel, queueWaitMs, (event) => this.store.recordModelUsage(job.chat_id, event));
     } catch (error) {
       let issue = "request_failed";
       if (error instanceof ModelReplyError) {
@@ -300,17 +356,38 @@ export class Conversation {
     const current = this.store.first("SELECT state FROM telegram_updates WHERE update_id = ?", job.update_id);
     if (current?.state !== "processing") return;
     const chat = this.chat(job.chat_id);
-    if (chat.epoch !== job.epoch) return;
+    if (chat.epoch !== job.epoch) {
+      this.sql.exec(
+        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "WHERE update_id = ? AND state = 'processing'", job.update_id,
+      );
+      return;
+    }
+    if (chat.revision !== job.revision) {
+      const history = [...chat.history, { user: job.user_text, assistant: null }].slice(-12);
+      const lengthOf = (turn) => turn.user.length + (turn.assistant ?? "").length;
+      let length = history.reduce((sum, turn) => sum + lengthOf(turn), 0);
+      while (history.length > 1 && length > 16_000) length -= lengthOf(history.shift());
+      this.sql.exec(
+        "UPDATE chat_state SET history = ? WHERE chat_id = ? AND epoch = ? AND revision = ?",
+        JSON.stringify(history), job.chat_id, job.epoch, chat.revision,
+      );
+      this.sql.exec(
+        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "WHERE update_id = ? AND state = 'processing'", job.update_id,
+      );
+      return;
+    }
 
     let proposal = null;
     if (output) {
       const history = [...chat.history, { user: job.user_text, assistant: output.reply }].slice(-12);
-      let length = history.reduce((sum, turn) => sum + turn.user.length + turn.assistant.length, 0);
+      const lengthOf = (turn) => turn.user.length + (turn.assistant ?? "").length;
+      let length = history.reduce((sum, turn) => sum + lengthOf(turn), 0);
       while (history.length > 1 && length > 16_000) {
-        const removed = history.shift();
-        length -= removed.user.length + removed.assistant.length;
+        length -= lengthOf(history.shift());
       }
-      if (job.revision === chat.revision && output.proposal) {
+      if (output.proposal) {
         proposal = {
           ...output.proposal,
           modelId: normalizeChatModel(job.model_id) ?? defaultChatModel,
@@ -318,11 +395,10 @@ export class Conversation {
         };
       }
       this.sql.exec(
-        "UPDATE chat_state SET history = ?, proposal = CASE WHEN revision = ? THEN ? ELSE proposal END " +
-        "WHERE chat_id = ?",
-        JSON.stringify(history), job.revision, proposal && JSON.stringify(proposal), job.chat_id,
+        "UPDATE chat_state SET history = ?, proposal = ? WHERE chat_id = ? AND revision = ?",
+        JSON.stringify(history), proposal && JSON.stringify(proposal), job.chat_id, job.revision,
       );
-    } else if (job.revision === chat.revision) {
+    } else {
       this.sql.exec("UPDATE chat_state SET proposal = NULL WHERE chat_id = ?", job.chat_id);
     }
 
@@ -337,6 +413,7 @@ export class Conversation {
 
   async sendReply(job) {
     const chat = this.chat(job.chat_id);
+    if (chat.epoch !== job.epoch) return;
     const claimed = this.store.first(
       "UPDATE telegram_updates SET state = 'done', due_at = NULL, reply = NULL, proposal_id = NULL " +
       "WHERE update_id = ? AND state = ? RETURNING update_id", job.update_id, job.state,

@@ -150,6 +150,25 @@ function handleTaskResult(payload, env) {
   return forward(env, "/result", { taskId, runId, attempt, sha, summary: summary.trim(), changed });
 }
 
+function isPositiveOrZero(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function handleModelUsage(payload, env) {
+  const { task_id: taskId, run_id: runId, run_attempt: attempt, calls } = payload;
+  if (!validTaskId(taskId) || !isPositiveId(runId) || !isPositiveId(attempt) ||
+      !Array.isArray(calls) || calls.length > 24 || calls.some((call) =>
+        !call || !isPositiveId(call.call_index) ||
+        typeof call.requested_model !== "string" || !/^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(call.requested_model) ||
+        typeof call.outcome !== "string" || !/^[a-z0-9_]{1,32}$/i.test(call.outcome) ||
+        ["http_status", "prompt_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens",
+          "completion_tokens", "reasoning_tokens"].some((key) =>
+          call[key] !== null && call[key] !== undefined && !isPositiveOrZero(call[key])))) {
+    return error(400, "Invalid model usage");
+  }
+  return forward(env, "/model-usage", { taskId, runId, attempt, calls });
+}
+
 function handleGitHub(request, payload, env) {
   const run = payload.workflow_run;
   const repo = payload.repository?.full_name;
@@ -178,7 +197,8 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     const bridge = ["/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result"].includes(path);
-    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/review-ready", "/callbacks/github"].includes(path)) {
+    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/model-usage",
+      "/callbacks/review-ready", "/callbacks/github"].includes(path)) {
       return error(404, "Not found");
     }
     if (request.method !== "POST") return error(405, "Method not allowed", { Allow: "POST" });
@@ -200,7 +220,8 @@ export default {
       if (!telegramSecretMatches(
         request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET,
       )) return error(401, "Unauthorized");
-    } else if (path === "/callbacks/task-result" || path === "/callbacks/review-ready") {
+    } else if (path === "/callbacks/task-result" || path === "/callbacks/model-usage" ||
+        path === "/callbacks/review-ready") {
       secret = env.TASK_RESULT_SECRET;
       if (!secret) return error(503, "Task callback unavailable");
       const timestamp = request.headers.get("X-Task-Timestamp") ?? "";
@@ -237,6 +258,7 @@ export default {
 
     if (path === "/telegram") return handleTelegram(payload, env, ctx);
     if (path === "/callbacks/task-result") return handleTaskResult(payload, env);
+    if (path === "/callbacks/model-usage") return handleModelUsage(payload, env);
     if (path === "/callbacks/review-ready") return forward(env, "/review-ready", payload);
     return handleGitHub(request, payload, env);
   },

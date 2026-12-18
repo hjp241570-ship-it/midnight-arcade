@@ -64,12 +64,139 @@ export class TaskStore {
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_retention ON tasks(created_at, dispatch_state)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS runs_due ON runs(notify_due_at)");
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS model_usage (" +
+      "usage_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, source TEXT NOT NULL, task_id TEXT, " +
+      "update_id INTEGER, call_index INTEGER NOT NULL, recorded_at INTEGER NOT NULL, " +
+      "model_id TEXT, response_model TEXT, outcome TEXT NOT NULL, http_status INTEGER, " +
+      "prompt_tokens INTEGER, cache_hit_tokens INTEGER, cache_miss_tokens INTEGER, " +
+      "completion_tokens INTEGER, reasoning_tokens INTEGER)",
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS model_usage_chat_time ON model_usage(chat_id, recorded_at)");
     this.images = new ImageTasks(this);
     this.conversation = new Conversation(this);
   }
 
   first(query, ...args) {
     return this.sql.exec(query, ...args).toArray()[0];
+  }
+
+  insertModelUsage({ usageId, chatId, source, taskId = null, updateId = null, callIndex, event }) {
+    if (!Number.isSafeInteger(chatId) || chatId <= 0 || typeof usageId !== "string" ||
+        typeof source !== "string" || !Number.isSafeInteger(callIndex) || callIndex <= 0) return;
+    const optionalCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const safeLabel = (value) => typeof value === "string" && /^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(value)
+      ? value : null;
+    const now = Date.now();
+    this.sql.exec(
+      "INSERT INTO model_usage (usage_id, chat_id, source, task_id, update_id, call_index, recorded_at, model_id, response_model, outcome, " +
+      "http_status, prompt_tokens, cache_hit_tokens, cache_miss_tokens, completion_tokens, reasoning_tokens) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(usage_id) DO NOTHING",
+      usageId, chatId, source, taskId, updateId, callIndex, now, safeLabel(event.requested_model), safeLabel(event.response_model),
+      safeLabel(event.outcome) ?? "unknown", optionalCount(event.http_status), optionalCount(event.prompt_tokens),
+      optionalCount(event.prompt_cache_hit_tokens), optionalCount(event.prompt_cache_miss_tokens),
+      optionalCount(event.completion_tokens), optionalCount(event.reasoning_tokens),
+    );
+    this.sql.exec("DELETE FROM model_usage WHERE recorded_at < ?", now - 90 * 24 * 60 * 60 * 1000);
+  }
+
+  recordModelUsage(chatId, event) {
+    if (!Number.isSafeInteger(event?.update_id) || event.update_id <= 0 ||
+        !Number.isSafeInteger(event?.call_index) || event.call_index <= 0) return;
+    this.insertModelUsage({
+      usageId: "telegram:" + event.update_id + ":" + event.call_index,
+      chatId, source: "telegram", updateId: event.update_id, callIndex: event.call_index, event,
+    });
+  }
+
+  recordEvolveUsage(taskId, runId, attempt, calls) {
+    if (!validTaskId(taskId) || !Number.isSafeInteger(runId) || runId <= 0 ||
+        !Number.isSafeInteger(attempt) || attempt <= 0 || !Array.isArray(calls) || calls.length > 24) return;
+    const task = this.first("SELECT chat_id FROM tasks WHERE task_id = ?", taskId);
+    if (!task) return;
+    for (const event of calls) {
+      if (!event || !Number.isSafeInteger(event.call_index) || event.call_index <= 0 ||
+          typeof event.requested_model !== "string" || !/^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(event.requested_model) ||
+          typeof event.outcome !== "string" || !/^[a-z0-9_]{1,32}$/i.test(event.outcome)) continue;
+      this.insertModelUsage({
+        usageId: "evolve:" + runId + ":" + attempt + ":" + event.call_index,
+        chatId: task.chat_id, source: "evolve", taskId, callIndex: event.call_index, event,
+      });
+    }
+  }
+
+  taskList(chatId) {
+    const tasks = this.sql.exec(
+      "SELECT task_id, '网站' AS kind, " +
+      "CASE WHEN reviews.task_id IS NOT NULL THEN 'review:' || reviews.state " +
+      "ELSE tasks.dispatch_state END AS state, tasks.model_id, tasks.created_at " +
+      "FROM tasks LEFT JOIN site_reviews AS reviews USING(task_id) WHERE tasks.chat_id = ? " +
+      "UNION ALL SELECT task_id, '生图' AS kind, state, NULL AS model_id, created_at " +
+      "FROM image_tasks WHERE chat_id = ? ORDER BY created_at DESC LIMIT 8",
+      chatId, chatId,
+    ).toArray();
+    if (!tasks.length) return "当前没有历史任务。";
+    const labels = {
+      queued: "已入队", checking: "核对中", dispatched: "等待回执", unknown: "待核实", failed: "失败",
+      pending: "等待审核", dispatching: "准备发布", publishing: "发布中", published: "已发布",
+      cancelled: "已取消", expired: "已过期",
+    };
+    return ["最近任务", ...tasks.map(({ task_id: id, kind, state, model_id: modelId }) => {
+      const stateKey = state.startsWith("review:") ? state.slice(7) : state;
+      return id + " · " + kind + " · " + (labels[stateKey] ?? stateKey) + (modelId && normalizeChatModel(modelId)
+        ? " · " + chatModelLabel(this.env, modelId) : "");
+    })].join("\n");
+  }
+
+  taskDetails(chatId, taskId) {
+    if (!taskId) return "发送 /tasks 查看最近任务，再用 /task <完整任务ID> 查询详情。";
+    if (!/^[a-f0-9-]{36}$/i.test(taskId)) return "任务 ID 格式无效，请从 /tasks 复制完整 ID。";
+    const task = this.first("SELECT * FROM tasks WHERE task_id = ? AND chat_id = ?", taskId, chatId);
+    if (task) {
+      const run = this.first("SELECT * FROM runs WHERE task_id = ? ORDER BY attempt DESC LIMIT 1", taskId);
+      const review = this.first("SELECT * FROM site_reviews WHERE task_id = ? AND chat_id = ?", taskId, chatId);
+      const model = normalizeChatModel(task.model_id) ? chatModelLabel(this.env, task.model_id) : "模型未绑定";
+      const reviewStates = {
+        pending: "等待补丁审核", dispatching: "正在启动发布", checking: "正在核对发布",
+        publishing: "发布中", published: "已发布", cancelled: "已取消", expired: "已过期", failed: "失败",
+      };
+      const runId = review ? (review.publish_run_id ?? review.source_run_id) : run?.run_id;
+      const runUrl = runId ? "https://github.com/" + this.repo + "/actions/runs/" + runId : null;
+      const reviewResult = review?.publish_conclusion
+        ? ({ success: "发布成功", failure: "发布失败", cancelled: "已取消", timed_out: "发布超时" }[review.publish_conclusion]
+          ?? "发布结果：" + review.publish_conclusion)
+        : null;
+      const status = review
+        ? (review.publish_conclusion === "success" && review.state === "failed"
+          ? "发布成功，回执状态待核实" : reviewStates[review.state] ?? review.state)
+        : task.dispatch_state;
+      const result = review
+        ? (reviewResult ?? (review.state === "failed" ? "发布未成功启动或结果待核实"
+          : review.state === "cancelled" ? "审核已取消" : review.state === "expired" ? "审核已过期" : "等待发布回执"))
+        : (run?.conclusion ?? "等待回执");
+      return [
+        "网站任务 " + task.task_id,
+        "模型：" + model,
+        "阶段：" + status,
+        "运行结果：" + result,
+        review?.publish_summary || review?.summary ? "摘要：" + (review.publish_summary || review.summary) :
+          (run?.summary ? "摘要：" + run.summary : null),
+        runUrl ? "运行记录：" + runUrl : (review ? "源运行：https://github.com/" + this.repo +
+          "/actions/runs/" + review.source_run_id : null),
+      ].filter(Boolean).join("\n");
+    }
+    const image = this.first("SELECT task_id, mode, state, phase, created_at FROM image_tasks WHERE task_id = ? AND chat_id = ?",
+      taskId, chatId);
+    if (!image) return "没有找到这个任务，或它不属于当前聊天。";
+    const phaseLabels = {
+      queued: "等待电脑领取", waiting_comfy: "等待本地生成器空闲", loading: "准备模型",
+      encoding: "编码提示词", generating: "生成中", sampling: "采样中", decoding: "解码图片",
+      saving: "保存图片", uploading: "回传图片", sent: "已完成", failed: "失败",
+      delivery_unknown: "发送结果待核实", expired: "排队超时", cancelled: "已取消",
+    };
+    return ["生图任务 " + image.task_id, "模式：" + (image.mode === "preview" ? "预览" : "标准"),
+      "阶段：" + (phaseLabels[image.phase] ?? phaseLabels[image.state] ?? image.state),
+      "创建时间：" + new Date(image.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })].join("\n");
   }
 
   async fetch(request) {
@@ -88,6 +215,9 @@ export class TaskStore {
       case "/completed":
         this.storage.transactionSync(() => this.recordCompletion(data));
         await this.schedule();
+        return Response.json({ ok: true });
+      case "/model-usage":
+        this.storage.transactionSync(() => this.recordEvolveUsage(data.taskId, data.runId, data.attempt, data.calls));
         return Response.json({ ok: true });
       case "/review-ready": {
         const result = this.storage.transactionSync(() => this.recordReviewReady(data));

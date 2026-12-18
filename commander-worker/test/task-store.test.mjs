@@ -185,6 +185,16 @@ function fixture(t, options = {}) {
       "X-Task-Signature": "sha256=" + signature,
     });
   }
+  function reportUsage(calls, { secret = env.TASK_RESULT_SECRET, timestamp, taskId = task().task_id,
+    resultRunId = runId, attempt = 1 } = {}) {
+    const payload = { task_id: taskId, run_id: resultRunId, run_attempt: attempt, calls };
+    timestamp ??= String(Math.floor(now / 1000));
+    const signature = createHmac("sha256", secret).update(timestamp + ".")
+      .update(JSON.stringify(payload)).digest("hex");
+    return request("/callbacks/model-usage", payload, {
+      "X-Task-Timestamp": timestamp, "X-Task-Signature": "sha256=" + signature,
+    });
+  }
   function completed(conclusion, { attempt = 1, secret = env.GITHUB_WEBHOOK_SECRET, repo,
     workflowPath = ".github/workflows/evolve.yml", resultRunId = runId, title } = {}) {
     const payload = {
@@ -266,7 +276,7 @@ function fixture(t, options = {}) {
   }
 
   return {
-    db, task, run, chat, seedTask, sendText, callback, report, completed, reviewReady, tick,
+    db, task, run, chat, seedTask, sendText, callback, report, reportUsage, completed, reviewReady, tick,
     get store() { return store; },
     dispatches, dispatchPaths, lookups, messages, modelRequests, edits, photos, progressEdits, bridge, imageResult,
     image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
@@ -580,6 +590,40 @@ test("menu commands return locally even without a model key", async (t) => {
   assert.equal(f.modelRequests.length, 0);
   assert.equal(f.dispatches.length, 0);
   assert.equal(f.hasAlarm(), false);
+});
+
+test("/tasks and /task provide a private, model-free cross-tool task center", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  const id = f.task().task_id;
+  const list = await (await f.sendText("/tasks", 900)).json();
+  assert.equal(list.method, "sendMessage");
+  assert.match(list.text, /最近任务/);
+  assert.match(list.text, new RegExp(id));
+  assert.match(list.text, /网站 · 已入队/);
+
+  const details = await (await f.sendText("/task " + id, 901)).json();
+  assert.match(details.text, new RegExp("网站任务 " + id));
+  assert.match(details.text, /deepseek-flash/);
+  assert.match(details.text, /等待回执/);
+  assert.match(f.store.taskDetails(chatId + 1, id), /不属于当前聊天/);
+  assert.match((await (await f.sendText("/task invalid", 902)).json()).text, /ID 格式无效/);
+  assert.equal(f.modelRequests.length, 0);
+});
+
+test("task center reports terminal patch-review state instead of stale dispatch state", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  await f.reviewReady();
+  const id = f.task().task_id;
+  f.db.prepare("UPDATE site_reviews SET state = 'cancelled' WHERE task_id = ?").run(id);
+  const list = await (await f.sendText("/tasks", 910)).json();
+  assert.match(list.text, /网站 · 已取消/);
+  const details = await (await f.sendText("/task " + id, 911)).json();
+  assert.match(details.text, /阶段：已取消/);
+  assert.match(details.text, /运行结果：审核已取消/);
+  assert.doesNotMatch(details.text, /运行结果：success|阶段：dispatched/);
 });
 
 test("Telegram messages must match both the allowlisted user and the private chat", async (t) => {
@@ -1067,6 +1111,42 @@ test("a new message freezes the old button before a slow refinement finishes", a
   assert.equal(f.dispatches.length, 0);
 });
 
+test("a newer message suppresses a late proposal but carries the earlier user message into context", async (t) => {
+  const started = Promise.withResolvers();
+  const continuation = Promise.withResolvers();
+  let turns = 0;
+  const f = fixture(t, {
+    model: () => {
+      if (turns++ === 0) {
+        started.resolve();
+        return continuation.promise;
+      }
+      return modelReply("我把前后两条一起考虑了。");
+    },
+  });
+  await f.sendText("第一条需求", 100);
+  const firstRun = f.tick();
+  await started.promise;
+  await f.sendText("补充要求", 101);
+  continuation.resolve(modelReply("迟到草案", racingDraft));
+  await firstRun;
+
+  assert.equal(f.chat().proposal, null);
+  assert.deepEqual(JSON.parse(f.chat().history), [{ user: "第一条需求", assistant: null }]);
+  await f.tick();
+  const messages = f.modelRequests[1].body.messages;
+  assert.ok(messages.some(({ role, content }) => role === "user" && content === "第一条需求"));
+  assert.ok(messages.some(({ role, content }) => role === "user" && content.includes("补充要求")));
+  await f.tick();
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.messages[0].text, "我把前后两条一起考虑了。");
+  assert.deepEqual(JSON.parse(f.chat().history), [
+    { user: "第一条需求", assistant: null },
+    { user: "补充要求", assistant: "我把前后两条一起考虑了。" },
+  ]);
+  assert.equal(f.dispatches.length, 0);
+});
+
 test("a late model reply after /reset cannot recreate history, proposal, or dispatch", async (t) => {
   const started = Promise.withResolvers();
   const continuation = Promise.withResolvers();
@@ -1112,6 +1192,55 @@ test("Worker telemetry records counts from a truncated completion without loggin
   assert.equal(events[0].completion_tokens, 128);
   assert.equal(events[0].truncated, true);
   assert.doesNotMatch(JSON.stringify(events[0]), /fixture|Authorization|content/);
+});
+
+test("/usage combines signed website-task totals with chat totals and deduplicates callbacks", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  const calls = [
+    { call_index: 1, requested_model: "gpt-6.1-sol", response_model: "gpt-6.1-sol",
+      outcome: "received", http_status: 200, prompt_tokens: 1200, prompt_cache_hit_tokens: 700,
+      prompt_cache_miss_tokens: 500, completion_tokens: 340, reasoning_tokens: 22 },
+    { call_index: 2, requested_model: "gpt-6.1-sol", response_model: null,
+      outcome: "timeout", http_status: null, prompt_tokens: null, prompt_cache_hit_tokens: null,
+      prompt_cache_miss_tokens: null, completion_tokens: null, reasoning_tokens: null },
+  ];
+  assert.equal((await f.reportUsage(calls, { secret: "wrong" })).status, 401);
+  assert.equal((await f.reportUsage(calls)).status, 200);
+  assert.equal((await f.reportUsage(calls)).status, 200);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM model_usage").get().count, 2);
+
+  const before = f.modelRequests.length;
+  const response = await f.sendText("/usage", 501);
+  const text = (await response.json()).text;
+  assert.match(text, /gpt-6\.1-sol（网站任务）/);
+  assert.match(text, /今日 2 次，输入 1200 \/ 输出 340 tokens/);
+  assert.match(text, /缓存命中 700，未命中 500，1 次用量未知/);
+  assert.equal(f.modelRequests.length, before);
+});
+
+test("chat model token usage persists exact provider counts without storing prompts or replies", async (t) => {
+  const f = fixture(t, { model: () => Response.json({
+    model: "deepseek-flash",
+    choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ reply: "用量测试回复", proposal: null }) } }],
+    usage: { prompt_tokens: 95, prompt_cache_hit_tokens: 20, prompt_cache_miss_tokens: 75,
+      completion_tokens: 18, completion_tokens_details: { reasoning_tokens: 2 } },
+  }) });
+  await f.sendText("绝不写进用量账本的测试问题");
+  await f.tick();
+  await f.tick();
+  const row = f.db.prepare("SELECT * FROM model_usage").get();
+  assert.equal(row.model_id, "deepseek-flash");
+  assert.equal(row.source, "telegram");
+  assert.equal(row.prompt_tokens, 95);
+  assert.equal(row.cache_hit_tokens, 20);
+  assert.equal(row.cache_miss_tokens, 75);
+  assert.equal(row.completion_tokens, 18);
+  assert.equal(row.reasoning_tokens, 2);
+  assert.equal(JSON.stringify(row).includes("测试问题"), false);
+  assert.equal(JSON.stringify(row).includes("用量测试回复"), false);
+  assert.equal((await (await f.sendText("/usage", 502)).json()).method, "sendMessage");
+  assert.equal(f.modelRequests.length, 1);
 });
 
 test("Actions telemetry separates known cache counts from unknown usage and preserves errors", async (t) => {

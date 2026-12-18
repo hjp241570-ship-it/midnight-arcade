@@ -26,9 +26,9 @@ function setup(t, replies, options = {}) {
     return reply instanceof Response ? reply : Response.json({ choices: [reply] });
   });
   return {
-    run: (prompt = "更新游戏站", modelId = options.modelId ?? "deepseek", budgetLimits) => evolveSite({
+    run: (prompt = "更新游戏站", modelId = options.modelId ?? "deepseek", budgetLimits, githubOutput) => evolveSite({
       siteDir, prompt, modelId, taskId: "11111111-1111-4111-8111-111111111111",
-      budgetLimits,
+      budgetLimits, githubOutput,
       env: { DEEPSEEK_API_KEY: "fixture-key", JARVIS_API_KEY: "fixture-jarvis", ...options.env },
     }),
     path: (name) => path.join(siteDir, name),
@@ -198,6 +198,25 @@ test("the selected Sol model uses its Jarvis Responses endpoint and credentials"
   assert.equal(f.requests[0].store, false);
   assert.equal(f.requests[0].text.format.type, "json_object");
   assert.equal(f.read("index.html"), original.replace("旧标题", "Sol 标题"));
+});
+
+test("evolve reports provider-returned token counts through the explicit GitHub output channel", async (t) => {
+  const f = setup(t, [responsesPlan({
+    "index.html": [{ before: "旧标题", after: "新标题" }],
+  }, "更新", "gpt-6-astra")], { modelId: "astra" });
+  const output = path.join(os.tmpdir(), "midnight-evolve-output-" + crypto.randomUUID());
+  t.after(() => fs.rmSync(output, { force: true }));
+  await f.run("更新首页标题", "astra", undefined, output);
+  const contents = fs.readFileSync(output, "utf8");
+  const calls = JSON.parse(/^model_usage=(.*)$/mu.exec(contents)?.[1]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    call_index: 1, requested_model: "gpt-6-astra", response_model: "gpt-6-astra",
+    outcome: "received", http_status: 200, prompt_tokens: 42,
+    prompt_cache_hit_tokens: 10, prompt_cache_miss_tokens: 32,
+    completion_tokens: 18, reasoning_tokens: null,
+  });
+  assert.doesNotMatch(contents, /旧标题|新标题/);
 });
 
 test("every allowlisted Jarvis model is routed consistently for site edits", async (t) => {

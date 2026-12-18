@@ -2,7 +2,7 @@
 
 ## Telegram 聊天模型切换
 
-发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。
+发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。发送 `/tasks` 查看最近网站和生图任务，再用 `/task <完整任务ID>` 看状态与回执。发送 `/usage` 可查看近 30 天聊天与网站任务的真实 token 统计。
 
 新增三个服务商模型 ID：`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.3-astra`。这些是用户提供的 Jarvis 网关模型名称，真实可用性与权限以服务商账户为准，不作为 OpenAI 官方型号声明。
 
@@ -12,7 +12,7 @@ Cloudflare Worker 的 **commander-worker → Settings → Variables and Secrets*
 
 切换聊天模型会携带最近对话历史；切换到不同模型时，旧的待确认提案和未发送回复失效，防止迟到的旧模型回复恢复可执行草案。网站任务在确认时将提案模型快照写入 Durable Object，并传给 GitHub Actions；运行中切换模型不会改变已入队任务。模型输出仍校验固定 JSON，网站修改仍须用户确认。`/draw` 使用固定的本地生图模型，不受聊天模型选择影响。
 
-Jarvis 的 `sol` 最多等待 60 秒，`astra` 与 `astra63` 最多等待 120 秒，输出预算上限 4096 tokens。Responses 请求不会因错误自动换供应商或重发付费请求。流读取有长度和事件数上限，未完整收到成功终态的回复不能成为提案。Worker 日志记录模型名、更新 ID、排队等待时间、流阶段计时及 token 数，不记录密钥、提示词或回复正文。
+Telegram 聊天请求对 Jarvis Sol 最多等待 60 秒，对 Astra 型号最多等待 120 秒，输出上限 4096 tokens。GitHub 网站任务使用独立的单次 15 分钟总时限和 3 分钟流空闲时限，并有整个任务的调用数与 token 预算。Responses 请求不会因错误自动切换供应商或重发付费请求。流读取有长度和事件数上限，未完整收到成功终态的回复不能成为提案。Worker 日志记录模型名、更新 ID、排队等待时间、流阶段计时及 token 数，不记录密钥、提示词或回复正文。
 
 部署前检查使用 `node --test commander-worker/test/task-store.test.mjs`，其中也加载 Responses 适配与模型路由的回归测试。真实模型连通性需用户完成 Secret 配置后验证。
 
@@ -43,6 +43,8 @@ Telegram 私聊发送 `/draw 雨窗边的一只橘猫`；普通消息仍走原�
 - `/clear` 清空对话与网站提案，不中断已经提交给 ComfyUI 的生图任务。
 
 ## 验证
+
+用量记录只保存服务商返回的模型名、token 计数、状态和调用时间，不保存提示词或回复正文。历史记录保留 90 天。服务商未返回 token 数时会显示用量未知，不估算费用。成功、失败或需审核的网站任务都会由 GitHub Actions 通过已有的 `TASK_RESULT_SECRET` 签名回报模型调用统计。
 
 Worker：`node --test commander-worker/test/task-store.test.mjs`。
 

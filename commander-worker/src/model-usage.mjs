@@ -83,6 +83,9 @@ export async function fetchModelCompletion(source, requestedModel, url, init, co
 
     if (source === "telegram") console.log(event);
     else console.log(JSON.stringify(event));
+    try { context.onUsage?.(event); } catch {
+      if (source === "telegram") console.warn({ event: "model_usage_persist_failed", update_id: event.update_id });
+    }
   }
 }
 
@@ -144,5 +147,8 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
     };
     if (source === "telegram") console.log(event);
     else console.log(JSON.stringify(event));
+    try { context.onUsage?.(event); } catch {
+      if (source === "telegram") console.warn({ event: "model_usage_persist_failed", update_id: event.update_id });
+    }
   }
 }

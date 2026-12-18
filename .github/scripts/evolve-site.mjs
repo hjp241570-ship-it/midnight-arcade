@@ -69,10 +69,10 @@ class ModelBudgetExceeded extends Error {
   }
 }
 
-function createModelBudget(modelId, taskId, limits = taskModelBudget) {
+function createModelBudget(modelId, taskId, limits = taskModelBudget, githubOutput = null) {
   return {
     modelId, taskId, calls: 0, promptTokens: 0, reservedPromptTokens: 0,
-    completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, limits,
+    completionTokens: 0, cacheHitTokens: 0, cacheMissTokens: 0, usageCalls: [], limits, githubOutput,
   };
 }
 
@@ -98,16 +98,28 @@ function recordModelUsage(budget, data, estimatedPromptTokens, maxOutputTokens) 
 }
 
 function reportModelBudget(budget) {
-  console.log(JSON.stringify({
+  const reportedTotal = (key) => {
+    const counts = budget.usageCalls.map((entry) => entry[key]).filter((value) => Number.isSafeInteger(value) && value >= 0);
+    return counts.length ? counts.reduce((sum, value) => sum + value, 0) : null;
+  };
+  const unknownCalls = budget.usageCalls.filter((entry) =>
+    entry.prompt_tokens === null || entry.completion_tokens === null).length;
+  const usage = {
     event: "evolve_task_usage",
     task_id: budget.taskId,
     model_id: budget.modelId,
     calls: budget.calls,
-    prompt_tokens: budget.promptTokens,
-    prompt_cache_hit_tokens: budget.cacheHitTokens,
-    prompt_cache_miss_tokens: budget.cacheMissTokens,
-    completion_tokens: budget.completionTokens,
-  }));
+    prompt_tokens: reportedTotal("prompt_tokens"),
+    prompt_cache_hit_tokens: reportedTotal("prompt_cache_hit_tokens"),
+    prompt_cache_miss_tokens: reportedTotal("prompt_cache_miss_tokens"),
+    completion_tokens: reportedTotal("completion_tokens"),
+    usage_unknown_calls: unknownCalls,
+    usage_calls: budget.usageCalls,
+  };
+  console.log(JSON.stringify(usage));
+  if (budget.githubOutput) {
+    fs.appendFileSync(budget.githubOutput, "model_usage=" + JSON.stringify(budget.usageCalls) + "\n");
+  }
 }
 
 function isObject(value) {
@@ -582,6 +594,18 @@ async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget)
     }, {
       taskId: budget.taskId,
       callIndex: requestIndex,
+      onUsage: (event) => budget.usageCalls.push({
+        call_index: event.call_index,
+        requested_model: event.requested_model,
+        response_model: event.response_model,
+        outcome: event.outcome,
+        http_status: event.http_status,
+        prompt_tokens: event.prompt_tokens,
+        prompt_cache_hit_tokens: event.prompt_cache_hit_tokens,
+        prompt_cache_miss_tokens: event.prompt_cache_miss_tokens,
+        completion_tokens: event.completion_tokens,
+        reasoning_tokens: event.reasoning_tokens,
+      }),
       ...(responsesApi ? { responseLimits: siteResponseLimits } : {}),
     });
     recordModelUsage(budget, result.data, estimatedPromptTokens,
@@ -834,7 +858,8 @@ async function repairSiteFragments(modelConfig, budget, prompt, initialPlan, sit
   return { plan, built };
 }
 
-export async function evolveSite({ siteDir, prompt, modelId, env = {}, apiKey, taskId = null, budgetLimits }) {
+export async function evolveSite({ siteDir, prompt, modelId, env = {}, apiKey, taskId = null, budgetLimits,
+  githubOutput = null }) {
   const selectedModel = normalizeChatModel(modelId);
   if (!selectedModel) throw new Error("A supported SITE_MODEL_ID is required; refusing to choose a provider implicitly.");
   const modelEnv = { ...env };
@@ -843,7 +868,7 @@ export async function evolveSite({ siteDir, prompt, modelId, env = {}, apiKey, t
     else modelEnv.JARVIS_API_KEY = apiKey;
   }
   const modelConfig = chatModelConfig(modelEnv, selectedModel);
-  const budget = createModelBudget(selectedModel, taskId, budgetLimits ?? taskModelBudget);
+  const budget = createModelBudget(selectedModel, taskId, budgetLimits ?? taskModelBudget, githubOutput);
   try {
     if (!modelConfig.apiKey?.trim()) {
       throw new Error("Selected model credentials are missing (" + modelConfig.secretName + ").");
@@ -898,6 +923,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       modelId,
       env: process.env,
       taskId: process.env.SITE_TASK_ID || process.env.GITHUB_RUN_ID || null,
+      githubOutput: process.env.GITHUB_OUTPUT || null,
     });
     fs.appendFileSync(process.env.GITHUB_OUTPUT, "commit_msg=" + summary + "\n");
   } catch (error) {
