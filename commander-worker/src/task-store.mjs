@@ -472,15 +472,15 @@ export class TaskStore {
   }
 
   async schedule() {
-    const { next: taskDue } = this.first(
-      "SELECT MIN(due_at) AS next FROM (" +
-      "SELECT MIN(dispatch_due_at) AS due_at FROM tasks " +
-      "UNION ALL SELECT MIN(notify_due_at) FROM runs " +
-      "UNION ALL SELECT MIN(dispatch_due_at) FROM site_reviews " +
-      "UNION ALL SELECT MIN(notify_due_at) FROM site_reviews " +
-      "UNION ALL SELECT MIN(expires_at) FROM site_reviews WHERE state='pending' " +
-      "UNION ALL SELECT MIN(next_at) FROM reminders WHERE state='scheduled')",
-    );
+    const dueTimes = [
+      this.first("SELECT MIN(dispatch_due_at) AS next FROM tasks")?.next,
+      this.first("SELECT MIN(notify_due_at) AS next FROM runs")?.next,
+      this.first("SELECT MIN(dispatch_due_at) AS next FROM site_reviews")?.next,
+      this.first("SELECT MIN(notify_due_at) AS next FROM site_reviews")?.next,
+      this.first("SELECT MIN(expires_at) AS next FROM site_reviews WHERE state='pending'")?.next,
+      this.first("SELECT MIN(next_at) AS next FROM reminders WHERE state='scheduled'")?.next,
+    ].filter(Number.isFinite);
+    const taskDue = dueTimes.length ? Math.min(...dueTimes) : null;
     const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity, this.images.nextDue() ?? Infinity);
     if (!Number.isFinite(next)) return;
 

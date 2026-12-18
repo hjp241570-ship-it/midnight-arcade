@@ -27,6 +27,8 @@ function fixture(t, options = {}) {
     sql: {
       exec: (query, ...args) => {
         // Cloudflare executes SQL eagerly even when a cursor is ignored.
+        const compoundTerms = (query.match(/\bUNION(?:\s+ALL)?\b/gi) ?? []).length + 1;
+        if (compoundTerms > 5) throw new Error("too many terms in compound SELECT: SQLITE_ERROR");
         const rows = db.prepare(query).all(...args);
         return { toArray: () => rows };
       },
@@ -1792,6 +1794,14 @@ test("terminal task retention cleanup deletes at most one bounded batch per call
   const next = f.store.storage.transactionSync(() => f.store.cleanupTerminalTasks());
   assert.equal(next, 3);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM tasks").get().count, 0);
+});
+
+test("Telegram intake schedules alarms within Cloudflare SQLite compound-select limits", async (t) => {
+  const f = fixture(t);
+  const response = await f.sendText("/status", 1_900);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).method, "sendMessage");
+  assert.equal(f.modelRequests.length, 0);
 });
 
 test("confirmed reminder is scheduled once, duplicate confirmation is inert, and alarm sends once", async (t) => {
