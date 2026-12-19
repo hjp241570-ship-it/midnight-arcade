@@ -155,10 +155,19 @@ export class TaskStore {
       "result TEXT, started_at INTEGER, completed_at INTEGER, UNIQUE (automation_id, scheduled_for))"
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS automation_executions_due ON automation_executions(state, scheduled_for)");
-    this.sql.exec(
-      "UPDATE automation_executions SET state='unknown',completed_at=? WHERE state='running'",
-      Date.now(),
-    );
+    this.storage.transactionSync(() => {
+      // An interrupted external request or report may already have taken effect.
+      // Stop its plan without replaying the occurrence or holding an active slot.
+      this.sql.exec(
+        "UPDATE automations SET state='failed',next_at=NULL,last_error=? WHERE state IN ('active','paused') " +
+        "AND automation_id IN (SELECT automation_id FROM automation_executions WHERE state='running')",
+        "上次巡检执行被中断，结果待核实；未自动重试。",
+      );
+      this.sql.exec(
+        "UPDATE automation_executions SET state='unknown',completed_at=? WHERE state='running'",
+        Date.now(),
+      );
+    });
     this.sql.exec("CREATE TABLE IF NOT EXISTS automation_sequences (sequence_id INTEGER PRIMARY KEY AUTOINCREMENT)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_retention ON tasks(created_at, dispatch_state)");
@@ -654,16 +663,19 @@ export class TaskStore {
     const delivery = await sendTelegram(this.env, automation.chat_id, report);
     const sent = Number.isSafeInteger(delivery.result?.message_id) && delivery.result.message_id > 0;
     const state = sent ? "sent" : delivery.status === null || delivery.status >= 500 ? "unknown" : "failed";
-    this.sql.exec(
-      "UPDATE automation_executions SET state=?,result=?,completed_at=? WHERE execution_id=? AND state='running'",
-      state, report.slice(0, 2000), Date.now(), claimed.execution_id,
-    );
-    this.sql.exec(
-      "UPDATE automations SET last_result=?,last_error=?,state=CASE " +
-      "WHEN ? >= max_runs AND state='active' THEN 'completed' ELSE state END WHERE automation_id=?",
-      report.slice(0, 500), sent ? null : state === "unknown" ? "Telegram 回执状态待核实" : "Telegram 回执发送失败",
-      claimed.run_number, automation.automation_id,
-    );
+    this.storage.transactionSync(() => {
+      this.sql.exec(
+        "UPDATE automation_executions SET state=?,result=?,completed_at=? WHERE execution_id=? AND state='running'",
+        state, report.slice(0, 2000), Date.now(), claimed.execution_id,
+      );
+      this.sql.exec(
+        "UPDATE automations SET last_result=?,last_error=CASE WHEN state IN ('failed','cancelled') " +
+        "THEN last_error ELSE ? END,state=CASE " +
+        "WHEN ? >= max_runs AND state IN ('active','paused') THEN 'completed' ELSE state END WHERE automation_id=?",
+        report.slice(0, 500), sent ? null : state === "unknown" ? "Telegram 回执状态待核实" : "Telegram 回执发送失败",
+        claimed.run_number, automation.automation_id,
+      );
+    });
   }
 
   queuedWorkerAutomation() {

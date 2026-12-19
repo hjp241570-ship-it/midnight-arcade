@@ -2207,6 +2207,178 @@ test("pausing a queued worker automation cancels it before a restart can run it"
   assert.equal(f.messages.length, 0);
 });
 
+test("a worker automation interrupted while running stops after restart without retrying", async (t) => {
+  for (const frequency of ["once", "daily"]) {
+    for (const paused of [false, true]) {
+      await t.test(frequency + (paused ? " paused" : " active"), async (t) => {
+        const now = 1_800_000_000_000;
+        const f = fixture(t);
+        const normalized = normalizeToolProposal(urlMonitorProposal(now, {
+          frequency, max_runs: frequency === "once" ? 1 : 3,
+        }), now);
+        const created = f.store.createAutomation(4_211, chatId, {
+          ...normalized, id: crypto.randomUUID(), modelId: "deepseek",
+        });
+        f.advance(normalized.input.firstAt - now);
+        const occurrence = f.store.enqueueDueAutomation(normalized.input.firstAt);
+        // Persist the state left behind when the process dies during external I/O.
+        f.db.prepare("UPDATE automation_executions SET state='running',started_at=? WHERE execution_id=?")
+          .run(normalized.input.firstAt, occurrence.executionId);
+        if (paused) {
+          assert.match(f.store.setAutomationState(chatId, created.automationId, "pause"), /已暂停/);
+        }
+
+        f.restart();
+        const automation = f.db.prepare("SELECT state,next_at,run_count,last_error FROM automations").get();
+        assert.equal(automation.state, "failed");
+        assert.equal(automation.next_at, null);
+        assert.equal(automation.run_count, 1, "an uncertain run must not restore its execution allowance");
+        assert.match(automation.last_error, /中断.*待核实/);
+        const execution = f.db.prepare("SELECT state,completed_at FROM automation_executions").get();
+        assert.equal(execution.state, "unknown");
+        assert.equal(execution.completed_at, normalized.input.firstAt);
+        assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations WHERE state IN ('active','paused')")
+          .get().count, 0, "an interrupted plan must release its active-plan slot");
+        assert.match(f.store.automationList(chatId), /已停止（失败）.*中断/);
+
+        f.advance(7 * 24 * 60 * 60 * 1000);
+        f.restart();
+        await f.store.alarm();
+        await f.store.executeWorkerAutomation(occurrence);
+        assert.deepEqual(f.db.prepare("SELECT state,next_at,run_count,last_error FROM automations").get(), automation);
+        assert.deepEqual(f.db.prepare("SELECT state,completed_at FROM automation_executions").get(), execution);
+        assert.equal(f.healthRequests.length, 0);
+        assert.equal(f.messages.length, 0, "uncertain external effects must not be replayed");
+      });
+    }
+  }
+});
+
+test("restart preserves a cancelled worker plan and does not stop a plan for an earlier uncertain report", async (t) => {
+  for (const cancelled of [false, true]) {
+    await t.test(cancelled ? "cancelled during execution" : "earlier uncertain delivery", async (t) => {
+      const now = 1_800_000_000_000;
+      const f = fixture(t);
+      const normalized = normalizeToolProposal(urlMonitorProposal(now, { frequency: "daily", max_runs: 3 }), now);
+      const created = f.store.createAutomation(4_212, chatId, {
+        ...normalized, id: crypto.randomUUID(), modelId: "deepseek",
+      });
+      f.advance(normalized.input.firstAt - now);
+      const occurrence = f.store.enqueueDueAutomation(normalized.input.firstAt);
+      f.db.prepare("UPDATE automation_executions SET state=? WHERE execution_id=?")
+        .run(cancelled ? "running" : "unknown", occurrence.executionId);
+      if (cancelled) assert.match(f.store.setAutomationState(chatId, created.automationId, "delete"), /已终止/);
+      const before = f.db.prepare("SELECT state,next_at,run_count,last_error FROM automations").get();
+
+      f.restart();
+      assert.deepEqual(f.db.prepare("SELECT state,next_at,run_count,last_error FROM automations").get(), before);
+      assert.equal(f.db.prepare("SELECT state FROM automation_executions").get().state, "unknown");
+    });
+  }
+});
+
+test("finishing a paused worker automation completes only its final run and preserves terminal states", async (t) => {
+  for (const scenario of [
+    { frequency: "once", maxRuns: 1, action: "pause", expected: "completed" },
+    { frequency: "daily", maxRuns: 2, action: "pause", expected: "completed", final: true },
+    { frequency: "daily", maxRuns: 2, action: "pause", expected: "paused" },
+    { frequency: "once", maxRuns: 1, action: "delete", expected: "cancelled" },
+    { frequency: "once", maxRuns: 1, action: "fail", expected: "failed" },
+  ]) {
+    await t.test(scenario.frequency + " " + scenario.action + " -> " + scenario.expected, async (t) => {
+      const now = 1_800_000_000_000;
+      let enterReport, releaseReport;
+      let reportCount = 0;
+      const reporting = new Promise((resolve) => { enterReport = resolve; });
+      const finishReport = new Promise((resolve) => { releaseReport = resolve; });
+      const f = fixture(t, { telegram: async () => {
+        reportCount++;
+        if (reportCount === (scenario.final ? 2 : 1)) {
+          enterReport();
+          await finishReport;
+        }
+        return Response.json({ ok: true, result: { message_id: reportCount } });
+      } });
+      const normalized = normalizeToolProposal(urlMonitorProposal(now, {
+        frequency: scenario.frequency, max_runs: scenario.maxRuns,
+      }), now);
+      const created = f.store.createAutomation(4_213, chatId, {
+        ...normalized, id: crypto.randomUUID(), modelId: "deepseek",
+      });
+      if (scenario.final) {
+        // Finish the first occurrence normally before pausing the final one.
+        f.advance(normalized.input.firstAt - now);
+        const first = f.store.enqueueDueAutomation(normalized.input.firstAt);
+        await f.store.executeWorkerAutomation(first);
+      }
+      const dueAt = f.db.prepare("SELECT next_at FROM automations").get().next_at;
+      f.advance(dueAt - Date.now());
+      const occurrence = f.store.enqueueDueAutomation(dueAt);
+      const execution = f.store.executeWorkerAutomation(occurrence);
+      await reporting;
+      assert.equal(f.db.prepare("SELECT state FROM automation_executions WHERE execution_id=?")
+        .get(occurrence.executionId).state, "running");
+      if (scenario.action === "fail") {
+        f.db.prepare("UPDATE automations SET state='failed',next_at=NULL,last_error=? WHERE automation_id=?")
+          .run("巡检执行失败", created.automationId);
+      } else {
+        const actionResult = f.store.setAutomationState(chatId, created.automationId, scenario.action);
+        assert.match(actionResult, scenario.action === "pause" ? /已暂停/ : /已终止/);
+      }
+      releaseReport();
+      await execution;
+
+      const automation = f.db.prepare("SELECT state,next_at,run_count FROM automations").get();
+      assert.equal(automation.state, scenario.expected);
+      assert.equal(automation.next_at, null);
+      assert.equal(automation.run_count, scenario.final ? 2 : 1);
+      if (scenario.expected === "failed") {
+        assert.equal(f.db.prepare("SELECT last_error FROM automations").get().last_error, "巡检执行失败");
+      }
+      assert.equal(f.db.prepare("SELECT state FROM automation_executions WHERE execution_id=?")
+        .get(occurrence.executionId).state, "sent");
+      if (scenario.expected === "completed") assert.match(f.store.automationList(chatId), /已完成/);
+      else if (scenario.expected === "paused") {
+        assert.match(f.store.setAutomationState(chatId, created.automationId, "resume"), /已恢复/);
+      }
+      const healthCount = f.healthRequests.length;
+      const messageCount = f.messages.length;
+      await f.store.executeWorkerAutomation(occurrence);
+      assert.equal(f.healthRequests.length, healthCount);
+      assert.equal(f.messages.length, messageCount);
+    });
+  }
+});
+
+test("interrupted report bookkeeping recovers without leaving a completed execution on an active plan", async (t) => {
+  const now = 1_800_000_000_000;
+  const f = fixture(t);
+  const normalized = normalizeToolProposal(urlMonitorProposal(now), now);
+  f.store.createAutomation(4_214, chatId, {
+    ...normalized, id: crypto.randomUUID(), modelId: "deepseek",
+  });
+  f.advance(normalized.input.firstAt - now);
+  const occurrence = f.store.enqueueDueAutomation(normalized.input.firstAt);
+  const originalExec = f.store.sql.exec;
+  const injectedFailure = new Error("Simulated interruption while saving the report");
+  t.mock.method(f.store.sql, "exec", (query, ...args) => {
+    if (query.startsWith("UPDATE automations SET last_result=")) throw injectedFailure;
+    return originalExec(query, ...args);
+  });
+  await assert.rejects(f.store.executeWorkerAutomation(occurrence), injectedFailure);
+  assert.equal(f.db.prepare("SELECT state FROM automation_executions").get().state, "running");
+  assert.equal(f.db.prepare("SELECT state FROM automations").get().state, "active");
+  const messageCount = f.messages.length;
+  const healthCount = f.healthRequests.length;
+
+  f.restart();
+  await f.store.alarm();
+  assert.equal(f.db.prepare("SELECT state FROM automation_executions").get().state, "unknown");
+  assert.equal(f.db.prepare("SELECT state FROM automations").get().state, "failed");
+  assert.equal(f.messages.length, messageCount, "a report already sent before interruption must not be replayed");
+  assert.equal(f.healthRequests.length, healthCount);
+});
+
 function automationBatchProposal(now) {
   const at = (minutes) => new Date(now + minutes * 60_000 + 8 * 60 * 60 * 1000)
     .toISOString().slice(0, 19) + "+08:00";
