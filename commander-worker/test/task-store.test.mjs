@@ -822,6 +822,25 @@ test("image rejection logs safe upstream identifiers and still sends the fixed e
   assert.equal(f.modelRequests.length, 1);
 });
 
+test("a provider image pause explains temporary unavailability without asking for repeated image uploads", async (t) => {
+  const logs = [];
+  t.mock.method(console, "warn", (event) => logs.push(event));
+  const f = fixture(t, { initialModel: "sol", responses: () => Response.json({ error: {
+    code: "invalid_request_error", message: "今天暂时不能发图片哦，换成文字描述再发一次就行～",
+  } }, { status: 400 }) });
+  await f.sendMedia(inboundPhoto("看看这张图"), 7_352);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.modelRequests.length, 1);
+  const event = logs.find((entry) => entry.event === "model_reply_failed");
+  assert.equal(event.issue, "image_rejected");
+  assert.equal(event.upstream_error_category, "image_input_temporarily_unavailable");
+  assert.match(event.upstream_error_message, /image input temporarily unavailable/);
+  assert.match(f.messages.at(-1).text, /暂时不接收图片.*文字描述/);
+  assert.doesNotMatch(f.messages.at(-1).text, /换一张|其它模型|invalid_request_error|image_input_temporarily_unavailable/);
+  assert.equal(f.messages.filter((message) => message.text?.includes("暂时不接收图片")).length, 1);
+});
+
 test("clearing, switching models, or sending newer text during image download prevents a stale paid request", async (t) => {
   for (const action of ["/clear", "/model astra", "先回答这条新问题"]) {
     await t.test(action, async (t) => {

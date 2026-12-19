@@ -72,6 +72,7 @@ test("a useful generic rejection summary survives without a parameter name and w
 
 test("Chinese diagnostics retain fixed technical meanings without exposing arbitrary Chinese text", async () => {
   for (const [message, category, fragment] of [
+    ["今天暂时不能发图片哦，换成文字描述再发一次就行～", "image_input_temporarily_unavailable", "image input temporarily unavailable"],
     ["暂不支持图片输入，请发送纯文本～", "unsupported_image_input", "unsupported image input"],
     ["图片输入未开放，请使用文本～", "unsupported_image_input", "image input unavailable"],
     ["只支持纯文本，请重试～", "unsupported_image_input", "only text supported"],
@@ -87,6 +88,14 @@ test("Chinese diagnostics retain fixed technical meanings without exposing arbit
     assert.equal(result.upstream_error_category, category);
     assert.ok(result.upstream_error_message.includes(fragment), result.upstream_error_message);
     assert.doesNotMatch(result.upstream_error_message, /[\p{Script=Han}]/u);
+  }
+});
+
+test("a temporary image pause is distinct from unsupported image capabilities or invalid bytes", async () => {
+  for (const phrase of ["暂时不能发图片", "暂时不能发送图片", "暂时无法接收图片"]) {
+    const result = await readImageErrorDiagnostics(Response.json({ error: { code: "invalid_request_error", message: phrase } }));
+    assert.equal(result.upstream_error_category, "image_input_temporarily_unavailable");
+    assert.equal(result.upstream_error_message, "image input temporarily unavailable");
   }
 });
 

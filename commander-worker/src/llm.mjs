@@ -225,7 +225,9 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       }
       if (image && [400, 415, 422].includes(response.status)) {
         throw new ModelReplyError("image_rejected",
-          "当前模型或网关未接受这张图片，请用 /model 尝试其它模型，或换一张图片后重新发送。", diagnostics);
+          diagnostics?.upstream_error_category === "image_input_temporarily_unavailable"
+            ? "当前识图服务暂时不接收图片，请先用文字描述图片内容；本次没有执行修改。"
+            : "当前模型或网关未接受这张图片，请用 /model 尝试其它模型，或换一张图片后重新发送。", diagnostics);
       }
       const message = response.status === 402 && responsesApi
         ? "当前模型账户余额或额度不足，请检查贾维斯服务商账户。"

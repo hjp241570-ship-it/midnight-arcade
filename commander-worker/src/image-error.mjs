@@ -26,6 +26,9 @@ function safeParameter(value) {
 // Map only fixed Chinese diagnostic terms to fixed English terms. Never retain
 // an arbitrary Chinese span, which could be reflected text from the image.
 const chineseDiagnostics = new Map([
+  ["暂时不能发图片", "image input temporarily unavailable"],
+  ["暂时不能发送图片", "image input temporarily unavailable"],
+  ["暂时无法接收图片", "image input temporarily unavailable"],
   ["仅支持纯文本", "only text supported"], ["只支持纯文本", "only text supported"],
   ["仅支持文本", "only text supported"], ["只支持文本", "only text supported"],
   ["暂不支持", "unsupported"], ["暂未支持", "unsupported"], ["尚不支持", "unsupported"],
@@ -56,6 +59,7 @@ function normalizedChineseDiagnostics(text) {
 
 function categoryValue(value) {
   const text = normalizedChineseDiagnostics(value.toLowerCase()).replace(/\s+/g, " ");
+  if (/image input temporarily unavailable/.test(text)) return "image_input_temporarily_unavailable";
   if (/context.{0,30}(length|limit)|too many tokens/.test(text)) return "context_limit";
   if (/unsupported.{0,40}(param|field)|unknown.{0,20}(param|field)|unrecognized.{0,20}(param|field)|(?:parameter|field).{0,20}unsupported/.test(text)) return "unsupported_parameter";
   if (/(not support|unsupported|does not support|cannot (?:process|accept)).{0,60}(image|vision|multimodal|input_image)|(?:image|vision|multimodal).{0,60}(not support|unsupported|unavailable)|only text supported/.test(text)) return "unsupported_image_input";
@@ -99,7 +103,7 @@ const diagnosticWords = new Set((
   "unknown_parameter unsupported_parameter invalid_request_error invalid_image_url invalid_base64 invalid_image_format " +
   "image_parse_error image_too_large unsupported_image invalid_image authentication rate quota billing timeout timed out " +
   "extracted extract resource processing process validly supported currently here available because when if but cannot " +
-  "more less equal greater smaller larger multiple single one either both such has have had need needs supported service client coding"
+  "more less equal greater smaller larger multiple single one either both such has have had need needs supported service client coding temporarily"
 ).split(/\s+/));
 
 function messageSummary(value, context) {
