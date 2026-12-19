@@ -8,6 +8,7 @@ test("image diagnostics retain only known error codes, schema parameter names an
   assert.deepEqual(await readImageErrorDiagnostics(response), {
     upstream_error_code: "unsupported_value", upstream_error_param: "input[n].content[n].type",
     upstream_error_category: "unsupported_image_input", upstream_error_body: "json",
+    upstream_error_message: "Unsupported input_image for this model; Bearer [redacted]; [redacted]",
   });
 });
 
@@ -22,7 +23,7 @@ test("unknown codes, arbitrary parameter names, secrets and image data cannot en
   }
 });
 
-test("image diagnostics identify common rejection categories without exposing the upstream message", async () => {
+test("image diagnostics preserve explanatory text alongside fixed rejection categories", async () => {
   for (const [message, expected] of [
     ["Unknown parameter: detail", "unsupported_parameter"],
     ["Invalid base64 image payload", "invalid_image_data"],
@@ -33,8 +34,60 @@ test("image diagnostics identify common rejection categories without exposing th
     const result = await readImageErrorDiagnostics(Response.json({ error: { message, param: "detail" } }));
     assert.equal(result.upstream_error_category, expected);
     assert.equal(result.upstream_error_param, "detail");
-    assert.ok(!JSON.stringify(result).includes(message));
+    assert.equal(result.upstream_error_message, message);
   }
+});
+
+test("error summaries redact known credentials and request echoes before enforcing their length limit", async () => {
+  const secret = "key.with-special/chars?private";
+  const caption = "private screenshot question";
+  const imageDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAprivate";
+  for (const message of [
+    "Invalid input: " + secret + " " + encodeURIComponent(secret) + " " + caption,
+    "Rejected https://example.org/image?token=short-token Bearer short-token api_key=another-token",
+    "Bad image: " + imageDataUrl.slice(0, 35),
+    'Bad image: data:image\\/png;base64,iVBORw0KGgoAAAprivate',
+    "Bad image: data%3Aimage%2Fpng%3Bbase64%2CiVBORw0KGgoAAAprivate",
+    "Bad image bytes: iVBORw0KGgoAAAprivate",
+    "Unknown field 'private-user-value' in request; expected 'input_image' at 'input[12].content[3].image_url'",
+    "Rejected user@example.org from 192.168.1.12; bot=12345678:ABCDEFGHIJKLMNOPQRSTUV",
+    "Invalid request " + "x".repeat(305) + " " + secret,
+  ]) {
+    const result = await readImageErrorDiagnostics(Response.json({ error: { message } }), undefined,
+      { secrets: [secret], requestTexts: [caption], imageDataUrl });
+    assert.ok(result.upstream_error_message.length <= 320);
+    assert.doesNotMatch(result.upstream_error_message,
+      /key\.with|key\.with-special|private|iVBOR|short-token|another-token|example\.org|user@|192\.168|ABCDEFGHIJKLMNOP|data:image/);
+  }
+});
+
+test("a useful generic rejection summary survives without a parameter name and without logging raw user values", async () => {
+  const result = await readImageErrorDiagnostics(Response.json({ error: { code: "invalid_request_error",
+    message: "Expected image_url to be a string; received an object containing 'private caption'." } }));
+  assert.equal(result.upstream_error_code, "invalid_request_error");
+  assert.equal(result.upstream_error_param, null);
+  assert.equal(result.upstream_error_message,
+    "Expected image_url to be a string; received an object containing [redacted].");
+});
+
+test("missing, structured and control-bearing messages remain safe and bounded", async () => {
+  for (const message of [null, undefined, { token: "private" }, ["private"]]) {
+    const result = await readImageErrorDiagnostics(Response.json({ error: { message } }));
+    assert.equal(result.upstream_error_message, null);
+  }
+  const result = await readImageErrorDiagnostics(Response.json({ error: { message: "Invalid\ninput\u202e: " + "invalid ".repeat(300) } }));
+  assert.ok(result.upstream_error_message.length <= 320);
+  assert.doesNotMatch(result.upstream_error_message, /[\r\n\u202e]/);
+  assert.ok(result.upstream_error_message.endsWith("…"));
+});
+
+test("unquoted OCR contents, arbitrary strings and image byte arrays are not treated as diagnostic prose", async () => {
+  const result = await readImageErrorDiagnostics(Response.json({ error: {
+    message: "Invalid image: MyPrivateBankName 用户图片文字 985764 [137,80,78,71] `private caption`; expected input_image",
+  } }));
+  assert.match(result.upstream_error_message, /Invalid image:/);
+  assert.match(result.upstream_error_message, /expected input_image/);
+  assert.doesNotMatch(result.upstream_error_message, /MyPrivateBankName|用户图片文字|985764|137|80|78|71|private caption/);
 });
 
 test("non-JSON and unexpected error envelopes cannot escape into logs", async () => {

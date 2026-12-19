@@ -813,6 +813,7 @@ test("image rejection logs safe upstream identifiers and still sends the fixed e
   assert.equal(event.upstream_error_param, "input[n].content[n].image_url");
   assert.equal(event.upstream_error_category, "invalid_image_data");
   assert.equal(event.upstream_error_body, "json");
+  assert.equal(event.upstream_error_message, "Invalid image URL; [redacted] [redacted] [redacted]");
   assert.match(f.messages.at(-1).text, /未接受这张图片/);
   assert.doesNotMatch(JSON.stringify(logs), /fixture-telegram|private-upstream-value|data:image|cHJpdmF0ZQ/);
   assert.doesNotMatch(JSON.stringify(f.messages), /invalid_image_url|input\[n\]|private-upstream-value/);

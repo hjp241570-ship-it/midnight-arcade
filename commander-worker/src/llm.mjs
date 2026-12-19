@@ -214,7 +214,12 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       throw error;
     }
     if (!response.ok) {
-      const diagnostics = image ? await readImageErrorDiagnostics(response, signal) : null;
+      const diagnostics = image ? await readImageErrorDiagnostics(response, signal, {
+        secrets: Object.entries(env).filter(([name, value]) =>
+          /key|token|secret|password|credential/i.test(name) && typeof value === "string").map(([, value]) => value),
+        requestTexts: [text, ...history.flatMap(({ user, assistant }) => [user, assistant]), JSON.stringify(input)],
+        imageDataUrl: image.dataUrl,
+      }) : null;
       if (image && response.status === 413) {
         throw new ModelReplyError("image_too_large", "这张图片超过识图服务的大小限制，请压缩后重新发送。", diagnostics);
       }

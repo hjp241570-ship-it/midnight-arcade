@@ -26,7 +26,9 @@ Telegram 聊天请求对 Jarvis Sol 最多等待 60 秒，对 Astra 型号最多
 
 队列仅保存 Telegram 文件引用，Worker 限时下载后将图片数据随当前请求发送给所选模型服务商，不向模型传递带 Bot Token 的 Telegram 下载地址。图片内容不写入数据库或日志；后续对话只携带文字和识别回复，需要重新查看原图时请回复该图片或重新发送。清空对话、切换模型或更新的消息会使旧图片请求失效；处理期间重启后给出中断提示，不自动重试。
 
-识图 HTTP 错误会在 `model_reply_failed` 中附带 `upstream_error_code`、`upstream_error_param`、`upstream_error_category` 和 `upstream_error_body`，可用同一 `update_id` 关联 `model_usage` 的 HTTP 状态。只读取最多 8 KiB、最多 1.5 秒的错误正文，在内存中分类；仅记录白名单错误码、已知请求字段路径和固定分类，数组索引归一为 `[n]`，未知代码或字段标为 `redacted`。不记录原始错误消息、图片、密钥或响应正文，读取失败也不影响原有用户错误回复或增加模型请求。
+识图 HTTP 错误会在 `model_reply_failed` 中附带 `upstream_error_code`、`upstream_error_param`、`upstream_error_category`、`upstream_error_body` 和 `upstream_error_message`，可用同一 `update_id` 关联 `model_usage` 的 HTTP 状态。只读取最多 8 KiB、最多 1.5 秒的错误正文，在内存中分类；记录白名单错误码、已知请求字段路径和固定分类，数组索引归一为 `[n]`，未知代码或字段标为 `redacted`。
+
+`upstream_error_message` 是最多 320 字符的脱敏摘要：先过滤配置中的密钥、Token、用户本次及历史原文、URL、Bearer、图片 data URL 和 Base64，再仅保留白名单诊断词汇及字段名，其余文字、数值、引用值用 `[redacted]` 替代。它只进入失败日志，不发送给用户或写入对话历史；不记录原始错误消息或响应正文。读取失败仍使用原有用户错误回复，不增加模型请求。
 
 ## 使用
 

@@ -267,11 +267,30 @@ test("a rejected image carries safe diagnostics while preserving the visible err
     assert.equal(error.diagnostics.upstream_error_param, "input[n].content[n].detail");
     assert.equal(error.diagnostics.upstream_error_code, "unsupported_parameter");
     assert.equal(error.diagnostics.upstream_error_category, "unsupported_parameter");
+    assert.equal(error.diagnostics.upstream_error_message,
+      "Unsupported parameter with [redacted] and image bytes [redacted]");
     assert.doesNotMatch(JSON.stringify(error), /private-token|aW1hZ2UtYnl0ZXM=/);
     return true;
   });
   assert.equal(calls, 1);
   assert.doesNotMatch(JSON.stringify(logs), /private-token|aW1hZ2UtYnl0ZXM=/);
+});
+
+test("image summaries redact configured credentials and user text even without token-like syntax", async (t) => {
+  const privateEnv = { ...env, JARVIS_API_KEY: "shortPrivateKey", TELEGRAM_BOT_TOKEN: "shortBotKey" };
+  const caption = "private caption words", historyText = "private history words";
+  t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: {
+    code: "invalid_request_error",
+    message: `Invalid image: shortPrivateKey shortBotKey ${caption} ${historyText}; expected input_image`,
+  } }, { status: 400 }));
+  await assert.rejects(draftReply(privateEnv, caption, [{ user: historyText, assistant: "private reply" }],
+    null, 509, "sol", 0, null, null, attachedImage), (error) => {
+    assert.equal(error.code, "image_rejected");
+    assert.match(error.diagnostics.upstream_error_message, /expected input_image/);
+    assert.doesNotMatch(JSON.stringify(error), /shortPrivateKey|shortBotKey|private caption|private history/);
+    return true;
+  });
 });
 
 test("image requests keep the current image beside caption and snapshot without adding it to instructions or history", async (t) => {
