@@ -70,6 +70,35 @@ test("a useful generic rejection summary survives without a parameter name and w
     "Expected image_url to be a string; received an object containing [redacted].");
 });
 
+test("Chinese diagnostics retain fixed technical meanings without exposing arbitrary Chinese text", async () => {
+  for (const [message, category, fragment] of [
+    ["暂不支持图片输入，请发送纯文本～", "unsupported_image_input", "unsupported image input"],
+    ["图片输入未开放，请使用文本～", "unsupported_image_input", "image input unavailable"],
+    ["只支持纯文本，请重试～", "unsupported_image_input", "only text supported"],
+    ["图片格式错误，请重试～", "invalid_image_data", "image format error"],
+    ["图片数据解析失败，请重试～", "invalid_image_data", "image data parse failed"],
+    ["图片太大，超过限制～", "image_size_limit", "image too large"],
+    ["未知参数，请检查～", "unsupported_parameter", "unknown parameter"],
+    ["参数不支持，请检查～", "unsupported_parameter", "parameter unsupported"],
+    ["上下文过长，请重试～", "context_limit", "context length exceeded"],
+    ["中文私密内容，个人隐私文字～", "unspecified", "[redacted]"],
+  ]) {
+    const result = await readImageErrorDiagnostics(Response.json({ error: { code: "invalid_request_error", message } }));
+    assert.equal(result.upstream_error_category, category);
+    assert.ok(result.upstream_error_message.includes(fragment), result.upstream_error_message);
+    assert.doesNotMatch(result.upstream_error_message, /[\p{Script=Han}]/u);
+  }
+});
+
+test("Chinese diagnostic terms inside credentials and request echoes are removed before normalization", async () => {
+  const secret = "图片模型密钥", request = "图片输入未开放，私密问题";
+  const result = await readImageErrorDiagnostics(Response.json({ error: {
+    message: `错误：${secret}；${request}；参数格式错误`,
+  } }), undefined, { secrets: [secret], requestTexts: [request] });
+  assert.doesNotMatch(result.upstream_error_message, /image|model|unavailable|[\p{Script=Han}]/u);
+  assert.match(result.upstream_error_message, /parameter format error/);
+});
+
 test("missing, structured and control-bearing messages remain safe and bounded", async () => {
   for (const message of [null, undefined, { token: "private" }, ["private"]]) {
     const result = await readImageErrorDiagnostics(Response.json({ error: { message } }));

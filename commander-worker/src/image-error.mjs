@@ -23,14 +23,46 @@ function safeParameter(value) {
   return parts.map((part) => /^\d+$/.test(part) ? "[n]" : part).join(".").replace(/\.\[n\]/g, "[n]");
 }
 
+// Map only fixed Chinese diagnostic terms to fixed English terms. Never retain
+// an arbitrary Chinese span, which could be reflected text from the image.
+const chineseDiagnostics = new Map([
+  ["仅支持纯文本", "only text supported"], ["只支持纯文本", "only text supported"],
+  ["仅支持文本", "only text supported"], ["只支持文本", "only text supported"],
+  ["暂不支持", "unsupported"], ["暂未支持", "unsupported"], ["尚不支持", "unsupported"],
+  ["不支持", "unsupported"], ["无法处理", "cannot process"], ["无法接收", "cannot accept"],
+  ["不能处理", "cannot process"], ["不能接收", "cannot accept"],
+  ["未开放", "unavailable"], ["未启用", "unavailable"], ["不可用", "unavailable"],
+  ["无法解析", "cannot parse"], ["解析失败", "parse failed"], ["解码失败", "decode failed"],
+  ["无法下载", "cannot download"], ["下载失败", "download failed"],
+  ["太大", "too large"], ["过大", "too large"], ["超过限制", "limit exceeded"],
+  ["超出限制", "limit exceeded"], ["超限", "limit exceeded"], ["过长", "length exceeded"],
+  ["不合法", "invalid"], ["不正确", "invalid"], ["无效", "invalid"], ["错误", "error"],
+  ["不能为空", "cannot be empty"], ["未提供", "missing"], ["缺少", "missing"],
+  ["上下文", "context"], ["参数", "parameter"], ["字段", "field"], ["未知", "unknown"],
+  ["多模态", "multimodal"], ["视觉", "vision"], ["图片", "image"], ["图像", "image"],
+  ["链接", "url"], ["地址", "url"], ["格式", "format"], ["类型", "type"],
+  ["编码", "encoding"], ["数据", "data"], ["大小", "size"], ["尺寸", "size"],
+  ["输入", "input"], ["输出", "output"], ["模型", "model"], ["网关", "gateway"],
+  ["请求", "request"], ["纯文本", "text"], ["文本", "text"], ["字符串", "string"],
+  ["数组", "array"], ["对象", "object"], ["文件", "file"], ["长度", "length"],
+  ["必须", "must"], ["需要", "required"], ["支持", "supported"], ["使用", "use"],
+  ["发送", "send"], ["重试", "retry"], ["超时", "timeout"], ["服务", "service"],
+  ["客户端", "client"], ["编程", "coding"], ["权限", "permission"], ["余额不足", "quota exceeded"],
+]);
+const chineseTermPattern = new RegExp([...chineseDiagnostics.keys()].sort((a, b) => b.length - a.length).join("|"), "gu");
+function normalizedChineseDiagnostics(text) {
+  return text.replace(chineseTermPattern, (term) => " " + chineseDiagnostics.get(term) + " ");
+}
+
 function category(error) {
   // Classification emits only fixed labels; message summaries use a separate redactor.
-  const text = [error.code, error.type, error.message].filter((value) => typeof value === "string").join(" ").toLowerCase();
+  const text = normalizedChineseDiagnostics([error.code, error.type, error.message]
+    .filter((value) => typeof value === "string").join(" ").toLowerCase()).replace(/\s+/g, " ");
   if (/context.{0,30}(length|limit)|too many tokens/.test(text)) return "context_limit";
-  if (/unsupported.{0,40}(param|field)|unknown.{0,20}(param|field)|unrecognized.{0,20}(param|field)/.test(text)) return "unsupported_parameter";
-  if (/(not support|unsupported|does not support).{0,60}(image|vision|multimodal|input_image)|(?:image|vision|multimodal).{0,60}(not support|unsupported)/.test(text)) return "unsupported_image_input";
-  if (/(image|payload|request).{0,30}(too large|size limit)|image_too_large|request_too_large/.test(text)) return "image_size_limit";
-  if (/invalid.{0,30}(image|base64)|(?:image|base64).{0,30}(invalid|decode|parse)/.test(text)) return "invalid_image_data";
+  if (/unsupported.{0,40}(param|field)|unknown.{0,20}(param|field)|unrecognized.{0,20}(param|field)|(?:parameter|field).{0,20}unsupported/.test(text)) return "unsupported_parameter";
+  if (/(not support|unsupported|does not support|cannot (?:process|accept)).{0,60}(image|vision|multimodal|input_image)|(?:image|vision|multimodal).{0,60}(not support|unsupported|unavailable)|only text supported/.test(text)) return "unsupported_image_input";
+  if (/(image|payload|request).{0,30}(too large|size limit|limit exceeded)|image_too_large|request_too_large/.test(text)) return "image_size_limit";
+  if (/invalid.{0,30}(image|base64)|(?:image|base64).{0,30}(invalid|decode|parse|format error)/.test(text)) return "invalid_image_data";
   if (/model.{0,30}(not found|unsupported|not support)|model_not_found|unsupported_model/.test(text)) return "unsupported_model";
   return "unspecified";
 }
@@ -58,7 +90,7 @@ const diagnosticWords = new Set((
   "unknown_parameter unsupported_parameter invalid_request_error invalid_image_url invalid_base64 invalid_image_format " +
   "image_parse_error image_too_large unsupported_image invalid_image authentication rate quota billing timeout timed out " +
   "extracted extract resource processing process validly supported currently here available because when if but cannot " +
-  "more less equal greater smaller larger multiple single one either both such has have had need needs supported"
+  "more less equal greater smaller larger multiple single one either both such has have had need needs supported service client coding"
 ).split(/\s+/));
 
 function messageSummary(value, context) {
@@ -96,7 +128,7 @@ function messageSummary(value, context) {
     const parameter = safeParameter(literal);
     return parameter && parameter !== "redacted" ? "'" + parameter + "'" : "[redacted]";
   });
-  text = text.replace(/[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+/g,
+  text = normalizedChineseDiagnostics(text).replace(/[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+/g,
     (token) => safeLiterals.has(token) ? token : "[redacted]")
     .replace(/[A-Za-z0-9+/_=-]{20,}/g,
       (token) => safeLiterals.has(token) ? token : "[redacted]")
