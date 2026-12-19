@@ -2,6 +2,8 @@ import { Conversation } from "./conversation.mjs";
 import { ImageTasks } from "./image-tasks.mjs";
 import { chatModelLabel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram, sendTelegramReview } from "./telegram.mjs";
+import { getAutomationTool, normalizeAutomationConfig } from "./automation-registry.mjs";
+import { checkHealthUrls, formatHealthReport } from "./url-health.mjs";
 
 const workflowPath = "/actions/workflows/evolve.yml";
 const dispatchTimeoutMs = 8_000;
@@ -98,18 +100,41 @@ export class TaskStore {
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS reminders_due ON reminders(state, next_at)");
     this.sql.exec("UPDATE reminders SET state='unknown',next_at=NULL WHERE state='sending'");
+    const tableNames = new Set(this.sql.exec(
+      "SELECT name FROM sqlite_master WHERE type='table'",
+    ).toArray().map(({ name }) => name));
+    if (tableNames.has("site_automations") && !tableNames.has("automations")) {
+      // Preserve all schedules and let SQLite update automation_runs' foreign key.
+      this.sql.exec("ALTER TABLE site_automations RENAME TO automations");
+    }
     this.sql.exec(
-      "CREATE TABLE IF NOT EXISTS site_automations (" +
+      "CREATE TABLE IF NOT EXISTS automations (" +
       "automation_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, proposal_id TEXT NOT NULL UNIQUE, " +
       "confirmation_update_id INTEGER NOT NULL UNIQUE, created_at INTEGER NOT NULL, summary TEXT NOT NULL, " +
-      "prompt TEXT NOT NULL, model_id TEXT NOT NULL, first_at INTEGER NOT NULL, frequency TEXT NOT NULL, " +
+      "tool_id TEXT NOT NULL DEFAULT 'site_edit', tool_version INTEGER NOT NULL DEFAULT 1, " +
+      "tool_config TEXT NOT NULL DEFAULT '{}', prompt TEXT NOT NULL, model_id TEXT NOT NULL, " +
+      "first_at INTEGER NOT NULL, frequency TEXT NOT NULL, " +
       "weekdays TEXT NOT NULL, max_runs INTEGER NOT NULL, run_count INTEGER NOT NULL DEFAULT 0, " +
-      "next_at INTEGER, state TEXT NOT NULL, last_error TEXT)"
+      "next_at INTEGER, state TEXT NOT NULL, last_error TEXT, last_result TEXT)"
     );
-    this.sql.exec("CREATE INDEX IF NOT EXISTS site_automations_due ON site_automations(state, next_at)");
+    const automationColumns = this.sql.exec("PRAGMA table_info(automations)").toArray().map(({ name }) => name);
+    if (!automationColumns.includes("tool_id")) {
+      this.sql.exec("ALTER TABLE automations ADD COLUMN tool_id TEXT NOT NULL DEFAULT 'site_edit'");
+    }
+    if (!automationColumns.includes("tool_version")) {
+      this.sql.exec("ALTER TABLE automations ADD COLUMN tool_version INTEGER NOT NULL DEFAULT 1");
+    }
+    if (!automationColumns.includes("tool_config")) {
+      this.sql.exec("ALTER TABLE automations ADD COLUMN tool_config TEXT NOT NULL DEFAULT '{}'");
+    }
+    if (!automationColumns.includes("last_result")) {
+      this.sql.exec("ALTER TABLE automations ADD COLUMN last_result TEXT");
+    }
+    this.sql.exec("UPDATE automations SET tool_config=json_object('prompt',prompt) WHERE tool_id='site_edit' AND tool_config='{}'");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS automations_due ON automations(state, next_at)");
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS automation_runs (" +
-      "automation_id TEXT NOT NULL REFERENCES site_automations(automation_id), scheduled_for INTEGER NOT NULL, " +
+      "automation_id TEXT NOT NULL REFERENCES automations(automation_id), scheduled_for INTEGER NOT NULL, " +
       "run_number INTEGER NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(task_id), state TEXT NOT NULL, " +
       "conclusion TEXT, authorization_claimed INTEGER NOT NULL DEFAULT 0, workflow_run_id INTEGER, " +
       "PRIMARY KEY (automation_id, scheduled_for))"
@@ -123,6 +148,17 @@ export class TaskStore {
     }
     this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS automation_workflow_run ON automation_runs(workflow_run_id) WHERE workflow_run_id IS NOT NULL");
     this.sql.exec("CREATE INDEX IF NOT EXISTS automation_runs_task ON automation_runs(task_id)");
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS automation_executions (" +
+      "execution_id TEXT PRIMARY KEY, automation_id TEXT NOT NULL REFERENCES automations(automation_id), " +
+      "scheduled_for INTEGER NOT NULL, run_number INTEGER NOT NULL, state TEXT NOT NULL, " +
+      "result TEXT, started_at INTEGER, completed_at INTEGER, UNIQUE (automation_id, scheduled_for))"
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS automation_executions_due ON automation_executions(state, scheduled_for)");
+    this.sql.exec(
+      "UPDATE automation_executions SET state='unknown',completed_at=? WHERE state='running'",
+      Date.now(),
+    );
     this.sql.exec("CREATE TABLE IF NOT EXISTS automation_sequences (sequence_id INTEGER PRIMARY KEY AUTOINCREMENT)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_due ON tasks(dispatch_due_at)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS tasks_retention ON tasks(created_at, dispatch_state)");
@@ -200,7 +236,7 @@ export class TaskStore {
       "CASE WHEN state='unknown' THEN 'reminder_unknown' ELSE state END AS state, NULL AS model_id, created_at " +
       "FROM reminders WHERE chat_id = ? " +
       "UNION ALL SELECT automation_id, '自动化' AS kind, state, model_id, created_at " +
-      "FROM site_automations WHERE chat_id = ? ORDER BY created_at DESC LIMIT 8",
+      "FROM automations WHERE chat_id = ? ORDER BY created_at DESC LIMIT 8",
       chatId, chatId, chatId, chatId,
     ).toArray();
     if (!tasks.length) return "当前没有历史任务。";
@@ -264,16 +300,18 @@ export class TaskStore {
       );
       if (!reminder) {
         const automation = this.first(
-          "SELECT automation_id,summary,state,run_count,max_runs,next_at,last_error FROM site_automations " +
+          "SELECT automation_id,summary,tool_id,state,run_count,max_runs,next_at,last_error,last_result FROM automations " +
           "WHERE automation_id=? AND chat_id=?", taskId, chatId,
         );
         if (!automation) return "没有找到这个任务，或它不属于当前聊天。";
-        return ["定时自动化 " + automation.automation_id,
+        return ["定时自动化 " + automation.automation_id + " · " +
+            (getAutomationTool(automation.tool_id)?.label ?? automation.tool_id),
           "摘要：" + automation.summary, "状态：" + automation.state,
           "运行次数：" + automation.run_count + "/" + automation.max_runs,
           automation.next_at ? "下次运行（北京时间）：" + new Date(automation.next_at)
             .toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : null,
-          automation.last_error ? "停止原因：" + automation.last_error : null].filter(Boolean).join("\n");
+          automation.last_result ? "最近结果：" + automation.last_result : null,
+          automation.last_error ? "最近错误：" + automation.last_error : null].filter(Boolean).join("\n");
       }
       const reminderStates = {
         scheduled: "等待提醒", sending: "正在发送", sent: "已发送", unknown: "发送结果待核实",
@@ -361,34 +399,91 @@ export class TaskStore {
     const input = proposal?.input;
     const now = Date.now();
     const modelId = normalizeChatModel(proposal?.modelId);
-    if (!input || !modelId || !Number.isSafeInteger(input.firstAt) || input.firstAt < now + 5 * 60 * 1000 ||
-        input.firstAt > now + 30 * 24 * 60 * 60 * 1000 || !Number.isInteger(input.maxRuns) ||
-        input.maxRuns < 1 || input.maxRuns > 30 || !["once", "daily", "weekly"].includes(input.frequency) ||
-        (input.frequency === "once" && input.maxRuns !== 1) ||
-        (input.frequency !== "once" && input.maxRuns < 2)) return null;
+    const record = this.automationRecord(proposal, modelId, now);
+    if (!record) return null;
     const { count } = this.first(
-      "SELECT COUNT(*) AS count FROM site_automations WHERE chat_id=? AND state IN ('active','paused')", chatId,
+      "SELECT COUNT(*) AS count FROM automations WHERE chat_id=? AND state IN ('active','paused')", chatId,
     );
     if (count >= automationLimitPerChat) return null;
     const id = crypto.randomUUID();
     const inserted = this.first(
-      "INSERT INTO site_automations (automation_id,chat_id,proposal_id,confirmation_update_id,created_at,summary," +
-      "prompt,model_id,first_at,frequency,weekdays,max_runs,next_at,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'active') " +
+      "INSERT INTO automations (automation_id,chat_id,proposal_id,confirmation_update_id,created_at,summary," +
+      "tool_id,tool_version,tool_config,prompt,model_id,first_at,frequency,weekdays,max_runs,next_at,state) " +
+      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active') " +
       "ON CONFLICT DO NOTHING RETURNING automation_id",
-      id, chatId, proposal.id, updateId, now, proposal.summary, input.prompt, modelId, input.firstAt,
-      input.frequency, JSON.stringify(input.weekdays), input.maxRuns, input.firstAt,
+      id, chatId, proposal.id, updateId, now, proposal.summary, record.toolId, record.tool.version, JSON.stringify(record.config),
+      record.toolId === "site_edit" ? record.config.prompt : "", modelId, record.input.firstAt, record.input.frequency,
+      JSON.stringify(record.input.weekdays), record.input.maxRuns, record.input.firstAt,
     );
     if (!inserted) return null;
     return {
-      automationId: inserted.automation_id, summary: proposal.summary, maxRuns: input.maxRuns,
-      firstLabel: new Date(input.firstAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
+      automationId: inserted.automation_id, summary: proposal.summary, maxRuns: record.input.maxRuns,
+      firstLabel: new Date(record.input.firstAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
     };
+  }
+
+  automationRecord(proposal, modelId, now) {
+    const input = proposal?.input;
+    const toolId = proposal?.toolId === "site_automation" ? "site_edit"
+      : proposal?.toolId === "url_monitor_automation" ? "url_health_check" : null;
+    const tool = getAutomationTool(toolId);
+    const config = normalizeAutomationConfig(toolId, toolId === "site_edit"
+      ? { prompt: input?.prompt } : { urls: input?.urls });
+    const weekdaysValid = input?.frequency === "weekly"
+      ? Array.isArray(input.weekdays) && input.weekdays.length >= 1 && input.weekdays.length <= 7 &&
+        input.weekdays.every((day) => Number.isInteger(day) && day >= 1 && day <= 7) &&
+        input.weekdays.includes(new Date(input.firstAt + 8 * 60 * 60 * 1000).getUTCDay() || 7)
+      : Array.isArray(input?.weekdays) && input.weekdays.length === 0;
+    if (!input || !modelId || typeof proposal.summary !== "string" || !proposal.summary.trim() ||
+        proposal.summary.length > 160 || !Number.isSafeInteger(input.firstAt) || input.firstAt < now + 5 * 60 * 1000 ||
+        input.firstAt > now + 30 * 24 * 60 * 60 * 1000 || !Number.isInteger(input.maxRuns) ||
+        input.maxRuns < 1 || input.maxRuns > 30 || !["once", "daily", "weekly"].includes(input.frequency) ||
+        !weekdaysValid || (input.frequency === "once" && input.maxRuns !== 1) ||
+        (input.frequency !== "once" && input.maxRuns < 2) || !tool || !config || tool.version !== proposal.toolVersion) return null;
+    return { input, toolId, tool, config };
+  }
+
+  createAutomationBatch(updateId, chatId, proposal) {
+    const now = Date.now();
+    const modelId = normalizeChatModel(proposal?.modelId);
+    if (!modelId || !Array.isArray(proposal?.items) || proposal.items.length < 2 || proposal.items.length > 5) return null;
+    const records = proposal.items.map((item) => ({ proposal: item, ...this.automationRecord(item, modelId, now) }));
+    if (records.some((record) => !record.tool || !record.config)) return null;
+    const { count } = this.first(
+      "SELECT COUNT(*) AS count FROM automations WHERE chat_id=? AND state IN ('active','paused')", chatId,
+    );
+    if (count + records.length > automationLimitPerChat) return null;
+
+    const ids = records.map(() => crypto.randomUUID());
+    const params = [];
+    for (let index = 0; index < records.length; index++) {
+      const { proposal: item, input, toolId, tool, config } = records[index];
+      const confirmationUpdateId = index === 0 ? updateId
+        : -this.first("INSERT INTO automation_sequences DEFAULT VALUES RETURNING sequence_id").sequence_id;
+      params.push(ids[index], chatId, crypto.randomUUID(), confirmationUpdateId, now, item.summary,
+        toolId, tool.version, JSON.stringify(config), toolId === "site_edit" ? config.prompt : "", modelId,
+        input.firstAt, input.frequency, JSON.stringify(input.weekdays), input.maxRuns, input.firstAt);
+    }
+    const row = "(" + Array.from({ length: 16 }, () => "?").join(",") + ",'active')";
+    const inserted = this.sql.exec(
+      "INSERT INTO automations (automation_id,chat_id,proposal_id,confirmation_update_id,created_at,summary," +
+      "tool_id,tool_version,tool_config,prompt,model_id,first_at,frequency,weekdays,max_runs,next_at,state) VALUES " +
+      records.map(() => row).join(",") + " RETURNING automation_id",
+      ...params,
+    ).toArray();
+    if (inserted.length !== records.length) return null;
+    return records.map((record, index) => ({
+      automationId: ids[index],
+      summary: record.proposal.summary,
+      maxRuns: record.input.maxRuns,
+      firstLabel: new Date(record.input.firstAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }),
+    }));
   }
 
   automationList(chatId) {
     const rows = this.sql.exec(
-      "SELECT automation_id,summary,frequency,weekdays,max_runs,run_count,next_at,state,last_error " +
-      "FROM site_automations WHERE chat_id=? AND state IN ('active','paused','failed','completed','cancelled') " +
+      "SELECT automation_id,summary,tool_id,frequency,weekdays,max_runs,run_count,next_at,state,last_error,last_result " +
+      "FROM automations WHERE chat_id=? AND state IN ('active','paused','failed','completed','cancelled') " +
       "ORDER BY created_at DESC LIMIT 8", chatId,
     ).toArray();
     if (!rows.length) return "当前没有定时自动化。";
@@ -397,8 +492,10 @@ export class TaskStore {
       const weekdays = JSON.parse(row.weekdays);
       const cadence = row.frequency === "once" ? "单次" : row.frequency === "daily" ? "每日" : "每周 " + weekdays.join("、");
       const due = row.next_at ? new Date(row.next_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "无";
-      return row.automation_id + " · " + row.summary + " · " + (labels[row.state] ?? row.state) +
+      const tool = getAutomationTool(row.tool_id)?.label ?? row.tool_id;
+      return row.automation_id + " · " + tool + " · " + row.summary + " · " + (labels[row.state] ?? row.state) +
         " · " + cadence + " · " + row.run_count + "/" + row.max_runs + " 次 · 下次：" + due +
+        (row.last_result ? " · 结果：" + row.last_result.slice(0, 120) : "") +
         (row.last_error ? " · 原因：" + row.last_error : "");
     }), "使用 /pauseautomation ID、/resumeautomation ID 或 /deleteautomation ID 管理。"].join("\n");
   }
@@ -406,18 +503,23 @@ export class TaskStore {
   setAutomationState(chatId, prefix, action) {
     if (typeof prefix !== "string" || !/^[a-f0-9-]{8,36}$/i.test(prefix)) return "自动化 ID 格式无效，请发送 /automations 查看 ID。";
     const rows = this.sql.exec(
-      "SELECT automation_id,state FROM site_automations WHERE chat_id=? AND automation_id LIKE ? " +
+      "SELECT automation_id,state FROM automations WHERE chat_id=? AND automation_id LIKE ? " +
       "AND state IN ('active','paused') LIMIT 2", chatId, prefix + "%",
     ).toArray();
     if (!rows.length) return "没有找到可管理的自动化，或它已结束。";
     if (rows.length > 1) return "自动化 ID 不唯一，请复制更长的 ID。";
     const row = rows[0];
     if (action === "pause") {
-      this.sql.exec("UPDATE site_automations SET state='paused',next_at=NULL WHERE automation_id=? AND state='active'", row.automation_id);
+      const queued = this.first("SELECT COUNT(*) AS count FROM automation_executions WHERE automation_id=? AND state='queued'",
+        row.automation_id).count;
+      this.sql.exec("UPDATE automations SET state='paused',next_at=NULL,run_count=MAX(0,run_count-?) " +
+        "WHERE automation_id=? AND state='active'", queued, row.automation_id);
+      this.sql.exec("UPDATE automation_executions SET state='cancelled',completed_at=? " +
+        "WHERE automation_id=? AND state='queued'", Date.now(), row.automation_id);
       return "已暂停自动化 " + row.automation_id.slice(0, 8) + "。正在运行的任务会完成。";
     }
     if (action === "resume") {
-      const automation = this.first("SELECT * FROM site_automations WHERE automation_id=?", row.automation_id);
+      const automation = this.first("SELECT * FROM automations WHERE automation_id=?", row.automation_id);
       if (automation.state !== "paused") return "这项自动化当前不是暂停状态。";
       if (automation.run_count >= automation.max_runs) return "运行次数已用完，不能恢复。";
       const now = Date.now();
@@ -430,33 +532,64 @@ export class TaskStore {
         nextAt = nextAutomationTime(nextAt, automation.frequency, JSON.parse(automation.weekdays));
         if (nextAt === null) return "后续计划已结束，不能恢复。";
       }
-      this.sql.exec("UPDATE site_automations SET state='active',next_at=?,last_error=NULL WHERE automation_id=? AND state='paused'",
+      this.sql.exec("UPDATE automations SET state='active',next_at=?,last_error=NULL WHERE automation_id=? AND state='paused'",
         nextAt, row.automation_id);
       return "已恢复自动化 " + row.automation_id.slice(0, 8) + "。下次运行：" +
         new Date(nextAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + "。";
     }
-    this.sql.exec("UPDATE site_automations SET state='cancelled',next_at=NULL WHERE automation_id=?", row.automation_id);
+    this.sql.exec("UPDATE automations SET state='cancelled',next_at=NULL WHERE automation_id=?", row.automation_id);
+    this.sql.exec("UPDATE automation_executions SET state='cancelled',completed_at=? " +
+      "WHERE automation_id=? AND state='queued'", Date.now(), row.automation_id);
     return "已终止自动化 " + row.automation_id.slice(0, 8) + "。正在运行的任务会完成。";
   }
 
   enqueueDueAutomation(now = Date.now()) {
     const automation = this.first(
-      "SELECT * FROM site_automations WHERE state='active' AND next_at<=? " +
-      "AND NOT EXISTS (SELECT 1 FROM automation_runs ar WHERE ar.automation_id=site_automations.automation_id " +
-      "AND ar.state IN ('queued','running','unknown')) ORDER BY next_at LIMIT 1", now,
+      "SELECT * FROM automations WHERE state='active' AND next_at<=? " +
+      "AND NOT EXISTS (SELECT 1 FROM automation_runs ar WHERE ar.automation_id=automations.automation_id " +
+      "AND ar.state IN ('queued','running','unknown')) " +
+      "AND NOT EXISTS (SELECT 1 FROM automation_executions ae WHERE ae.automation_id=automations.automation_id " +
+      "AND ae.state IN ('queued','running')) ORDER BY next_at LIMIT 1", now,
     );
     if (!automation) return null;
+    const tool = getAutomationTool(automation.tool_id);
+    const config = normalizeAutomationConfig(automation.tool_id, JSON.parse(automation.tool_config));
+    if (!tool || tool.version !== automation.tool_version || !config) {
+      this.sql.exec(
+        "UPDATE automations SET state='failed',next_at=NULL,last_error=? WHERE automation_id=? AND state='active'",
+        "未注册或配置无效的自动化工具：" + automation.tool_id, automation.automation_id,
+      );
+      return { automationId: automation.automation_id, toolId: automation.tool_id, failed: true };
+    }
     const scheduledFor = automation.next_at;
     const runNumber = automation.run_count + 1;
-    const update = this.first("INSERT INTO automation_sequences DEFAULT VALUES RETURNING sequence_id");
-    const task = this.enqueueTask(-update.sequence_id, automation.chat_id, automation.prompt, automation.model_id);
-    if (!task) return null;
-    this.sql.exec("UPDATE tasks SET automation_id=? WHERE task_id=?", automation.automation_id, task.task_id);
-    this.sql.exec(
-      "INSERT INTO automation_runs (automation_id,scheduled_for,run_number,task_id,state) VALUES (?,?,?,?,'queued') " +
-      "ON CONFLICT(automation_id,scheduled_for) DO NOTHING",
-      automation.automation_id, scheduledFor, runNumber, task.task_id,
-    );
+    let taskId = null, executionId = null;
+    if (tool.executor === "github_workflow") {
+      const update = this.first("INSERT INTO automation_sequences DEFAULT VALUES RETURNING sequence_id");
+      const task = this.enqueueTask(-update.sequence_id, automation.chat_id, config.prompt, automation.model_id);
+      if (!task) return null;
+      taskId = task.task_id;
+      this.sql.exec("UPDATE tasks SET automation_id=? WHERE task_id=?", automation.automation_id, taskId);
+      this.sql.exec(
+        "INSERT INTO automation_runs (automation_id,scheduled_for,run_number,task_id,state) VALUES (?,?,?,?,'queued') " +
+        "ON CONFLICT(automation_id,scheduled_for) DO NOTHING",
+        automation.automation_id, scheduledFor, runNumber, taskId,
+      );
+    } else if (tool.executor === "worker") {
+      executionId = crypto.randomUUID();
+      this.sql.exec(
+        "INSERT INTO automation_executions (execution_id,automation_id,scheduled_for,run_number,state) " +
+        "VALUES (?,?,?,?, 'queued') ON CONFLICT(automation_id,scheduled_for) DO NOTHING",
+        executionId, automation.automation_id, scheduledFor, runNumber,
+      );
+      if (!this.first("SELECT execution_id FROM automation_executions WHERE execution_id=?", executionId)) return null;
+    } else {
+      this.sql.exec(
+        "UPDATE automations SET state='failed',next_at=NULL,last_error=? WHERE automation_id=? AND state='active'",
+        "自动化执行器未注册：" + tool.executor, automation.automation_id,
+      );
+      return { automationId: automation.automation_id, toolId: automation.tool_id, failed: true };
+    }
     let nextAt = runNumber >= automation.max_runs
       ? null : nextAutomationTime(scheduledFor, automation.frequency, JSON.parse(automation.weekdays));
     // If the DO was asleep for several schedule windows, run this occurrence once
@@ -465,10 +598,79 @@ export class TaskStore {
       nextAt = nextAutomationTime(nextAt, automation.frequency, JSON.parse(automation.weekdays));
     }
     this.sql.exec(
-      "UPDATE site_automations SET run_count=?,next_at=? WHERE automation_id=? AND state='active' AND next_at=?",
+      "UPDATE automations SET run_count=?,next_at=? WHERE automation_id=? AND state='active' AND next_at=?",
       runNumber, nextAt, automation.automation_id, scheduledFor,
     );
-    return { automationId: automation.automation_id, taskId: task.task_id };
+    return { automationId: automation.automation_id, taskId, executionId, toolId: tool.id };
+  }
+
+  async executeWorkerAutomation(occurrence) {
+    if (!occurrence?.executionId) return;
+    const claimed = this.first(
+      "UPDATE automation_executions SET state='running',started_at=? " +
+      "WHERE execution_id=? AND state='queued' RETURNING *",
+      Date.now(), occurrence.executionId,
+    );
+    if (!claimed) return;
+    const automation = this.first("SELECT * FROM automations WHERE automation_id=?", claimed.automation_id);
+    const tool = getAutomationTool(automation?.tool_id);
+    if (automation && automation.state !== "active") {
+      this.sql.exec(
+        "UPDATE automation_executions SET state='cancelled',completed_at=? WHERE execution_id=? AND state='running'",
+        Date.now(), claimed.execution_id,
+      );
+      if (automation.state === "paused" && automation.run_count === claimed.run_number) {
+        this.sql.exec("UPDATE automations SET run_count=MAX(0,run_count-1) WHERE automation_id=? AND state='paused'",
+          automation.automation_id);
+      }
+      return;
+    }
+    if (!automation || !tool || tool.executor !== "worker" || tool.version !== automation.tool_version) {
+      this.sql.exec(
+        "UPDATE automation_executions SET state='failed',result=?,completed_at=? WHERE execution_id=? AND state='running'",
+        "自动化执行器不可用。", Date.now(), claimed.execution_id,
+      );
+      if (automation) this.sql.exec(
+        "UPDATE automations SET state='failed',next_at=NULL,last_error=? WHERE automation_id=?",
+        "自动化执行器不可用：" + automation.tool_id, automation.automation_id,
+      );
+      return;
+    }
+
+    let report;
+    try {
+      const config = normalizeAutomationConfig(automation.tool_id, JSON.parse(automation.tool_config));
+      if (!config) throw new TypeError("Invalid stored automation configuration");
+      const results = await checkHealthUrls(config.urls);
+      report = formatHealthReport(automation.summary, results, Date.now());
+    } catch {
+      report = "🔎 定时网址巡检失败：" + automation.summary + "\n本次没有发出外部请求；计划已暂停。";
+      this.sql.exec(
+        "UPDATE automations SET state='failed',next_at=NULL,last_error=? WHERE automation_id=?",
+        "巡检配置无效或执行失败", automation.automation_id,
+      );
+    }
+
+    const delivery = await sendTelegram(this.env, automation.chat_id, report);
+    const sent = Number.isSafeInteger(delivery.result?.message_id) && delivery.result.message_id > 0;
+    const state = sent ? "sent" : delivery.status === null || delivery.status >= 500 ? "unknown" : "failed";
+    this.sql.exec(
+      "UPDATE automation_executions SET state=?,result=?,completed_at=? WHERE execution_id=? AND state='running'",
+      state, report.slice(0, 2000), Date.now(), claimed.execution_id,
+    );
+    this.sql.exec(
+      "UPDATE automations SET last_result=?,last_error=?,state=CASE " +
+      "WHEN ? >= max_runs AND state='active' THEN 'completed' ELSE state END WHERE automation_id=?",
+      report.slice(0, 500), sent ? null : state === "unknown" ? "Telegram 回执状态待核实" : "Telegram 回执发送失败",
+      claimed.run_number, automation.automation_id,
+    );
+  }
+
+  queuedWorkerAutomation() {
+    const execution = this.first(
+      "SELECT execution_id FROM automation_executions WHERE state='queued' ORDER BY scheduled_for LIMIT 1",
+    );
+    return execution ? { executionId: execution.execution_id } : null;
   }
 
   authorizeAutomation({ taskId, automationId, runId, attempt }) {
@@ -603,12 +805,13 @@ export class TaskStore {
   cleanupTerminalTasks(now = Date.now()) {
     const cutoff = now - terminalTaskRetentionMs;
     const oldAutomations = this.sql.exec(
-      "SELECT automation_id FROM site_automations WHERE created_at<? AND state IN ('completed','cancelled','failed') " +
+      "SELECT automation_id FROM automations WHERE created_at<? AND state IN ('completed','cancelled','failed') " +
       "ORDER BY created_at LIMIT ?", now - automationRetentionMs, terminalCleanupBatchSize,
     ).toArray();
     for (const { automation_id: automationId } of oldAutomations) {
       this.sql.exec("DELETE FROM automation_runs WHERE automation_id=?", automationId);
-      this.sql.exec("DELETE FROM site_automations WHERE automation_id=?", automationId);
+      this.sql.exec("DELETE FROM automation_executions WHERE automation_id=?", automationId);
+      this.sql.exec("DELETE FROM automations WHERE automation_id=?", automationId);
     }
     const oldReminders = this.sql.exec(
       "SELECT reminder_id FROM reminders WHERE created_at < ? AND state IN ('sent','cancelled','failed','unknown') " +
@@ -703,9 +906,12 @@ export class TaskStore {
       this.first("SELECT MIN(notify_due_at) AS next FROM site_reviews")?.next,
       this.first("SELECT MIN(expires_at) AS next FROM site_reviews WHERE state='pending'")?.next,
       this.first("SELECT MIN(next_at) AS next FROM reminders WHERE state='scheduled'")?.next,
-      this.first("SELECT MIN(a.next_at) AS next FROM site_automations a WHERE a.state='active' AND NOT EXISTS (" +
+      this.first("SELECT MIN(a.next_at) AS next FROM automations a WHERE a.state='active' AND NOT EXISTS (" +
         "SELECT 1 FROM automation_runs ar WHERE ar.automation_id=a.automation_id " +
-        "AND ar.state IN ('queued','running','unknown'))")?.next,
+        "AND ar.state IN ('queued','running','unknown')) AND NOT EXISTS (" +
+        "SELECT 1 FROM automation_executions ae WHERE ae.automation_id=a.automation_id " +
+        "AND ae.state IN ('queued','running'))")?.next,
+      this.first("SELECT MIN(scheduled_for) AS next FROM automation_executions WHERE state='queued'")?.next,
     ].filter(Number.isFinite);
     const taskDue = dueTimes.length ? Math.min(...dueTimes) : null;
     const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity, this.images.nextDue() ?? Infinity);
@@ -736,7 +942,7 @@ export class TaskStore {
     );
     if (!scheduled) return;
     this.sql.exec("UPDATE automation_runs SET state=?,conclusion=? WHERE task_id=?", state, reason, taskId);
-    this.sql.exec("UPDATE site_automations SET state='failed',next_at=NULL,last_error=? " +
+    this.sql.exec("UPDATE automations SET state='failed',next_at=NULL,last_error=? " +
       "WHERE automation_id=? AND state IN ('active','paused')", reason.slice(0, 300), scheduled.automation_id);
   }
 
@@ -782,16 +988,16 @@ export class TaskStore {
 
     const automation = this.first(
       "SELECT ar.automation_id,ar.run_number,a.max_runs FROM automation_runs ar " +
-      "JOIN site_automations a USING(automation_id) WHERE ar.task_id=?", matchedTask,
+      "JOIN automations a USING(automation_id) WHERE ar.task_id=?", matchedTask,
     );
     if (automation) {
       this.sql.exec("UPDATE automation_runs SET state=?,conclusion=? WHERE task_id=?",
         conclusion === "success" ? "success" : "failure", conclusion, matchedTask);
       if (conclusion !== "success") {
-        this.sql.exec("UPDATE site_automations SET state='failed',next_at=NULL,last_error=? " +
+        this.sql.exec("UPDATE automations SET state='failed',next_at=NULL,last_error=? " +
           "WHERE automation_id=? AND state IN ('active','paused')", "GitHub Actions " + conclusion, automation.automation_id);
       } else if (automation.run_number >= automation.max_runs) {
-        this.sql.exec("UPDATE site_automations SET state='completed',next_at=NULL,last_error=NULL " +
+        this.sql.exec("UPDATE automations SET state='completed',next_at=NULL,last_error=NULL " +
           "WHERE automation_id=? AND state IN ('active','paused')", automation.automation_id);
       }
     }
@@ -1052,7 +1258,7 @@ export class TaskStore {
         if (task.automation_id) {
           this.storage.transactionSync(() => {
             this.sql.exec("UPDATE automation_runs SET state='unknown',conclusion='dispatch_unknown' WHERE task_id=?", task.task_id);
-            this.sql.exec("UPDATE site_automations SET state='failed',next_at=NULL,last_error=? " +
+            this.sql.exec("UPDATE automations SET state='failed',next_at=NULL,last_error=? " +
               "WHERE automation_id=? AND state IN ('active','paused')", "派发结果无法核实", task.automation_id);
             this.sql.exec(
               "INSERT INTO runs (task_id,attempt,conclusion,summary,notify_state,notify_due_at) " +
@@ -1143,12 +1349,18 @@ export class TaskStore {
   async alarm() {
     try {
       this.storage.transactionSync(() => this.cleanupTerminalTasks());
-      const automationOccurrence = this.storage.transactionSync(() => this.enqueueDueAutomation());
+      // Resume a persisted queue item first. A DO restart can happen after the
+      // schedule advanced but before the queued worker action was claimed.
+      let automationOccurrence = this.queuedWorkerAutomation();
+      if (!automationOccurrence) {
+        automationOccurrence = this.storage.transactionSync(() => this.enqueueDueAutomation());
+      }
+      if (automationOccurrence?.executionId) await this.executeWorkerAutomation(automationOccurrence);
       const run = this.first(
         "SELECT runs.*, tasks.chat_id, tasks.model_id AS task_model_id, a.automation_id, " +
         "a.summary AS automation_summary, ar.run_number AS automation_run_number, a.max_runs AS automation_max_runs, " +
         "a.next_at AS automation_next_at, a.state AS automation_state " +
-        "FROM runs JOIN tasks USING(task_id) LEFT JOIN site_automations a ON a.automation_id=tasks.automation_id " +
+        "FROM runs JOIN tasks USING(task_id) LEFT JOIN automations a ON a.automation_id=tasks.automation_id " +
         "LEFT JOIN automation_runs ar ON ar.task_id=tasks.task_id " +
         "WHERE notify_due_at <= ? ORDER BY notify_due_at LIMIT 1", Date.now(),
       );

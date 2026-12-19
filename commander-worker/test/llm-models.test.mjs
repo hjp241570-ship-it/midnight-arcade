@@ -114,6 +114,54 @@ test("a site automation draft keeps its Beijing time when serialized for refinem
   assert.match(finalInput, /"max_runs":7/);
 });
 
+test("a URL monitor draft keeps its URLs and Beijing schedule when serialized for refinement", async (t) => {
+  let payload;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    payload = JSON.parse(init.body);
+    return completed();
+  });
+  t.mock.method(console, "log", () => {});
+  await draftReply(env, "每周一巡检这两个地址", [], {
+    toolId: "url_monitor_automation", summary: "状态巡检", input: {
+      urls: ["https://status.cloudflare.com/", "https://www.cloudflare.com/"],
+      firstAt: Date.parse("2026-12-21T09:00:00+08:00"),
+      frequency: "weekly", weekdays: [1], maxRuns: 7,
+    },
+  }, 103, "sol");
+  const finalInput = payload.input.at(-1).content;
+  assert.match(finalInput, /"urls":\["https:\/\/status\.cloudflare\.com\/","https:\/\/www\.cloudflare\.com\/"\]/);
+  assert.match(finalInput, /"first_at":"2026-12-21T09:00:00\.000\+08:00"/);
+  assert.match(finalInput, /"max_runs":7/);
+});
+
+test("a batch draft is serialized as separate tool plans when the user refines it", async (t) => {
+  let payload;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    payload = JSON.parse(init.body);
+    return completed();
+  });
+  t.mock.method(console, "log", () => {});
+  await draftReply(env, "把第二个延后一小时", [], {
+    toolId: "automation_batch", summary: "周一任务组合", items: [
+      { toolId: "url_monitor_automation", summary: "巡检网站", input: {
+        urls: ["https://status.cloudflare.com/"], firstAt: Date.parse("2026-12-21T09:00:00+08:00"),
+        frequency: "daily", weekdays: [], maxRuns: 3,
+      } },
+      { toolId: "site_automation", summary: "更新游戏提示", input: {
+        prompt: "仅更新现有赛车游戏的提示。", firstAt: Date.parse("2026-12-21T10:00:00+08:00"),
+        frequency: "once", weekdays: [], maxRuns: 1,
+      } },
+    ],
+  }, 104, "sol");
+  const previous = JSON.parse(payload.input.at(-1).content).previousDraft;
+  assert.equal(previous.tool, "automation_batch");
+  assert.equal(previous.input.items.length, 2);
+  assert.match(JSON.stringify(previous), /2026-12-21T09:00:00\.000\+08:00/);
+  assert.match(JSON.stringify(previous), /2026-12-21T10:00:00\.000\+08:00/);
+  assert.match(JSON.stringify(previous), /status\.cloudflare\.com/);
+  assert.match(JSON.stringify(previous), /仅更新现有赛车游戏的提示/);
+});
+
 test("switching back to DeepSeek preserves the original chat completion contract", async (t) => {
   let request;
   const usageEvents = [];

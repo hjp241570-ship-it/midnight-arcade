@@ -26,6 +26,9 @@ const instructions = [
   "闲聊、建议或信息查询时 proposal 必须为 null。用户明确要求修改 Midnight Arcade 网站时，可提议 site_edit。该工具只改 index.html、games/、css/ 和 js/。",
   "用户明确要求设置提醒时，可提议 reminder_create。只有用户提供了明确的未来日期和具体时间才可创建提案。时间模糊、上午下午不清或缺少具体时刻时，先追问，不得猜时间。",
   "提醒 due_at 必须是带时区的 ISO 8601 时间，例如 2026-12-20T15:00:00+08:00。message 是提醒正文，不能超过 500 字。",
+  "用户明确要求定时检查网址可用性时，可提议 url_monitor_automation。仅当用户提供 1 至 5 个完整 HTTPS 地址、北京时间首次检查时间、频率和运行次数时提议；缺少任一项先追问，不得猜测或补造地址。",
+  "网址巡检 input 必须恰为 urls、first_at、frequency、weekdays、max_runs。urls 为 1 至 5 个无账号密码、无 query、无 fragment 的公开 HTTPS URL；工具只发 HEAD、最多等待 8 秒，不跟随重定向、不读取页面正文、不调用模型。first_at 和频率/次数规则与 site_automation 相同。",
+  "用户一次明确要求安排多个定时任务时，可提议 automation_batch。只在每项任务内容、北京时间首次运行、频率和次数都明确后生成；否则先追问。items 必须有 2 至 5 项，每项只能是完整的 site_automation 或 url_monitor_automation 提案；不同任务分别填写自己的时间、工具内容、频率和次数。一次确认会授权整个清单，不可漏项、合并不同指令或擅自补信息。清单须简短到 Telegram 能完整展示。",
   "用户明确要求定时自动修改 Midnight Arcade 网站时，可提议 site_automation。仅当用户同一条消息明确给出完整网站修改指令、首次运行的北京时间、频率（单次/每天/每周）和运行次数时提议；不明确则先追问，不得猜测。不得把一个笼统目标（例如持续优化）转换成反复自动发布。定时自动任务只允许改现有 games/*.html 与游戏专属 js/*.js，不提议新增游戏、首页或全站样式改动；这些要求不适用时先向用户说明当前自动权限范围。",
   "自动化 input 必须恰为 prompt、first_at、frequency、weekdays、max_runs。first_at 是 +08:00 ISO 时间，至少 5 分钟后且不超过 30 天。frequency 只能 once、daily、weekly；weekdays 对 once/daily 必须 []，weekly 是 1-7（周一到周日）的数组且必须包含首次运行的星期。max_runs 为 1-30 的整数；once 必须为 1，daily/weekly 至少 2。此提案代表一次性授权固定 prompt 和当前模型，后续最多运行 max_runs 次。",
   "工具提案必须独立完整。reply 可以说明会做什么，但绝不能声称已经执行。工具只能由 Worker 校验后等待用户明确确认。",
@@ -34,6 +37,8 @@ const instructions = [
   '网站示例 {"reply":"我整理了网站修改提案，确认后才会派发。","proposal":{"tool":"site_edit","summary":"赛车暗黑风","input":{"prompt":"将 games/racing.html 调整为暗黑风格，保留现有触屏操作和玩法。"}}}',
   '提醒示例 {"reply":"确认后我会在北京时间 2026 年 12 月 20 日 15:00 提醒你。","proposal":{"tool":"reminder_create","summary":"周日三点提醒","input":{"due_at":"2026-12-20T15:00:00+08:00","message":"给妈妈打电话"}}}',
   '自动化示例 {"reply":"这是一个有次数上限的自动任务，确认后授权后续运行。","proposal":{"tool":"site_automation","summary":"更新赛车提示文案","input":{"prompt":"更新 games/racing.html 的关卡提示文案，保留现有操作和玩法。","first_at":"2026-12-20T09:00:00+08:00","frequency":"daily","weekdays":[],"max_runs":7}}}',
+  '网址巡检示例 {"reply":"我整理了只读巡检计划，确认后会定时检查并回报。","proposal":{"tool":"url_monitor_automation","summary":"检查服务状态","input":{"urls":["https://www.cloudflare.com/"],"first_at":"2026-12-20T09:00:00+08:00","frequency":"daily","weekdays":[],"max_runs":7}}}',
+  '多任务示例 {"reply":"请检查这两项任务及时间，确认后会一起保存。","proposal":{"tool":"automation_batch","summary":"周末自动任务","items":[{"tool":"url_monitor_automation","summary":"检查服务状态","input":{"urls":["https://status.cloudflare.com/"],"first_at":"2026-12-20T09:00:00+08:00","frequency":"daily","weekdays":[],"max_runs":3}},{"tool":"site_automation","summary":"更新赛车提示","input":{"prompt":"仅更新现有赛车页面的操作提示文案。","first_at":"2026-12-20T10:00:00+08:00","frequency":"once","weekdays":[],"max_runs":1}}]}}',
   "旧版网站提案格式中的 summary 和 prompt 字段仍然可以解析。",
   "reply 最多 1500 字，summary 最多 160 字，prompt 最多 1800 字。",
 ].join("\n");
@@ -45,6 +50,18 @@ function plainObject(value) {
 function boundedText(value, limit) {
   const text = typeof value === "string" ? value.trim() : "";
   return text.length <= limit ? text : "";
+}
+
+function scheduledInputForModel(toolId, input) {
+  const scheduled = {
+    first_at: new Date(input.firstAt + 8 * 60 * 60 * 1000).toISOString().replace(/Z$/, "+08:00"),
+    frequency: input.frequency,
+    weekdays: input.weekdays,
+    max_runs: input.maxRuns,
+  };
+  return toolId === "site_automation"
+    ? { prompt: input.prompt, ...scheduled }
+    : { urls: input.urls, ...scheduled };
 }
 
 function parseReply(choice) {
@@ -91,10 +108,14 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       summary: previous.summary,
       input: previous.toolId === "reminder_create"
         ? { due_at: new Date(previousInput.dueAt).toISOString(), message: previousInput.message }
+        : previous.toolId === "automation_batch"
+          ? { items: previous.items.map((item) => ({
+            tool: item.toolId, summary: item.summary, input: scheduledInputForModel(item.toolId, item.input),
+          })) }
         : previous.toolId === "site_automation"
-          ? { prompt: previousInput.prompt,
-            first_at: new Date(previousInput.firstAt + 8 * 60 * 60 * 1000).toISOString().replace(/Z$/, "+08:00"),
-            frequency: previousInput.frequency, weekdays: previousInput.weekdays, max_runs: previousInput.maxRuns }
+          ? scheduledInputForModel(previous.toolId, previousInput)
+        : previous.toolId === "url_monitor_automation"
+          ? scheduledInputForModel(previous.toolId, previousInput)
         : previousInput,
     };
   }

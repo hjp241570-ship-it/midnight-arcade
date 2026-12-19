@@ -230,16 +230,21 @@ jobs:
 
           file_count=$(printf '%s\n' "$changed_paths" | sed '/^$/d' | wc -l)
           deleted=$(git diff --cached --diff-filter=D --name-only | wc -l)
+          added=$(git diff --cached --diff-filter=A --name-only | wc -l)
           changed_lines=$(git diff --cached --numstat | awk '{ added += $1; removed += $2 } END { print added + removed }')
           review=false
           if [[ "$AUTO_AUTHORIZED" == 'true' ]]; then
-            if [[ "$deleted" -gt 0 || "$file_count" -gt 5 || "$changed_lines" -gt 250 ]] ||
+            if [[ "$added" -gt 0 || "$deleted" -gt 0 || "$file_count" -gt 5 || "$changed_lines" -gt 250 ]] ||
                printf '%s\n' "$changed_paths" | grep -Eq '^(index\.html|css/|js/common\.js)'; then
-              echo 'Automated site changes exceeded the preauthorized safety limits; automation will stop without publishing.' >&2
+              echo 'Automated site changes exceeded the preauthorized safety limits (new/deleted files, path, file count, or line count); automation will stop without publishing.' >&2
               exit 1
             fi
             while IFS= read -r changed_path; do
               [[ -n "$changed_path" ]] || continue
+              if ! git cat-file -e "HEAD:$changed_path" 2>/dev/null; then
+                echo "Automated site changes may only modify files that already exist on main: $changed_path" >&2
+                exit 1
+              fi
               if [[ ! "$changed_path" =~ ^games/[A-Za-z0-9_-]+\.html$ ]] &&
                  [[ ! "$changed_path" =~ ^js/(snake|memory|game2048|reaction|neon-blocks|whack)\.js$ ]]; then
                 echo "Automated site changes may only touch an existing game page or game-specific script: $changed_path" >&2

@@ -16,7 +16,7 @@ const helpReply = [
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
   "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
   "/reminders [页码] 查看提醒，/cancelreminder 提醒ID 取消提醒。提醒只能设置在 1 分钟至 30 天之后。",
-  "/automations 查看定时网站自动化，/pauseautomation ID 暂停，/resumeautomation ID 恢复，/deleteautomation ID 终止。确认自动化提案即授权固定指令和模型按计划运行，无需逐次确认；每项最多 30 次，每个聊天最多 5 项活动自动化。",
+  "/automations 查看定时自动化，/pauseautomation ID 暂停，/resumeautomation ID 恢复，/deleteautomation ID 终止。可以一次安排多项任务，检查完整清单后一次确认；保存后各项按自己的计划自动运行并独立管理，无需逐次确认。每项最多 30 次，每个聊天最多 5 项活动计划。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
 
@@ -275,7 +275,7 @@ export class Conversation {
         "SELECT COUNT(*) AS count FROM reminders WHERE chat_id=? AND state IN ('scheduled','sending')", chat.chat_id,
       ).count,
       "定时自动化：" + this.store.first(
-        "SELECT COUNT(*) AS count FROM site_automations WHERE chat_id=? AND state='active'", chat.chat_id,
+        "SELECT COUNT(*) AS count FROM automations WHERE chat_id=? AND state='active'", chat.chat_id,
       ).count + " 项运行中（/automations 管理）",
     ].join("\n");
   }
@@ -440,7 +440,9 @@ export class Conversation {
     if (!claimed || chat.epoch !== job.epoch) return;
 
     const proposal = chat.proposal?.id === job.proposal_id && chat.revision === job.revision ? chat.proposal : null;
-    const text = proposal ? job.reply + "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : job.reply;
+    const visibleReply = proposal?.toolId === "automation_batch" && job.reply.length > 500
+      ? job.reply.slice(0, 499) + "…" : job.reply;
+    const text = proposal ? visibleReply + "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : job.reply;
     const delivery = await sendTelegram(this.store.env, job.chat_id, text, proposal?.id, proposal?.toolId);
     if (delivery.status === 429 && job.state === "ready" && delivery.retryAfterMs <= 60_000 &&
         this.chat(job.chat_id).epoch === job.epoch) {

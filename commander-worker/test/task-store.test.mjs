@@ -57,6 +57,7 @@ function fixture(t, options = {}) {
   const photos = [];
   const progressEdits = [];
   const modelRequests = [];
+  const healthRequests = [];
   const effects = [];
   const env = {
     GITHUB_OWNER: "test-owner",
@@ -117,6 +118,11 @@ function fixture(t, options = {}) {
         workflow_runs: [{ id: isPublish ? publishRunId : runId,
           display_title: (isPublish ? "Publish Telegram " : "Telegram ") + task().task_id }],
       });
+    }
+    if (url.hostname !== "api.telegram.org") {
+      healthRequests.push({ url, init });
+      if (options.health) return options.health(url, init);
+      return new Response(null, { status: 204 });
     }
     assert.equal(url.hostname, "api.telegram.org");
     if (url.pathname.endsWith("/sendPhoto")) {
@@ -291,7 +297,7 @@ function fixture(t, options = {}) {
   return {
     db, task, run, chat, seedTask, sendText, callback, report, reportUsage, authorizeAutomation, completed, reviewReady, tick,
     get store() { return store; },
-    dispatches, dispatchPaths, lookups, messages, modelRequests, edits, photos, progressEdits, bridge, imageResult,
+    dispatches, dispatchPaths, lookups, messages, modelRequests, healthRequests, edits, photos, progressEdits, bridge, imageResult,
     image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
     images: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid").all(),
     advance: (ms) => { now += ms; },
@@ -1931,6 +1937,33 @@ test("automation schema upgrades existing task rows without dropping them", (t) 
   assert.equal(f.db.prepare("SELECT task_id,prompt FROM tasks WHERE task_id=?").get(legacyTaskId).prompt, "旧任务");
 });
 
+test("automation schema migration preserves legacy schedules and maps their payload to the registry", (t) => {
+  const automationId = "22222222-2222-4222-8222-222222222222";
+  const f = fixture(t, { beforeStore(db) {
+    db.exec("CREATE TABLE site_automations (automation_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, " +
+      "proposal_id TEXT NOT NULL UNIQUE, confirmation_update_id INTEGER NOT NULL UNIQUE, created_at INTEGER NOT NULL, " +
+      "summary TEXT NOT NULL, prompt TEXT NOT NULL, model_id TEXT NOT NULL, first_at INTEGER NOT NULL, " +
+      "frequency TEXT NOT NULL, weekdays TEXT NOT NULL, max_runs INTEGER NOT NULL, " +
+      "run_count INTEGER NOT NULL DEFAULT 0, next_at INTEGER, state TEXT NOT NULL, last_error TEXT)");
+    db.exec("CREATE TABLE automation_runs (automation_id TEXT NOT NULL REFERENCES site_automations(automation_id), " +
+      "scheduled_for INTEGER NOT NULL, run_number INTEGER NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES tasks(task_id), " +
+      "state TEXT NOT NULL, conclusion TEXT, authorization_claimed INTEGER NOT NULL DEFAULT 0, workflow_run_id INTEGER, " +
+      "PRIMARY KEY (automation_id, scheduled_for))");
+    db.prepare("INSERT INTO site_automations (automation_id,chat_id,proposal_id,confirmation_update_id,created_at," +
+      "summary,prompt,model_id,first_at,frequency,weekdays,max_runs,next_at,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'active')")
+      .run(automationId, chatId, "legacy-proposal", 5_000, 1_800_000_000_000, "旧网站任务", "修改赛车提示", "deepseek",
+        1_800_000_600_000, "once", "[]", 1, 1_800_000_600_000);
+  } });
+  const row = f.db.prepare("SELECT * FROM automations WHERE automation_id=?").get(automationId);
+  assert.equal(row.summary, "旧网站任务");
+  assert.equal(row.tool_id, "site_edit");
+  assert.equal(row.tool_version, 1);
+  assert.deepEqual(JSON.parse(row.tool_config), { prompt: "修改赛车提示" });
+  assert.equal(f.db.prepare("PRAGMA foreign_key_list(automation_runs)").all()
+    .find(({ from }) => from === "automation_id").table, "automations");
+  assert.equal(f.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='site_automations'").get(), undefined);
+});
+
 test("confirmed site automation dispatches once, consumes a one-use grant, and reports completion", async (t) => {
   const f = fixture(t);
   const raw = automationProposal(1_800_000_000_000);
@@ -1951,7 +1984,7 @@ test("confirmed site automation dispatches once, consumes a one-use grant, and r
   assert.equal(inputs.task_id, task.task_id);
   assert.equal(inputs.automation_id, created.automationId);
   assert.match(inputs.auto_grant, /^[a-f0-9]{64}$/);
-  const automationPrompt = f.db.prepare("SELECT prompt FROM site_automations WHERE automation_id=?")
+  const automationPrompt = f.db.prepare("SELECT prompt FROM automations WHERE automation_id=?")
     .get(created.automationId).prompt;
   const expectedGrant = createHmac("sha256", "fixture-result-signature")
     .update("site-automation-v1\n")
@@ -1971,7 +2004,7 @@ test("confirmed site automation dispatches once, consumes a one-use grant, and r
   await f.report(true);
   await f.completed("success");
   await f.tick();
-  assert.equal(f.db.prepare("SELECT state FROM site_automations").get().state, "completed");
+  assert.equal(f.db.prepare("SELECT state FROM automations").get().state, "completed");
   assert.match(f.messages.at(-1).text, /定时自动化：每日维护活动文案 · 第 1\/1 次/);
   assert.match(f.messages.at(-1).text, /代码已推送/);
 });
@@ -1986,21 +2019,21 @@ test("Telegram proposal requires one approval and waits until its scheduled time
   const pending = JSON.parse(f.chat().proposal);
   assert.equal(pending.toolId, "site_automation");
   assert.equal(f.dispatches.length, 0);
-  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM site_automations").get().count, 0);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 0);
   assert.equal(f.messages.at(-1).reply_markup.inline_keyboard[0][0].text, "✅ 授权自动运行");
 
   await f.callback("confirm", pending, 3_052);
   await f.finishEffects();
-  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM site_automations").get().count, 1);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 1);
   assert.equal(f.dispatches.length, 0, "confirmation authorizes the schedule but does not run it early");
   await f.callback("confirm", pending, 3_053);
-  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM site_automations").get().count, 1,
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 1,
     "the consumed proposal cannot create a second automation");
 
   await f.tick();
   assert.equal(f.dispatches.length, 1);
   assert.equal(f.dispatches[0].inputs.automation_id,
-    f.db.prepare("SELECT automation_id FROM site_automations").get().automation_id);
+    f.db.prepare("SELECT automation_id FROM automations").get().automation_id);
 });
 
 test("site automation commands pause, resume, and terminate without model calls", async (t) => {
@@ -2015,11 +2048,11 @@ test("site automation commands pause, resume, and terminate without model calls"
 
   const paused = await f.sendText("/pauseautomation " + created.automationId.slice(0, 8), 3_112);
   assert.match((await paused.json()).text, /已暂停/);
-  assert.equal(f.db.prepare("SELECT state,next_at FROM site_automations").get().next_at, null);
+  assert.equal(f.db.prepare("SELECT state,next_at FROM automations").get().next_at, null);
   assert.match(f.store.setAutomationState(chatId, created.automationId.slice(0, 8), "resume"), /已恢复/);
-  assert.ok(f.db.prepare("SELECT next_at FROM site_automations").get().next_at > 1_800_000_000_000);
+  assert.ok(f.db.prepare("SELECT next_at FROM automations").get().next_at > 1_800_000_000_000);
   assert.match(f.store.setAutomationState(chatId, created.automationId.slice(0, 8), "delete"), /已终止/);
-  assert.equal(f.db.prepare("SELECT state,next_at FROM site_automations").get().state, "cancelled");
+  assert.equal(f.db.prepare("SELECT state,next_at FROM automations").get().state, "cancelled");
   assert.equal(f.modelRequests.length, calls);
 });
 
@@ -2035,8 +2068,8 @@ test("a delayed alarm runs one missed occurrence and skips backlog bursts", (t) 
   const now = 1_800_000_000_000 + 4 * 24 * 60 * 60 * 1000;
   const occurrence = f.store.enqueueDueAutomation(now);
   assert.ok(occurrence);
-  assert.equal(f.db.prepare("SELECT run_count FROM site_automations").get().run_count, 1);
-  assert.ok(f.db.prepare("SELECT next_at FROM site_automations").get().next_at > now);
+  assert.equal(f.db.prepare("SELECT run_count FROM automations").get().run_count, 1);
+  assert.ok(f.db.prepare("SELECT next_at FROM automations").get().next_at > now);
   assert.equal(f.store.enqueueDueAutomation(now), null);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automation_runs").get().count, 1);
 });
@@ -2056,10 +2089,201 @@ test("failed scheduled site edit stops future runs and is manageable through loc
   await f.authorizeAutomation({ automationId: created.automationId });
   await f.completed("failure");
   await f.tick();
-  assert.equal(f.db.prepare("SELECT state FROM site_automations").get().state, "failed");
+  assert.equal(f.db.prepare("SELECT state FROM automations").get().state, "failed");
   assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automation_runs").get().count, 1);
   const modelCalls = f.modelRequests.length;
   const list = await f.sendText("/automations", 3_102);
   assert.match((await list.json()).text, /每日维护活动文案/);
   assert.equal(f.modelRequests.length, modelCalls);
+});
+
+function urlMonitorProposal(now, overrides = {}) {
+  const firstAt = new Date(now + 10 * 60_000 + 8 * 60 * 60 * 1000).toISOString().slice(0, 19) + "+08:00";
+  return {
+    tool: "url_monitor_automation",
+    summary: "检查公开服务状态",
+    input: {
+      urls: ["https://status.cloudflare.com/", "https://www.cloudflare.com/"],
+      first_at: firstAt,
+      frequency: "once",
+      weekdays: [],
+      max_runs: 1,
+      ...overrides,
+    },
+  };
+}
+
+test("URL monitor proposal validates target, schedule, and exact fields", () => {
+  const now = 1_800_000_000_000;
+  const proposal = urlMonitorProposal(now);
+  const normalized = normalizeToolProposal(proposal, now);
+  assert.equal(normalized.toolId, "url_monitor_automation");
+  assert.deepEqual(normalized.input.urls, proposal.input.urls);
+  assert.equal(normalizeToolProposal({ ...proposal, input: { ...proposal.input, urls: ["http://example.org/"] } }, now), null);
+  assert.equal(normalizeToolProposal({ ...proposal, input: { ...proposal.input, secret: "must-reject" } }, now), null);
+  assert.equal(normalizeToolProposal({ ...proposal, input: { ...proposal.input, first_at: "2026-12-20T09:00:00Z" } }, now), null);
+});
+
+test("confirmed URL monitor runs HEAD checks once at schedule time and reports without model or GitHub calls", async (t) => {
+  const fixedNow = 1_800_000_000_000;
+  const proposal = urlMonitorProposal(fixedNow);
+  const f = fixture(t, {
+    model: () => modelReply("已整理只读巡检计划，确认后按时检查。", proposal),
+    health: async (_url, init) => {
+      assert.equal(init.method, "HEAD");
+      assert.equal(init.redirect, "manual");
+      return new Response(null, { status: 204 });
+    },
+  });
+  await f.sendText("定时检查这些网址", 4_001);
+  await f.tick();
+  await f.tick();
+  const pending = JSON.parse(f.chat().proposal);
+  assert.equal(pending.toolId, "url_monitor_automation");
+  assert.equal(f.healthRequests.length, 0);
+  await f.callback("confirm", pending, 4_002);
+  await f.finishEffects();
+  const automation = f.db.prepare("SELECT * FROM automations").get();
+  assert.equal(automation.tool_id, "url_health_check");
+  assert.equal(JSON.parse(automation.tool_config).urls.length, 2);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.healthRequests.length, 0, "confirming a schedule does not run it early");
+
+  const modelCalls = f.modelRequests.length;
+  await f.tick();
+  assert.equal(f.healthRequests.length, 2);
+  assert.ok(f.healthRequests.every(({ init }) => init.method === "HEAD" && init.redirect === "manual"));
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.modelRequests.length, modelCalls, "scheduled checks do not call any model");
+  assert.match(f.messages.at(-1).text, /定时网址巡检：检查公开服务状态/);
+  assert.match(f.messages.at(-1).text, /HTTP 204/);
+  assert.match(f.messages.at(-1).text, /未读取页面内容/);
+  assert.equal(f.db.prepare("SELECT state FROM automations").get().state, "completed");
+
+  const executionId = f.db.prepare("SELECT execution_id FROM automation_executions").get().execution_id;
+  const notificationCount = f.messages.length;
+  await f.store.executeWorkerAutomation({ executionId });
+  assert.equal(f.messages.length, notificationCount, "duplicate execution claim cannot send a second report");
+});
+
+test("a queued worker automation resumes after a Durable Object restart", async (t) => {
+  const now = 1_800_000_000_000;
+  const f = fixture(t, { health: async () => new Response(null, { status: 200 }) });
+  const normalized = normalizeToolProposal(urlMonitorProposal(now, {
+    frequency: "daily", max_runs: 2,
+  }), now);
+  const proposal = { ...normalized, id: crypto.randomUUID(), modelId: "deepseek" };
+  const created = f.store.createAutomation(4_101, chatId, proposal);
+  assert.ok(created);
+  const queued = f.store.enqueueDueAutomation(now + 10 * 60_000);
+  assert.ok(queued.executionId);
+  assert.equal(f.db.prepare("SELECT state FROM automation_executions").get().state, "queued");
+
+  f.restart();
+  await f.store.schedule();
+  await f.tick();
+  assert.equal(f.db.prepare("SELECT state FROM automation_executions").get().state, "sent");
+  assert.equal(f.healthRequests.length, 2);
+  assert.match(f.messages.at(-1).text, /定时网址巡检/);
+});
+
+test("pausing a queued worker automation cancels it before a restart can run it", async (t) => {
+  const now = 1_800_000_000_000;
+  const f = fixture(t, { health: async () => new Response(null, { status: 200 }) });
+  const normalized = normalizeToolProposal(urlMonitorProposal(now, {
+    frequency: "daily", max_runs: 2,
+  }), now);
+  const proposal = { ...normalized, id: crypto.randomUUID(), modelId: "deepseek" };
+  const created = f.store.createAutomation(4_201, chatId, proposal);
+  assert.ok(created);
+  f.store.enqueueDueAutomation(now + 10 * 60_000);
+  assert.match(f.store.setAutomationState(chatId, created.automationId.slice(0, 8), "pause"), /已暂停/);
+  assert.equal(f.db.prepare("SELECT state FROM automation_executions").get().state, "cancelled");
+  assert.equal(f.db.prepare("SELECT run_count FROM automations").get().run_count, 0);
+
+  f.restart();
+  await f.store.alarm();
+  assert.equal(f.healthRequests.length, 0);
+  assert.equal(f.messages.length, 0);
+});
+
+function automationBatchProposal(now) {
+  const at = (minutes) => new Date(now + minutes * 60_000 + 8 * 60 * 60 * 1000)
+    .toISOString().slice(0, 19) + "+08:00";
+  return {
+    tool: "automation_batch",
+    summary: "周一任务组合",
+    items: [
+      { tool: "url_monitor_automation", summary: "巡检网站", input: {
+        urls: ["https://status.cloudflare.com/"], first_at: at(10), frequency: "once", weekdays: [], max_runs: 1,
+      } },
+      { tool: "site_automation", summary: "更新游戏提示", input: {
+        prompt: "仅调整现有赛车游戏的操作提示文字。", first_at: at(20), frequency: "once", weekdays: [], max_runs: 1,
+      } },
+    ],
+  };
+}
+
+test("automation batch presents all plans and saves them atomically with one confirmation", async (t) => {
+  const now = 1_800_000_000_000;
+  const batch = automationBatchProposal(now);
+  const f = fixture(t, { model: () => modelReply("我列好了两个独立计划，请检查后一次确认。", batch) });
+  await f.sendText("帮我安排两个自动任务", 4_301);
+  await f.tick();
+  await f.tick();
+  const pending = JSON.parse(f.chat().proposal);
+  assert.equal(pending.toolId, "automation_batch");
+  assert.match(f.messages.at(-1).text, /1\. 巡检网站[\s\S]*2\. 更新游戏提示/);
+  assert.equal(f.messages.at(-1).reply_markup.inline_keyboard[0][0].text, "✅ 保存并授权全部");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 0);
+
+  await f.callback("confirm", pending, 4_302);
+  await f.finishEffects();
+  const rows = f.db.prepare("SELECT tool_id,confirmation_update_id,summary FROM automations ORDER BY first_at").all();
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(({ tool_id }) => tool_id), ["url_health_check", "site_edit"]);
+  assert.equal(new Set(rows.map(({ confirmation_update_id }) => confirmation_update_id)).size, 2);
+  assert.ok(rows.some(({ confirmation_update_id }) => confirmation_update_id === 4_302));
+  assert.ok(rows.some(({ confirmation_update_id }) => confirmation_update_id < 0));
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.healthRequests.length, 0);
+
+  await f.callback("confirm", pending, 4_303);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 2,
+    "one proposal cannot be consumed twice");
+});
+
+test("automation batch rejects empty, oversized, or partially invalid lists", () => {
+  const now = 1_800_000_000_000;
+  const batch = automationBatchProposal(now);
+  assert.equal(normalizeToolProposal(batch, now).items.length, 2);
+  assert.equal(normalizeToolProposal({ ...batch, items: [batch.items[0]] }, now), null);
+  assert.equal(normalizeToolProposal({ ...batch, items: [...batch.items, ...batch.items, ...batch.items] }, now), null);
+  assert.equal(normalizeToolProposal({ ...batch, items: [batch.items[0], { ...batch.items[1], input: {
+    ...batch.items[1].input, first_at: "not-a-date",
+  } }] }, now), null);
+});
+
+test("automation batch exceeding active-plan capacity saves no partial entries", async (t) => {
+  const now = 1_800_000_000_000;
+  const batch = automationBatchProposal(now);
+  const f2 = fixture(t, { model: () => modelReply("两项计划都已整理，请一次确认。", batch) });
+  // Copy active plan pressure into the same fixture so the operation must fail as a whole.
+  for (let index = 0; index < 4; index++) {
+    const normalized = normalizeToolProposal(urlMonitorProposal(now), now);
+    assert.ok(f2.store.createAutomation(5_100 + index, chatId, {
+      ...normalized, summary: "现有巡检 " + index, id: crypto.randomUUID(), modelId: "deepseek",
+    }));
+  }
+  await f2.sendText("再安排这两项", 5_200);
+  await f2.tick();
+  await f2.tick();
+  const pending = JSON.parse(f2.chat().proposal);
+  const before = f2.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count;
+  await f2.callback("confirm", pending, 5_201);
+  await f2.finishEffects();
+  assert.equal(f2.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, before);
+  assert.equal(JSON.parse(f2.chat().proposal).id, pending.id, "failed batch confirmation keeps the proposal available");
+  assert.match(f2.messages.at(-1).text, /整组计划没有保存/);
+  assert.equal(f2.dispatches.length, 0);
 });
