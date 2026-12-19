@@ -2,14 +2,16 @@ import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mj
 import { chatModelConfig, chatModelEndpoint, defaultChatModel } from "./chat-models.mjs";
 import { normalizeToolProposal } from "./tool-registry.mjs";
 import { modelContextInstructions } from "./model-context.mjs";
+import { readImageErrorDiagnostics } from "./image-error.mjs";
 
 export const modelTimeoutMs = 12_000;
 
 export class ModelReplyError extends Error {
-  constructor(code, userMessage) {
+  constructor(code, userMessage, diagnostics = null) {
     super(code);
     this.code = code;
     this.userMessage = userMessage;
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -212,19 +214,20 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       throw error;
     }
     if (!response.ok) {
+      const diagnostics = image ? await readImageErrorDiagnostics(response, signal) : null;
       if (image && response.status === 413) {
-        throw new ModelReplyError("image_too_large", "这张图片超过识图服务的大小限制，请压缩后重新发送。");
+        throw new ModelReplyError("image_too_large", "这张图片超过识图服务的大小限制，请压缩后重新发送。", diagnostics);
       }
       if (image && [400, 415, 422].includes(response.status)) {
         throw new ModelReplyError("image_rejected",
-          "当前模型或网关未接受这张图片，请用 /model 尝试其它模型，或换一张图片后重新发送。");
+          "当前模型或网关未接受这张图片，请用 /model 尝试其它模型，或换一张图片后重新发送。", diagnostics);
       }
       const message = response.status === 402 && responsesApi
         ? "当前模型账户余额或额度不足，请检查贾维斯服务商账户。"
         : modelHttpMessages[response.status];
       throw new ModelReplyError("http_" + response.status, message ??
         (response.status >= 500 ? "模型服务暂时不可用，请稍后再试。"
-          : image ? "识图服务暂时不可用，请稍后重新发送图片或切换模型。" : undefined));
+          : image ? "识图服务暂时不可用，请稍后重新发送图片或切换模型。" : undefined), diagnostics);
     }
 
     const { output, issue } = parseReply(data?.choices?.[0]);

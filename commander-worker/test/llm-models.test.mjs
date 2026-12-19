@@ -3,6 +3,7 @@ import test from "node:test";
 import { chatModelConfig, chatModelEndpoint, chatModelOptions, normalizeChatModel } from "../src/chat-models.mjs";
 import { draftReply, ModelReplyError } from "../src/llm.mjs";
 import { normalizeToolProposal } from "../src/tool-registry.mjs";
+import "./image-error.test.mjs";
 
 const env = { DEEPSEEK_API_KEY: "fixture-deepseek", JARVIS_API_KEY: "fixture-jarvis" };
 const reply = { reply: "这是模型切换后的回复。", proposal: null };
@@ -250,6 +251,28 @@ test("Jarvis HTTP errors identify provider configuration without disclosing resp
 });
 
 const attachedImage = { mimeType: "image/jpeg", dataUrl: "data:image/jpeg;base64,aW1hZ2UtYnl0ZXM=" };
+
+test("a rejected image carries safe diagnostics while preserving the visible error and one request", async (t) => {
+  let calls = 0;
+  const logs = [];
+  t.mock.method(console, "log", (event) => logs.push(event));
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({ error: { code: "unsupported_parameter", param: "input[0].content[1].detail",
+      message: "Unsupported parameter with private-token and image bytes aW1hZ2UtYnl0ZXM=" } }, { status: 400 });
+  });
+  await assert.rejects(draftReply(env, "描述图片", [], null, 508, "sol", 0, null, null, attachedImage), (error) => {
+    assert.equal(error.code, "image_rejected");
+    assert.match(error.userMessage, /未接受这张图片/);
+    assert.equal(error.diagnostics.upstream_error_param, "input[n].content[n].detail");
+    assert.equal(error.diagnostics.upstream_error_code, "unsupported_parameter");
+    assert.equal(error.diagnostics.upstream_error_category, "unsupported_parameter");
+    assert.doesNotMatch(JSON.stringify(error), /private-token|aW1hZ2UtYnl0ZXM=/);
+    return true;
+  });
+  assert.equal(calls, 1);
+  assert.doesNotMatch(JSON.stringify(logs), /private-token|aW1hZ2UtYnl0ZXM=/);
+});
 
 test("image requests keep the current image beside caption and snapshot without adding it to instructions or history", async (t) => {
   const requests = [], logs = [];

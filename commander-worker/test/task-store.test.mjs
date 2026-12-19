@@ -796,6 +796,31 @@ test("image validation, download, model support, and provider failures return vi
   }
 });
 
+test("image rejection logs safe upstream identifiers and still sends the fixed error reply once", async (t) => {
+  const logs = [];
+  t.mock.method(console, "warn", (event) => logs.push(event));
+  const f = fixture(t, { initialModel: "sol", responses: () => Response.json({ error: {
+    code: "invalid_image_url", param: "input[0].content[1].image_url",
+    message: "Invalid image URL; fixture-telegram private-upstream-value data:image/png;base64,cHJpdmF0ZQ==",
+  } }, { status: 400 }) });
+  await f.sendMedia(inboundPhoto("看看这张图"), 7_351);
+  await f.tick();
+  await f.tick();
+  const event = logs.find((entry) => entry.event === "model_reply_failed");
+  assert.equal(event.update_id, 7_351);
+  assert.equal(event.issue, "image_rejected");
+  assert.equal(event.upstream_error_code, "invalid_image_url");
+  assert.equal(event.upstream_error_param, "input[n].content[n].image_url");
+  assert.equal(event.upstream_error_category, "invalid_image_data");
+  assert.equal(event.upstream_error_body, "json");
+  assert.match(f.messages.at(-1).text, /未接受这张图片/);
+  assert.doesNotMatch(JSON.stringify(logs), /fixture-telegram|private-upstream-value|data:image|cHJpdmF0ZQ/);
+  assert.doesNotMatch(JSON.stringify(f.messages), /invalid_image_url|input\[n\]|private-upstream-value/);
+  assert.equal(f.modelRequests.length, 1);
+  await f.sendMedia(inboundPhoto("看看这张图"), 7_351);
+  assert.equal(f.modelRequests.length, 1);
+});
+
 test("clearing, switching models, or sending newer text during image download prevents a stale paid request", async (t) => {
   for (const action of ["/clear", "/model astra", "先回答这条新问题"]) {
     await t.test(action, async (t) => {

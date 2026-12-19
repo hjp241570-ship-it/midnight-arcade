@@ -407,7 +407,8 @@ export class Conversation {
         failureReply = job.image ? "这次图片识别超时，请稍后重新发送图片。" : "这次模型响应超时，请稍后再试。";
       }
       if (job.image && !failureReply) failureReply = "图片识别失败，请稍后重新发送图片，或使用 /model 切换模型。";
-      console.warn({ event: "model_reply_failed", update_id: job.update_id, issue });
+      console.warn({ event: "model_reply_failed", update_id: job.update_id, issue,
+        ...(error instanceof ModelReplyError && error.diagnostics ? error.diagnostics : {}) });
     }
     this.store.storage.transactionSync(() => this.recordReply(job, output, failureReply));
   }
