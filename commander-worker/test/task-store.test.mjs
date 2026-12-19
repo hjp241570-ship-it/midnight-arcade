@@ -9,11 +9,26 @@ import { fetchModelCompletion } from "../src/model-usage.mjs";
 import "./responses-client.test.mjs";
 import "./llm-models.test.mjs";
 import "./model-context.test.mjs";
+import "./telegram-media.test.mjs";
 
 const chatId = 12345678;
 const runId = 45678901;
 const publishRunId = runId + 1;
 const commit = "a".repeat(40);
+const inboundJpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDi6KKK+ZP3E//Z", "base64");
+const inboundPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/gT8AAAAASUVORK5CYII=", "base64");
+
+function inboundPhoto(caption) {
+  return { photo: [
+    { file_id: "photo-small", width: 32, height: 32, file_size: inboundJpeg.length },
+    { file_id: "photo-main", width: 640, height: 480, file_size: inboundJpeg.length },
+  ], ...(caption === undefined ? {} : { caption }) };
+}
+
+function visionReply(reply = "图片里是一张测试图片。", proposal = null) {
+  return Response.json({ status: "completed", output: [{ type: "message", role: "assistant",
+    content: [{ type: "output_text", text: JSON.stringify({ reply, proposal }) }] }] });
+}
 
 function fixture(t, options = {}) {
   const db = new DatabaseSync(":memory:");
@@ -59,6 +74,8 @@ function fixture(t, options = {}) {
   const progressEdits = [];
   const modelRequests = [];
   const healthRequests = [];
+  const mediaRequests = [];
+  const mediaDownloads = [];
   const effects = [];
   const env = {
     GITHUB_OWNER: "test-owner",
@@ -126,6 +143,23 @@ function fixture(t, options = {}) {
       return new Response(null, { status: 204 });
     }
     assert.equal(url.hostname, "api.telegram.org");
+    if (url.pathname.endsWith("/getFile")) {
+      const payload = JSON.parse(init.body);
+      mediaRequests.push({ url, init, payload });
+      if (options.getFile) return options.getFile(payload, init);
+      const png = payload.file_id.includes("png");
+      return Response.json({ ok: true, result: { file_id: payload.file_id,
+        file_path: png ? "documents/fixture.png" : "photos/fixture.jpg",
+        file_size: png ? inboundPng.length : inboundJpeg.length } });
+    }
+    if (url.pathname.startsWith("/file/")) {
+      mediaDownloads.push({ url, init });
+      if (options.downloadImage) return options.downloadImage(url, init);
+      const png = url.pathname.endsWith(".png");
+      return new Response(png ? inboundPng : inboundJpeg, {
+        headers: { "Content-Type": png ? "image/png" : "image/jpeg" },
+      });
+    }
     if (url.pathname.endsWith("/sendPhoto")) {
       photos.push(init.body);
       if (options.photo) return options.photo(init.body);
@@ -168,6 +202,11 @@ function fixture(t, options = {}) {
       update_id: updateId,
       message: { from: { id: senderId }, chat: targetChat, text },
     }, { "X-Telegram-Bot-Api-Secret-Token": secret });
+  }
+  function sendMedia(media, updateId = 7_000) {
+    return request("/telegram", { update_id: updateId,
+      message: { from: { id: chatId }, chat: { id: chatId, type: "private" }, ...media },
+    }, { "X-Telegram-Bot-Api-Secret-Token": env.TELEGRAM_WEBHOOK_SECRET });
   }
   function callback(action, proposal, updateId, senderId = chatId, targetChat = { id: chatId, type: "private" }) {
     return request("/telegram", {
@@ -296,9 +335,10 @@ function fixture(t, options = {}) {
   }
 
   return {
-    db, task, run, chat, seedTask, sendText, callback, report, reportUsage, authorizeAutomation, completed, reviewReady, tick,
+    db, task, run, chat, seedTask, sendText, sendMedia, callback, report, reportUsage, authorizeAutomation, completed, reviewReady, tick,
     get store() { return store; },
-    dispatches, dispatchPaths, lookups, messages, modelRequests, healthRequests, edits, photos, progressEdits, bridge, imageResult,
+    dispatches, dispatchPaths, lookups, messages, modelRequests, healthRequests, mediaRequests, mediaDownloads,
+    edits, photos, progressEdits, bridge, imageResult,
     image: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid LIMIT 1").get(),
     images: () => db.prepare("SELECT * FROM image_tasks ORDER BY created_at, rowid").all(),
     advance: (ms) => { now += ms; },
@@ -593,6 +633,245 @@ test("ordinary chat replies once and never dispatches, even when Telegram redeli
   assert.equal(f.hasAlarm(), false);
   assert.equal(f.task(), undefined);
   assert.equal(f.dispatches.length, 0);
+});
+
+test("Telegram images survive queue restart, use one vision request, and never persist image bytes", async (t) => {
+  for (const sample of [
+    { name: "photo without caption", message: inboundPhoto(), fileId: "photo-main", mimeType: "image/jpeg" },
+    { name: "photo caption", message: inboundPhoto("帮我看看图中的按钮"), fileId: "photo-main",
+      mimeType: "image/jpeg", text: "帮我看看图中的按钮" },
+    { name: "PNG file", message: { document: { file_id: "document-png", mime_type: "image/png",
+      file_size: inboundPng.length, file_name: "screen.png" }, caption: "解释截图" },
+      fileId: "document-png", mimeType: "image/png", text: "解释截图" },
+    { name: "reply to photo", message: { text: "这张图里的文字是什么？", reply_to_message: inboundPhoto() },
+      fileId: "photo-main", mimeType: "image/jpeg", text: "这张图里的文字是什么？" },
+  ]) {
+    await t.test(sample.name, async (t) => {
+      const f = fixture(t, { initialModel: "sol", responses: () => visionReply() });
+      const response = await f.sendMedia(sample.message, 7_001);
+      assert.equal(response.status, 200);
+      const queued = f.db.prepare("SELECT image FROM telegram_updates WHERE update_id=?").get(7_001);
+      assert.equal(JSON.parse(queued.image).fileId, sample.fileId);
+      assert.doesNotMatch(queued.image, /data:image|base64|fixture-telegram|\/file\//);
+      assert.equal(f.modelRequests.length, 0);
+      await f.sendMedia(sample.message, 7_001);
+      f.restart();
+      await f.tick();
+      await f.tick();
+
+      assert.equal(f.mediaRequests.length, 1);
+      assert.equal(f.mediaRequests[0].payload.file_id, sample.fileId);
+      assert.equal(f.mediaDownloads.length, 1);
+      assert.equal(f.modelRequests.length, 1);
+      const request = f.modelRequests[0].body;
+      const content = request.input.at(-1).content;
+      assert.ok(Array.isArray(content));
+      const text = JSON.parse(content.find(({ type }) => type === "input_text").text);
+      if (sample.text) assert.equal(text.message, sample.text);
+      else assert.match(text.message, /图片/);
+      const image = content.find(({ type }) => type === "input_image");
+      assert.ok(image.image_url.startsWith("data:" + sample.mimeType + ";base64,"));
+      const bytes = sample.mimeType === "image/png" ? inboundPng : inboundJpeg;
+      assert.equal(image.image_url.split(",")[1], bytes.toString("base64"));
+      assert.doesNotMatch(JSON.stringify(request), /fixture-telegram|photo-main|document-png|api\.telegram\.org/);
+      assert.equal(f.messages.length, 1);
+      assert.match(f.messages[0].text, /测试图片/);
+      const stored = JSON.stringify({ updates: f.db.prepare("SELECT * FROM telegram_updates").all(), chat: f.chat() });
+      assert.doesNotMatch(stored, /data:image|base64|fixture-telegram/);
+      assert.ok(!stored.includes(bytes.toString("base64")), "binary data must remain request-local");
+      assert.equal(f.db.prepare("SELECT image FROM telegram_updates WHERE update_id=?").get(7_001).image, null);
+      assert.equal(f.dispatches.length, 0);
+
+      f.restart();
+      await f.sendMedia(sample.message, 7_001);
+      assert.equal(f.hasAlarm(), false);
+      assert.equal(f.modelRequests.length, 1, "duplicate deliveries cannot create another paid request");
+    });
+  }
+});
+
+test("an image without a caption cannot create a proposal even when the model returns one", async (t) => {
+  const f = fixture(t, { initialModel: "sol", responses: () => visionReply("识别完成。", racingDraft) });
+  await f.sendMedia(inboundPhoto(), 7_101);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.chat().proposal, null);
+  assert.equal(f.messages[0].reply_markup, undefined);
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("image captions beginning with commands remain image questions and do not execute commands", async (t) => {
+  for (const caption of ["/push", "/draw 图里的猫"]) {
+    await t.test(caption, async (t) => {
+      let requests = 0;
+      const f = fixture(t, { initialModel: "sol", responses: () => requests++ === 0
+        ? visionReply("已整理网站提案。", racingDraft) : visionReply("仅分析这张图片。") });
+      await f.sendText("把赛车改成暗黑风", 7_201);
+      await f.tick();
+      await f.tick();
+      const old = JSON.parse(f.chat().proposal);
+      assert.ok(old.messageId);
+      await f.sendMedia(inboundPhoto(caption), 7_202);
+      await f.finishEffects();
+      await f.tick();
+      await f.tick();
+      const content = f.modelRequests.at(-1).body.input.at(-1).content;
+      assert.equal(JSON.parse(content.find(({ type }) => type === "input_text").text).message, caption);
+      assert.equal(f.modelRequests.length, 2);
+      assert.equal(f.task(), undefined, "a /push caption cannot confirm a stored proposal");
+      assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM image_tasks").get().count, 0,
+        "a /draw caption cannot enqueue local image generation");
+      assert.equal(f.dispatches.length, 0);
+    });
+  }
+});
+
+test("text control commands replying to a photo still clear history or switch models without downloading it", async (t) => {
+  for (const command of ["/clear", "/model astra"]) {
+    await t.test(command, async (t) => {
+      const f = fixture(t, { initialModel: "sol", responses: () => visionReply("先前的文本回复。") });
+      await f.sendText("先前的问题", 7_251);
+      await f.tick();
+      await f.tick();
+      assert.equal(JSON.parse(f.chat().history).length, 1);
+      const acknowledgement = await (await f.sendMedia({ text: command, reply_to_message: inboundPhoto() }, 7_252)).json();
+      if (command === "/clear") {
+        assert.match(acknowledgement.text, /已清空/);
+        assert.deepEqual(JSON.parse(f.chat().history), []);
+      } else {
+        assert.match(acknowledgement.text, /已切换聊天模型/);
+        assert.equal(f.db.prepare("SELECT model_id FROM chat_model_settings WHERE chat_id=?").get(chatId).model_id, "astra");
+      }
+      assert.equal(f.mediaRequests.length, 0);
+      assert.equal(f.mediaDownloads.length, 0);
+      assert.equal(f.modelRequests.length, 1);
+      assert.equal(f.hasAlarm(), false);
+    });
+  }
+});
+
+test("image validation, download, model support, and provider failures return visible safe Chinese errors", async (t) => {
+  const cases = [
+    { name: "unsupported document", message: { document: { file_id: "document-pdf", mime_type: "application/pdf" } },
+      expected: /支持|图片/, modelCalls: 0 },
+    { name: "oversized metadata", message: { photo: [{ file_id: "huge-photo", width: 640, height: 480,
+      file_size: 4 * 1024 * 1024 + 1 }] }, expected: /4|压缩|过大/, modelCalls: 0 },
+    { name: "getFile failure", options: { getFile: () => Response.json({ ok: false, description: "fixture-private-upstream" }) },
+      expected: /图片.*失败|读取.*失败/, modelCalls: 0 },
+    { name: "invalid image bytes", options: { downloadImage: () => new Response("not-an-image", {
+      headers: { "Content-Type": "image/jpeg" },
+    }) }, expected: /图片.*格式|文件.*类型|无效/, modelCalls: 0 },
+    { name: "oversized download", options: { downloadImage: () => new Response(inboundJpeg, {
+      headers: { "Content-Type": "image/jpeg", "Content-Length": String(4 * 1024 * 1024 + 1) },
+    }) }, expected: /4|压缩|过大/, modelCalls: 0 },
+    { name: "download timeout", options: { downloadImage: () => { throw new DOMException("fixture-private-timeout", "TimeoutError"); } },
+      expected: /超时/, modelCalls: 0 },
+    { name: "unsupported model", options: { initialModel: "deepseek" }, expected: /不支持|切换|识图/, modelCalls: 0 },
+    { name: "provider rejects image", options: { responses: () => new Response("fixture-private-upstream", { status: 400 }) },
+      expected: /图片|识图/, modelCalls: 1 },
+    { name: "provider timeout", options: { responses: () => { throw new DOMException("fixture-private-timeout", "TimeoutError"); } },
+      expected: /超时/, modelCalls: 1 },
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (t) => {
+      const f = fixture(t, { initialModel: "sol", ...scenario.options });
+      const acknowledgement = await (await f.sendMedia(scenario.message ?? inboundPhoto("解释这张图"), 7_301)).json();
+      if (f.hasAlarm()) {
+        await f.tick();
+        await f.tick();
+      }
+      const message = f.messages.at(-1)?.text ?? acknowledgement.text;
+      assert.match(message, /[\u4e00-\u9fff]/);
+      assert.match(message, scenario.expected);
+      assert.doesNotMatch(message, /fixture-private|fixture-telegram|data:image|base64/);
+      assert.equal(f.modelRequests.length, scenario.modelCalls);
+      assert.equal(f.dispatches.length, 0);
+      assert.equal(f.chat().proposal, null);
+      assert.equal(f.db.prepare("SELECT image FROM telegram_updates WHERE update_id=?").get(7_301).image, null);
+      await f.sendMedia(scenario.message ?? inboundPhoto("解释这张图"), 7_301);
+      assert.equal(f.modelRequests.length, scenario.modelCalls);
+      assert.equal(f.hasAlarm(), false, "redelivery must not retry failed image work");
+    });
+  }
+});
+
+test("clearing, switching models, or sending newer text during image download prevents a stale paid request", async (t) => {
+  for (const action of ["/clear", "/model astra", "先回答这条新问题"]) {
+    await t.test(action, async (t) => {
+      const downloadStarted = Promise.withResolvers();
+      const downloadFinished = Promise.withResolvers();
+      const f = fixture(t, { initialModel: "sol", downloadImage: async () => {
+        downloadStarted.resolve();
+        await downloadFinished.promise;
+        return new Response(inboundJpeg, { headers: { "Content-Type": "image/jpeg" } });
+      }, responses: () => visionReply("这是新的文本回复。") });
+      await f.sendMedia(inboundPhoto("解释旧图片"), 7_401);
+      const processing = f.tick();
+      await downloadStarted.promise;
+      await f.sendText(action, 7_402);
+      downloadFinished.resolve();
+      await processing;
+      assert.equal(f.modelRequests.length, 0, "a stale download must be discarded before model billing");
+      assert.equal(f.messages.length, 0);
+      assert.equal(f.db.prepare("SELECT image FROM telegram_updates WHERE update_id=?").get(7_401).image, null);
+      if (!action.startsWith("/")) {
+        await f.tick();
+        await f.tick();
+        assert.equal(f.modelRequests.length, 1);
+        assert.equal(typeof f.modelRequests[0].body.input.at(-1).content, "string");
+        assert.match(f.messages.at(-1).text, /新的文本回复/);
+      }
+      assert.equal(f.chat().proposal, null);
+    });
+  }
+});
+
+test("newer text advances immediately past an image that became stale while still queued", async (t) => {
+  const f = fixture(t, { initialModel: "sol", responses: () => visionReply("这是新的文本回复。") });
+  const queuedAt = Date.now();
+  await f.sendMedia(inboundPhoto("旧图片问题"), 7_451);
+  await f.sendText("请先回答这条新问题", 7_452);
+  await f.tick();
+  const stale = f.db.prepare("SELECT state,image,due_at FROM telegram_updates WHERE update_id=?").get(7_451);
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.image, null);
+  assert.equal(stale.due_at, null);
+  assert.equal(f.mediaRequests.length, 0);
+  assert.equal(f.mediaDownloads.length, 0);
+  assert.equal(f.modelRequests.length, 0);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.modelRequests.length, 1);
+  assert.equal(typeof f.modelRequests[0].body.input.at(-1).content, "string");
+  assert.match(f.messages.at(-1).text, /新的文本回复/);
+  assert.ok(Date.now() - queuedAt < 1000, "the new question must not wait for an unused model timeout");
+});
+
+test("an image request interrupted after billing is not billed again after restart or revived by its late reply", async (t) => {
+  const requestStarted = Promise.withResolvers();
+  const requestFinished = Promise.withResolvers();
+  const f = fixture(t, { initialModel: "sol", responses: () => {
+    requestStarted.resolve();
+    return requestFinished.promise;
+  } });
+  await f.sendMedia(inboundPhoto("解释图片"), 7_501);
+  const processing = f.tick();
+  await requestStarted.promise;
+  assert.equal(f.modelRequests.length, 1);
+  f.restart();
+  await f.tick();
+  await f.tick();
+  assert.match(f.messages.at(-1).text, /图片.*中断|识别.*中断/);
+  requestFinished.resolve(visionReply("这是一条迟到的识图回复。"));
+  await processing;
+  assert.equal(f.modelRequests.length, 1);
+  assert.equal(f.messages.length, 1);
+  assert.doesNotMatch(f.messages[0].text, /迟到/);
+  assert.equal(f.db.prepare("SELECT image FROM telegram_updates WHERE update_id=?").get(7_501).image, null);
+  await f.sendMedia(inboundPhoto("解释图片"), 7_501);
+  assert.equal(f.hasAlarm(), false);
+  assert.equal(f.modelRequests.length, 1);
 });
 
 test("each model request sees confirmed plans, reminders, and results refreshed from its own chat", async (t) => {

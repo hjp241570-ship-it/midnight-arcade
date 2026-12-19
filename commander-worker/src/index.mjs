@@ -1,6 +1,7 @@
 import { taskIdFromPublishRunName, taskIdFromRunName, validTaskId } from "./task-store.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 import { normalizeChatModel } from "./chat-models.mjs";
+import { parseTelegramMedia } from "./telegram-media.mjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -118,10 +119,12 @@ async function handleTelegram(payload, env, ctx) {
     Object.assign(update, { kind: "callback", action, proposalId, messageId: message.message_id,
       ...(validModel ? { modelId, menuId: extra } : {}) });
   } else {
-    const text = typeof message.text === "string" ? message.text.trim() : "";
+    const media = parseTelegramMedia(message);
+    const text = media?.text ?? (typeof message.text === "string" ? message.text.trim() : "");
     if (!text) return Response.json({ ok: true, ignored: true });
     if (text.length > 8192) return error(400, "Invalid Telegram message");
-    Object.assign(update, { kind: "message", text });
+    Object.assign(update, { kind: "message", text, ...(media?.image ? { image: media.image } : {}),
+      ...(media?.error ? { mediaError: media.error } : {}) });
   }
 
   const stored = await forward(env, "/telegram-update", update);

@@ -22,6 +22,8 @@ export function chatModelConfig(env, value = defaultChatModel) {
     id,
     model: external ? jarvisModels[id] : env.LLM_MODEL?.trim() || "deepseek-flash",
     api: external ? "responses" : "chat_completions",
+    // This identifies our request adapter; upstream image acceptance is checked by each response.
+    imageInput: external ? "responses" : null,
     baseUrl: external ? env.JARVIS_BASE_URL?.trim() || "https://jarvisai.to/v1" : env.LLM_BASE_URL?.trim() || "https://api.deepseek.com/v1",
     apiKey: external ? env.JARVIS_API_KEY : env.DEEPSEEK_API_KEY,
     secretName: external ? "JARVIS_API_KEY" : "DEEPSEEK_API_KEY",

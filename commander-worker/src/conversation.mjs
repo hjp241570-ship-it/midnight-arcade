@@ -3,15 +3,18 @@ import { chatModelConfig, chatModelLabel, chatModelOptions, defaultChatModel, no
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 import { executeConfirmedTool, proposalText } from "./tool-registry.mjs";
 import { buildModelContext } from "./model-context.mjs";
+import { imageDownloadBudgetMs, loadTelegramImage, MediaError } from "./telegram-media.mjs";
 
 const updateRetentionMs = 7 * 24 * 60 * 60 * 1000;
 const fallbackReply = "暂时无法生成回复，请稍后再试。";
 const expiredReply = "这份提案已失效，请以最新的提案为准。";
 const confirmedReply = "已开始执行，完成后会发回执。";
 const cancelledReply = "已取消待确认修改。";
+const historyInput = (job) => job.image ? "[图片消息；原图未保留，仅保留文字和识别摘要] " + job.user_text : job.user_text;
 const helpReply = [
   "我是 Midnight Arcade 助手。可以聊游戏点子、回答问题，或者帮你起草网站修改。",
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
+  "看图：发送单张照片、JPEG/PNG/WebP 图片文件，或回复图片并发送问题。可以附说明；每张最多 4 MiB，暂不支持相册、动图和视频。当前图片输入接到 sol、astra、astra63，实际支持情况以服务商为准；DeepSeek 暂未接入。识图失败会说明原因，图片不会自动执行任何修改。",
   "本地生图：/draw 中文画面描述（1024），/preview 中文描述（768 预览）。例如 /preview 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
   "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63。切换保留对话历史，未确认修改提案会失效。",
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
@@ -39,8 +42,13 @@ export class Conversation {
     this.sql.exec(
       "CREATE INDEX IF NOT EXISTS telegram_pending ON telegram_updates(received_at, update_id) WHERE due_at IS NOT NULL",
     );
-    if (!this.sql.exec("PRAGMA table_info(telegram_updates)").toArray().some(({ name }) => name === "model_id")) {
+    const updateColumns = this.sql.exec("PRAGMA table_info(telegram_updates)").toArray().map(({ name }) => name);
+    if (!updateColumns.includes("model_id")) {
       this.sql.exec("ALTER TABLE telegram_updates ADD COLUMN model_id TEXT");
+    }
+    if (!updateColumns.includes("image")) {
+      // Persist Telegram references only. Image bytes exist only during a model request.
+      this.sql.exec("ALTER TABLE telegram_updates ADD COLUMN image TEXT");
     }
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS chat_model_settings (chat_id INTEGER PRIMARY KEY, " +
@@ -87,6 +95,9 @@ export class Conversation {
       if (update.action.startsWith("img_")) return this.store.images.callback(update);
       return this.confirmOrCancel(update, chat, update.action);
     }
+    if (update.mediaError) return { reply: update.mediaError };
+    // Captions are image questions, never slash commands or confirmation actions.
+    if (update.image) return this.queueMessage(update, chat);
     const modelCommand = /^\/model(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i.exec(update.text);
     if (modelCommand) {
       const requested = (modelCommand[1] ?? "").trim();
@@ -130,7 +141,7 @@ export class Conversation {
           "WHERE chat_id = ?", chatId,
         );
         this.sql.exec(
-          "UPDATE telegram_updates SET state = 'done', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+          "UPDATE telegram_updates SET state = 'done', due_at = NULL, user_text = NULL, image = NULL, reply = NULL, proposal_id = NULL " +
           "WHERE chat_id = ? AND due_at IS NOT NULL", chatId,
         );
         return { reply: "已清空对话历史和待确认提案。", removeMessageId: chat.proposal?.messageId };
@@ -142,16 +153,21 @@ export class Conversation {
         return { reply: this.usage(chat.chat_id) };
       case "/help":
         return { reply: helpReply };
-      default: {
-        const revision = chat.revision + 1;
-        this.sql.exec("UPDATE chat_state SET revision = ? WHERE chat_id = ?", revision, chatId);
-        this.sql.exec(
-          "UPDATE telegram_updates SET state = 'queued', due_at = ?, epoch = ?, revision = ?, user_text = ?, model_id = ? " +
-          "WHERE update_id = ?", now, chat.epoch, revision, update.text, this.selectedModel(chatId), updateId,
-        );
-        return { removeMessageId: this.currentProposal(chat)?.messageId };
-      }
+      default:
+        return this.queueMessage(update, chat);
     }
+  }
+
+  queueMessage(update, chat) {
+    const revision = chat.revision + 1;
+    this.sql.exec("UPDATE chat_state SET revision = ? WHERE chat_id = ?", revision, update.chatId);
+    this.sql.exec(
+      "UPDATE telegram_updates SET state = 'queued', due_at = ?, epoch = ?, revision = ?, user_text = ?, model_id = ?, image = ? " +
+      "WHERE update_id = ?", Date.now(), chat.epoch, revision, update.text, this.selectedModel(update.chatId),
+      update.image ? JSON.stringify(update.image) : null, update.updateId,
+    );
+    return { removeMessageId: this.currentProposal(chat)?.messageId,
+      ...(update.image ? { reply: "收到图片，正在识别，请稍候。" } : {}) };
   }
 
   selectedModel(chatId) {
@@ -205,7 +221,7 @@ export class Conversation {
         update.chatId,
       );
       this.sql.exec(
-        "UPDATE telegram_updates SET state = 'done', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "UPDATE telegram_updates SET state = 'done', due_at = NULL, user_text = NULL, image = NULL, reply = NULL, proposal_id = NULL " +
         "WHERE chat_id = ? AND due_at IS NOT NULL", update.chatId,
       );
     }
@@ -322,7 +338,8 @@ export class Conversation {
     } else if (job.state === "processing") {
       // A previous invocation stopped before recording the result. Finish without another model call.
       console.warn({ event: "model_reply_failed", update_id: job.update_id, issue: "interrupted" });
-      this.store.storage.transactionSync(() => this.recordReply(job, null));
+      this.store.storage.transactionSync(() => this.recordReply(job, null,
+        job.image ? "上次图片识别被中断，未自动重试。请重新发送图片。" : undefined));
     } else {
       await this.generateReply(job);
     }
@@ -331,13 +348,14 @@ export class Conversation {
   async generateReply(job) {
     this.sql.exec(
       "UPDATE telegram_updates SET state = 'processing', due_at = ? WHERE update_id = ?",
-      Date.now() + chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).timeoutMs + 5000, job.update_id,
+      Date.now() + chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).timeoutMs +
+        (job.image ? imageDownloadBudgetMs : 0) + 5000, job.update_id,
     );
     await this.store.schedule();
     const chat = this.chat(job.chat_id);
     if (chat.epoch !== job.epoch) return;
     if (chat.revision !== job.revision) {
-      const history = [...chat.history, { user: job.user_text, assistant: null }].slice(-12);
+      const history = [...chat.history, { user: historyInput(job), assistant: null }].slice(-12);
       const lengthOf = (turn) => turn.user.length + (turn.assistant ?? "").length;
       let length = history.reduce((sum, turn) => sum + lengthOf(turn), 0);
       while (history.length > 1 && length > 16_000) length -= lengthOf(history.shift());
@@ -346,8 +364,8 @@ export class Conversation {
         JSON.stringify(history), job.chat_id, job.epoch, chat.revision,
       );
       this.sql.exec(
-        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
-        "WHERE update_id = ? AND state = ?", job.update_id, job.state,
+        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, image = NULL, reply = NULL, proposal_id = NULL " +
+        "WHERE update_id = ? AND state = 'processing'", job.update_id,
       );
       return;
     }
@@ -357,18 +375,38 @@ export class Conversation {
     try {
       const queueWaitMs = Math.max(0, Date.now() - job.received_at);
       const modelId = job.model_id ?? defaultChatModel;
+      let image = null;
+      if (job.image) {
+        const config = chatModelConfig(this.store.env, modelId);
+        if (!config.apiKey?.trim()) {
+          throw new ModelReplyError("missing_api_key", "对话服务尚未配置 " + config.secretName + "。");
+        }
+        if (!config.imageInput) {
+          throw new ModelReplyError("image_not_supported",
+            "当前选择的模型尚未接入识图，请用 /model 选择 sol、astra 或 astra63 后重新发送图片。");
+        }
+        const reference = JSON.parse(job.image);
+        image = { ...await loadTelegramImage(this.store.env, reference), imageOnly: reference.imageOnly === true };
+        // A clear, model switch or newer message during download must prevent a billed call.
+        const current = this.chat(job.chat_id);
+        if (current.epoch !== job.epoch || current.revision !== job.revision) {
+          this.store.storage.transactionSync(() => this.recordReply(job, null));
+          return;
+        }
+      }
       const runtimeContext = buildModelContext(this.store, job.chat_id, modelId);
       output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id,
-        modelId, queueWaitMs, (event) => this.store.recordModelUsage(job.chat_id, event), runtimeContext);
+        modelId, queueWaitMs, (event) => this.store.recordModelUsage(job.chat_id, event), runtimeContext, image);
     } catch (error) {
       let issue = "request_failed";
-      if (error instanceof ModelReplyError) {
+      if (error instanceof ModelReplyError || error instanceof MediaError) {
         issue = error.code;
         failureReply = error.userMessage;
       } else if (error?.name === "TimeoutError") {
         issue = "timeout";
-        failureReply = "这次模型响应超时，请稍后再试。";
+        failureReply = job.image ? "这次图片识别超时，请稍后重新发送图片。" : "这次模型响应超时，请稍后再试。";
       }
+      if (job.image && !failureReply) failureReply = "图片识别失败，请稍后重新发送图片，或使用 /model 切换模型。";
       console.warn({ event: "model_reply_failed", update_id: job.update_id, issue });
     }
     this.store.storage.transactionSync(() => this.recordReply(job, output, failureReply));
@@ -380,13 +418,13 @@ export class Conversation {
     const chat = this.chat(job.chat_id);
     if (chat.epoch !== job.epoch) {
       this.sql.exec(
-        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, image = NULL, reply = NULL, proposal_id = NULL " +
         "WHERE update_id = ? AND state = 'processing'", job.update_id,
       );
       return;
     }
     if (chat.revision !== job.revision) {
-      const history = [...chat.history, { user: job.user_text, assistant: null }].slice(-12);
+      const history = [...chat.history, { user: historyInput(job), assistant: null }].slice(-12);
       const lengthOf = (turn) => turn.user.length + (turn.assistant ?? "").length;
       let length = history.reduce((sum, turn) => sum + lengthOf(turn), 0);
       while (history.length > 1 && length > 16_000) length -= lengthOf(history.shift());
@@ -395,7 +433,7 @@ export class Conversation {
         JSON.stringify(history), job.chat_id, job.epoch, chat.revision,
       );
       this.sql.exec(
-        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, reply = NULL, proposal_id = NULL " +
+        "UPDATE telegram_updates SET state = 'stale', due_at = NULL, user_text = NULL, image = NULL, reply = NULL, proposal_id = NULL " +
         "WHERE update_id = ? AND state = 'processing'", job.update_id,
       );
       return;
@@ -403,7 +441,7 @@ export class Conversation {
 
     let proposal = null;
     if (output) {
-      const history = [...chat.history, { user: job.user_text, assistant: output.reply }].slice(-12);
+      const history = [...chat.history, { user: historyInput(job), assistant: output.reply }].slice(-12);
       const lengthOf = (turn) => turn.user.length + (turn.assistant ?? "").length;
       let length = history.reduce((sum, turn) => sum + lengthOf(turn), 0);
       while (history.length > 1 && length > 16_000) {
@@ -425,7 +463,7 @@ export class Conversation {
     }
 
     this.sql.exec(
-      "UPDATE telegram_updates SET state = 'ready', due_at = ?, user_text = NULL, reply = ?, proposal_id = ? " +
+      "UPDATE telegram_updates SET state = 'ready', due_at = ?, user_text = NULL, image = NULL, reply = ?, proposal_id = ? " +
       "WHERE update_id = ?",
       Date.now(), output?.reply ?? failureReply ?? (chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).apiKey
         ? fallbackReply : "对话服务尚未配置 " + chatModelConfig(this.store.env, job.model_id ?? defaultChatModel).secretName + "。"),
