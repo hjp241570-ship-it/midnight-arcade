@@ -54,16 +54,25 @@ function normalizedChineseDiagnostics(text) {
   return text.replace(chineseTermPattern, (term) => " " + chineseDiagnostics.get(term) + " ");
 }
 
-function category(error) {
-  // Classification emits only fixed labels; message summaries use a separate redactor.
-  const text = normalizedChineseDiagnostics([error.code, error.type, error.message]
-    .filter((value) => typeof value === "string").join(" ").toLowerCase()).replace(/\s+/g, " ");
+function categoryValue(value) {
+  const text = normalizedChineseDiagnostics(value.toLowerCase()).replace(/\s+/g, " ");
   if (/context.{0,30}(length|limit)|too many tokens/.test(text)) return "context_limit";
   if (/unsupported.{0,40}(param|field)|unknown.{0,20}(param|field)|unrecognized.{0,20}(param|field)|(?:parameter|field).{0,20}unsupported/.test(text)) return "unsupported_parameter";
   if (/(not support|unsupported|does not support|cannot (?:process|accept)).{0,60}(image|vision|multimodal|input_image)|(?:image|vision|multimodal).{0,60}(not support|unsupported|unavailable)|only text supported/.test(text)) return "unsupported_image_input";
   if (/(image|payload|request).{0,30}(too large|size limit|limit exceeded)|image_too_large|request_too_large/.test(text)) return "image_size_limit";
   if (/invalid.{0,30}(image|base64)|(?:image|base64).{0,30}(invalid|decode|parse|format error)/.test(text)) return "invalid_image_data";
   if (/model.{0,30}(not found|unsupported|not support)|model_not_found|unsupported_model/.test(text)) return "unsupported_model";
+  return "unspecified";
+}
+
+function category(error) {
+  // Inspect each field independently. Combining a generic invalid_request_error
+  // code with an unrelated mention of an image invents evidence of invalid data.
+  for (const value of [error.code, error.type, error.message]) {
+    if (typeof value !== "string") continue;
+    const result = categoryValue(value);
+    if (result !== "unspecified") return result;
+  }
   return "unspecified";
 }
 

@@ -90,6 +90,25 @@ test("Chinese diagnostics retain fixed technical meanings without exposing arbit
   }
 });
 
+test("generic invalid request identifiers do not turn an unrelated image mention into invalid image data", async () => {
+  for (const code of ["invalid_request_error", "invalid_request", null]) {
+    for (const type of ["invalid_request_error", "invalid_request", null]) {
+      for (const message of ["这张图片很漂亮，请稍后～", "Image request rejected", "unknown image condition"]) {
+        const result = await readImageErrorDiagnostics(Response.json({ error: { code, type, message } }));
+        assert.equal(result.upstream_error_category, "unspecified");
+      }
+    }
+  }
+  for (const error of [
+    { code: "invalid_request_error", message: "图片解析失败，请重新发送～" },
+    { code: "invalid_image_url", message: "Image request rejected" },
+    { type: "invalid_image_format", message: "Image request rejected" },
+  ]) {
+    const result = await readImageErrorDiagnostics(Response.json({ error }));
+    assert.equal(result.upstream_error_category, "invalid_image_data");
+  }
+});
+
 test("Chinese diagnostic terms inside credentials and request echoes are removed before normalization", async () => {
   const secret = "图片模型密钥", request = "图片输入未开放，私密问题";
   const result = await readImageErrorDiagnostics(Response.json({ error: {
