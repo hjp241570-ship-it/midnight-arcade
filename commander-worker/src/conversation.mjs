@@ -2,6 +2,7 @@ import { draftReply, ModelReplyError } from "./llm.mjs";
 import { chatModelConfig, chatModelLabel, chatModelOptions, defaultChatModel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 import { executeConfirmedTool, proposalText } from "./tool-registry.mjs";
+import { buildModelContext } from "./model-context.mjs";
 
 const updateRetentionMs = 7 * 24 * 60 * 60 * 1000;
 const fallbackReply = "暂时无法生成回复，请稍后再试。";
@@ -355,8 +356,10 @@ export class Conversation {
     let failureReply;
     try {
       const queueWaitMs = Math.max(0, Date.now() - job.received_at);
+      const modelId = job.model_id ?? defaultChatModel;
+      const runtimeContext = buildModelContext(this.store, job.chat_id, modelId);
       output = await draftReply(this.store.env, job.user_text, chat.history, chat.proposal, job.update_id,
-        job.model_id ?? defaultChatModel, queueWaitMs, (event) => this.store.recordModelUsage(job.chat_id, event));
+        modelId, queueWaitMs, (event) => this.store.recordModelUsage(job.chat_id, event), runtimeContext);
     } catch (error) {
       let issue = "request_failed";
       if (error instanceof ModelReplyError) {

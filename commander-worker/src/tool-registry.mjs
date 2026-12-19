@@ -6,6 +6,17 @@ const reminderMinimumLeadMs = 60 * 1000;
 const reminderTimePattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/i;
 const automationMinimumLeadMs = 5 * 60 * 1000;
 const automationFirstRunLimitMs = 30 * 24 * 60 * 60 * 1000;
+export const toolLimits = Object.freeze({
+  automationActivePerChat: 5,
+  reminderActivePerChat: 20,
+  automationMaxRuns: 30,
+  automationBatchMinItems: 2,
+  automationBatchMaxItems: 5,
+  reminderMinimumLeadMs,
+  reminderLimitMs,
+  automationMinimumLeadMs,
+  automationFirstRunLimitMs,
+});
 const own = (value, keys) => Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const text = (value, limit) => typeof value === "string" && value.trim().length > 0 && value.trim().length <= limit
   ? value.trim() : null;
@@ -73,7 +84,7 @@ function automationSchedule(input, now) {
   }
   if (!Number.isSafeInteger(firstAt) || firstAt < now + automationMinimumLeadMs ||
       firstAt > now + automationFirstRunLimitMs || !["once", "daily", "weekly"].includes(frequency) ||
-      !Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > 30 ||
+      !Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > toolLimits.automationMaxRuns ||
       (frequency === "once" && maxRuns !== 1) || (frequency !== "once" && maxRuns < 2)) return null;
   return { firstAt, frequency, weekdays, maxRuns };
 }
@@ -125,7 +136,8 @@ function automationBatchDescription(items) {
 
 function automationBatch(value, now) {
   if (!own(value, ["tool", "summary", "items"]) || value.tool !== "automation_batch" ||
-      !Array.isArray(value.items) || value.items.length < 2 || value.items.length > 5) return null;
+      !Array.isArray(value.items) || value.items.length < toolLimits.automationBatchMinItems ||
+      value.items.length > toolLimits.automationBatchMaxItems) return null;
   const summary = text(value.summary, 160);
   if (!summary) return null;
   const items = [];
@@ -152,6 +164,8 @@ const registry = new Map([
     id: "site_edit",
     version: 1,
     confirmationLabel: "✅ 确认推送修改",
+    description: "按用户要求修改 Midnight Arcade 的 index.html、games/、css/、js/ 静态资源，可新增游戏。确认后由 GitHub 工作流读取相关源码并执行；涉及首页、共享样式等较大改动时还可能要求审核补丁后发布。不能修改 Worker、工作流、部署配置或任意其它仓库。",
+    requiredFields: ["input.prompt"],
     validate: siteEdit,
     describe(proposal) {
       return proposal.input.prompt;
@@ -177,6 +191,8 @@ const registry = new Map([
     id: "reminder_create",
     version: 1,
     confirmationLabel: "✅ 确认设置提醒",
+    description: "设置一次 Telegram 提醒，明确时间和正文后生成提案；确认才保存。时间须带时区，正文最多 500 字；有效提前量及名额见 limits。",
+    requiredFields: ["input.due_at", "input.message"],
     validate: reminderCreate,
     describe(proposal) {
       const due = new Date(proposal.input.dueAt).toLocaleString("zh-CN", {
@@ -199,6 +215,8 @@ const registry = new Map([
     id: "site_automation",
     version: 1,
     confirmationLabel: "✅ 授权自动运行",
+    description: "按固定指令和安排时选择的模型定时修改网站，一次确认授权后续运行。只可改已有 games/[A-Za-z0-9_-]+.html 或 js/{snake,memory,game2048,reaction,neon-blocks,whack}.js；每次最多 5 个文件、250 行改动，禁止新增或删除文件、修改首页和共享样式。超出边界或执行失败会停止；首次时间、频率、次数须完整。",
+    requiredFields: ["input.prompt", "input.first_at", "input.frequency", "input.weekdays", "input.max_runs"],
     validate: siteAutomation,
     describe(proposal) {
       const input = proposal.input;
@@ -232,6 +250,8 @@ const registry = new Map([
     id: "url_monitor_automation",
     version: 1,
     confirmationLabel: "✅ 授权自动巡检",
+    description: "定时检查 1–5 个公开 HTTPS 地址的状态。地址不能含账号密码、查询参数、片段或非标准端口；仅 HEAD 请求，最多等待 8 秒，不读正文、不跟随重定向、不调用模型。确认后按指定时间、频率和次数执行并发 Telegram 报告，不具备网页内容搜索能力。",
+    requiredFields: ["input.urls", "input.first_at", "input.frequency", "input.weekdays", "input.max_runs"],
     validate: urlMonitorAutomation,
     describe(proposal) {
       const input = proposal.input;
@@ -261,6 +281,8 @@ const registry = new Map([
     id: "automation_batch",
     version: 1,
     confirmationLabel: "✅ 保存并授权全部",
+    description: "一次安排多项独立定时任务，items 仅可包含 site_automation 和 url_monitor_automation，不能包含提醒或即时改站。每项的内容、时间、频率和次数均完整后展示整张清单；一次确认整组保存，任一项无效或名额不足则整组不保存。项数及总名额见 limits。",
+    requiredFields: ["items"],
     validate: automationBatch,
     describe(proposal) {
       return automationBatchDescription(proposal.items);
@@ -297,6 +319,12 @@ export function normalizeToolProposal(value, now = Date.now()) {
 
 export function getTool(toolId) {
   return registry.get(toolId) ?? null;
+}
+
+export function getToolCapabilities() {
+  return [...registry.values()].map(({ id, version, confirmationLabel, description, requiredFields }) => ({
+    id, version, confirmationLabel, description, requiredFields: [...requiredFields],
+  }));
 }
 
 export function proposalText(proposal) {

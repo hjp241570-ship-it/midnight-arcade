@@ -8,6 +8,7 @@ import { normalizeToolProposal } from "../src/tool-registry.mjs";
 import { fetchModelCompletion } from "../src/model-usage.mjs";
 import "./responses-client.test.mjs";
 import "./llm-models.test.mjs";
+import "./model-context.test.mjs";
 
 const chatId = 12345678;
 const runId = 45678901;
@@ -591,6 +592,181 @@ test("ordinary chat replies once and never dispatches, even when Telegram redeli
   await f.sendText("几点了");
   assert.equal(f.hasAlarm(), false);
   assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+});
+
+test("each model request sees confirmed plans, reminders, and results refreshed from its own chat", async (t) => {
+  const now = 1_800_000_000_000;
+  const rawPlan = automationProposal(now, { frequency: "daily", max_runs: 2 });
+  const rawReminder = { tool: "reminder_create", summary: "提交资料提醒", input: {
+    due_at: new Date(now + 60 * 60_000).toISOString(), message: "提交资料",
+  } };
+  const f = fixture(t, { model: (body) => {
+    const { message } = JSON.parse(body.messages.at(-1).content);
+    if (message === "安排网站任务") return modelReply("请确认这项网站计划。", rawPlan);
+    if (message === "安排提交资料提醒") return modelReply("请确认这项提醒。", rawReminder);
+    return modelReply("我会根据当前保存的任务状态回答。");
+  } });
+  await f.sendText("安排网站任务", 6_001);
+  await f.tick();
+  await f.tick();
+  await f.callback("confirm", JSON.parse(f.chat().proposal), 6_002);
+  await f.finishEffects();
+  const savedPlan = f.db.prepare("SELECT automation_id FROM automations").get();
+  assert.match((await (await f.sendText("/pauseautomation " + savedPlan.automation_id, 6_003)).json()).text, /已暂停/);
+
+  await f.sendText("安排提交资料提醒", 6_004);
+  await f.tick();
+  await f.tick();
+  await f.callback("confirm", JSON.parse(f.chat().proposal), 6_005);
+  await f.finishEffects();
+  const savedReminder = f.db.prepare("SELECT reminder_id FROM reminders").get();
+
+  const foreignPlan = normalizeToolProposal({ ...rawPlan, summary: "另一个聊天的任务" }, now);
+  assert.ok(f.store.createAutomation(6_006, chatId + 1, {
+    ...foreignPlan, id: crypto.randomUUID(), modelId: "deepseek",
+  }));
+  assert.ok(f.store.createReminder(6_007, chatId + 1, {
+    id: crypto.randomUUID(), input: { dueAt: now + 60 * 60_000, message: "另一个聊天的提醒" },
+  }));
+
+  await f.seedTask(6_008);
+  await f.tick();
+  await f.report(true);
+  await f.completed("success");
+  await f.tick();
+  const completedTaskId = f.task().task_id;
+  const dispatchCount = f.dispatches.length;
+  await f.sendText("刚才的计划保存了吗，网站任务结果怎样？", 6_009);
+  await f.tick();
+  await f.tick();
+  const context = JSON.parse(f.modelRequests.at(-1).body.messages.at(-1).content).systemContext;
+  assert.equal(context.selectedModel.id, "deepseek");
+  assert.deepEqual(context.counts.automations, { active: 0, paused: 1, available: 4 });
+  assert.deepEqual(context.counts.reminders, { pending: 1, available: 19 });
+  assert.equal(context.automations.active[0].id, savedPlan.automation_id);
+  assert.equal(context.automations.active[0].state, "paused");
+  assert.equal(context.reminders.pending[0].id, savedReminder.reminder_id);
+  assert.equal(context.reminders.pending[0].message, "提交资料");
+  const task = context.siteTasks.find(({ id }) => id === completedTaskId);
+  assert.equal(task.conclusion, "success");
+  assert.equal(task.summary, "已更新首页配色");
+  assert.doesNotMatch(JSON.stringify(context), /另一个聊天|fixture-|lease_token/);
+  assert.equal(f.dispatches.length, dispatchCount, "context gathering must not dispatch another task");
+  assert.equal(f.healthRequests.length, 0, "context gathering must not fetch site content");
+
+  await f.sendText("/cancelreminder " + savedReminder.reminder_id, 6_010);
+  await f.sendText("/deleteautomation " + savedPlan.automation_id, 6_011);
+  await f.sendText("现在还剩多少任务名额？", 6_012);
+  await f.tick();
+  await f.tick();
+  const refreshed = JSON.parse(f.modelRequests.at(-1).body.messages.at(-1).content).systemContext;
+  assert.deepEqual(refreshed.counts.automations, { active: 0, paused: 0, available: 5 });
+  assert.deepEqual(refreshed.counts.reminders, { pending: 0, available: 20 });
+  assert.equal(refreshed.automations.active.length, 0);
+  assert.equal(refreshed.reminders.pending.length, 0);
+});
+
+test("multi-turn schedule details remain in model context and still require explicit proposal approval", async (t) => {
+  const now = 1_800_000_000_000;
+  const firstText = "每天更新赛车操作提示，共运行两次";
+  const latestText = "首次安排在十分钟后的北京时间";
+  let turns = 0;
+  const f = fixture(t, { model: () => turns++ === 0
+    ? modelReply("首次要安排在什么时间？")
+    : modelReply("我已结合前面的内容整理计划，请检查后确认。",
+      automationProposal(now, { frequency: "daily", max_runs: 2 })) });
+  await f.sendText(firstText, 6_101);
+  await f.tick();
+  await f.tick();
+  assert.equal(f.chat().proposal, null);
+  await f.sendText(latestText, 6_102);
+  await f.tick();
+  await f.tick();
+  const request = f.modelRequests.at(-1).body;
+  assert.ok(request.messages.some(({ role, content }) => role === "user" && content === firstText));
+  assert.ok(request.messages.some(({ role, content }) => role === "assistant" && /首次要安排/.test(content)));
+  const input = JSON.parse(request.messages.at(-1).content);
+  assert.equal(input.message, latestText);
+  assert.equal(input.systemContext.counts.automations.available, 5);
+  const pending = JSON.parse(f.chat().proposal);
+  assert.equal(pending.input.frequency, "daily");
+  assert.equal(pending.input.maxRuns, 2);
+  assert.equal(pending.input.firstAt, now + 10 * 60_000);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 0);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data, "confirm:" + pending.id);
+
+  await f.callback("confirm", pending, 6_103);
+  await f.finishEffects();
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 1);
+  assert.equal(f.dispatches.length, 0, "approval saves the schedule without running it early");
+});
+
+test("model context keeps pending patch review visible after the generator reports success", async (t) => {
+  const f = fixture(t);
+  await f.seedTask(6_151);
+  await f.tick();
+  await f.reviewReady();
+  await f.completed("success");
+  await f.sendText("刚才的网站修改发布了吗？", 6_152);
+  await f.tick();
+  await f.tick();
+  const context = JSON.parse(f.modelRequests.at(-1).body.messages.at(-1).content).systemContext;
+  const task = context.siteTasks.find(({ id }) => id === f.task().task_id);
+  assert.equal(task.reviewState, "pending");
+  assert.equal(task.conclusion, null, "generator success must not be exposed as a publication result");
+  assert.equal(task.sourceConclusion, "success");
+  assert.equal(task.summary, "首页和公共样式调整");
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews").get().state, "pending");
+  assert.equal(f.dispatchPaths.filter((path) => path.includes("publish-evolve.yml")).length, 0,
+    "reading context cannot authorize a pending publication");
+});
+
+test("model context distinguishes successful no-change tasks from published changes", async (t) => {
+  const f = fixture(t);
+  await f.seedTask(6_161);
+  await f.tick();
+  await f.report(false);
+  await f.completed("success");
+  await f.tick();
+  await f.sendText("刚才的任务改动了文件吗？", 6_162);
+  await f.tick();
+  await f.tick();
+  const context = JSON.parse(f.modelRequests.at(-1).body.messages.at(-1).content).systemContext;
+  const task = context.siteTasks.find(({ id }) => id === f.task().task_id);
+  assert.equal(task.conclusion, "success");
+  assert.equal(task.changed, false);
+  assert.equal(task.reviewState, null);
+  assert.equal(f.dispatches.length, 1);
+});
+
+test("natural-language confirmation can present a fresh draft but cannot execute or reuse an old button", async (t) => {
+  const rawPlan = automationProposal(1_800_000_000_000);
+  const f = fixture(t, { model: () => modelReply("请点这条新提案的确认按钮保存计划。", rawPlan) });
+  await f.sendText("帮我安排一次网站任务", 6_201);
+  await f.tick();
+  await f.tick();
+  const old = JSON.parse(f.chat().proposal);
+  await f.sendText("确认", 6_202);
+  await f.finishEffects();
+  await f.tick();
+  await f.tick();
+  const input = JSON.parse(f.modelRequests.at(-1).body.messages.at(-1).content);
+  assert.equal(input.message, "确认");
+  assert.equal(input.previousDraft.tool, "site_automation");
+  assert.equal(input.previousDraft.input.prompt, rawPlan.input.prompt);
+  const current = JSON.parse(f.chat().proposal);
+  assert.notEqual(current.id, old.id);
+  assert.notEqual(current.messageId, old.messageId);
+  assert.equal(f.messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data, "confirm:" + current.id);
+  assert.match((await (await f.callback("confirm", old, 6_203)).json()).text, /已失效/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 0);
+  assert.equal(f.dispatches.length, 0);
+
+  await f.callback("confirm", current, 6_204);
+  await f.finishEffects();
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 1);
   assert.equal(f.dispatches.length, 0);
 });
 

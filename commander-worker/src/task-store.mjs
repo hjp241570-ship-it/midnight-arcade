@@ -4,6 +4,7 @@ import { chatModelLabel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram, sendTelegramReview } from "./telegram.mjs";
 import { getAutomationTool, normalizeAutomationConfig } from "./automation-registry.mjs";
 import { checkHealthUrls, formatHealthReport } from "./url-health.mjs";
+import { toolLimits } from "./tool-registry.mjs";
 
 const workflowPath = "/actions/workflows/evolve.yml";
 const dispatchTimeoutMs = 8_000;
@@ -13,7 +14,7 @@ const terminalTaskRetentionMs = 90 * 24 * 60 * 60 * 1000;
 const terminalCleanupBatchSize = 100;
 const reviewLifetimeMs = 12 * 60 * 60 * 1000;
 const publishReconcileDelaysMs = [5_000, 10_000, 20_000, 30_000, 60_000];
-const automationLimitPerChat = 5;
+const automationLimitPerChat = toolLimits.automationActivePerChat;
 const automationRetentionMs = 90 * 24 * 60 * 60 * 1000;
 
 function nextAutomationTime(currentAt, frequency, weekdays) {
@@ -344,13 +345,14 @@ export class TaskStore {
   createReminder(updateId, chatId, proposal) {
     const now = Date.now();
     const remindAt = proposal?.input?.dueAt;
-    if (!Number.isSafeInteger(remindAt) || remindAt < now + 60_000 || remindAt > now + 30 * 24 * 60 * 60 * 1000) {
+    if (!Number.isSafeInteger(remindAt) || remindAt < now + toolLimits.reminderMinimumLeadMs ||
+        remindAt > now + toolLimits.reminderLimitMs) {
       return null;
     }
     const { count } = this.first(
       "SELECT COUNT(*) AS count FROM reminders WHERE chat_id = ? AND state IN ('scheduled','sending')", chatId,
     );
-    if (count >= 20) return null;
+    if (count >= toolLimits.reminderActivePerChat) return null;
     const id = crypto.randomUUID();
     const inserted = this.first(
       "INSERT INTO reminders (reminder_id, chat_id, proposal_id, confirmation_update_id, created_at, remind_at, " +
@@ -444,9 +446,10 @@ export class TaskStore {
         input.weekdays.includes(new Date(input.firstAt + 8 * 60 * 60 * 1000).getUTCDay() || 7)
       : Array.isArray(input?.weekdays) && input.weekdays.length === 0;
     if (!input || !modelId || typeof proposal.summary !== "string" || !proposal.summary.trim() ||
-        proposal.summary.length > 160 || !Number.isSafeInteger(input.firstAt) || input.firstAt < now + 5 * 60 * 1000 ||
-        input.firstAt > now + 30 * 24 * 60 * 60 * 1000 || !Number.isInteger(input.maxRuns) ||
-        input.maxRuns < 1 || input.maxRuns > 30 || !["once", "daily", "weekly"].includes(input.frequency) ||
+        proposal.summary.length > 160 || !Number.isSafeInteger(input.firstAt) ||
+        input.firstAt < now + toolLimits.automationMinimumLeadMs ||
+        input.firstAt > now + toolLimits.automationFirstRunLimitMs || !Number.isInteger(input.maxRuns) ||
+        input.maxRuns < 1 || input.maxRuns > toolLimits.automationMaxRuns || !["once", "daily", "weekly"].includes(input.frequency) ||
         !weekdaysValid || (input.frequency === "once" && input.maxRuns !== 1) ||
         (input.frequency !== "once" && input.maxRuns < 2) || !tool || !config || tool.version !== proposal.toolVersion) return null;
     return { input, toolId, tool, config };
@@ -455,7 +458,8 @@ export class TaskStore {
   createAutomationBatch(updateId, chatId, proposal) {
     const now = Date.now();
     const modelId = normalizeChatModel(proposal?.modelId);
-    if (!modelId || !Array.isArray(proposal?.items) || proposal.items.length < 2 || proposal.items.length > 5) return null;
+    if (!modelId || !Array.isArray(proposal?.items) || proposal.items.length < toolLimits.automationBatchMinItems ||
+        proposal.items.length > toolLimits.automationBatchMaxItems) return null;
     const records = proposal.items.map((item) => ({ proposal: item, ...this.automationRecord(item, modelId, now) }));
     if (records.some((record) => !record.tool || !record.config)) return null;
     const { count } = this.first(
