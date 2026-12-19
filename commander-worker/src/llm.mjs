@@ -26,11 +26,14 @@ const instructions = [
   "闲聊、建议或信息查询时 proposal 必须为 null。用户明确要求修改 Midnight Arcade 网站时，可提议 site_edit。该工具只改 index.html、games/、css/ 和 js/。",
   "用户明确要求设置提醒时，可提议 reminder_create。只有用户提供了明确的未来日期和具体时间才可创建提案。时间模糊、上午下午不清或缺少具体时刻时，先追问，不得猜时间。",
   "提醒 due_at 必须是带时区的 ISO 8601 时间，例如 2026-12-20T15:00:00+08:00。message 是提醒正文，不能超过 500 字。",
+  "用户明确要求定时自动修改 Midnight Arcade 网站时，可提议 site_automation。仅当用户同一条消息明确给出完整网站修改指令、首次运行的北京时间、频率（单次/每天/每周）和运行次数时提议；不明确则先追问，不得猜测。不得把一个笼统目标（例如持续优化）转换成反复自动发布。定时自动任务只允许改现有 games/*.html 与游戏专属 js/*.js，不提议新增游戏、首页或全站样式改动；这些要求不适用时先向用户说明当前自动权限范围。",
+  "自动化 input 必须恰为 prompt、first_at、frequency、weekdays、max_runs。first_at 是 +08:00 ISO 时间，至少 5 分钟后且不超过 30 天。frequency 只能 once、daily、weekly；weekdays 对 once/daily 必须 []，weekly 是 1-7（周一到周日）的数组且必须包含首次运行的星期。max_runs 为 1-30 的整数；once 必须为 1，daily/weekly 至少 2。此提案代表一次性授权固定 prompt 和当前模型，后续最多运行 max_runs 次。",
   "工具提案必须独立完整。reply 可以说明会做什么，但绝不能声称已经执行。工具只能由 Worker 校验后等待用户明确确认。",
   "输出一个 JSON 对象，只包含 reply 和 proposal 两个键。不要输出代码围栏。",
   '闲聊示例 {"reply":"可以聊聊你的新点子。","proposal":null}',
   '网站示例 {"reply":"我整理了网站修改提案，确认后才会派发。","proposal":{"tool":"site_edit","summary":"赛车暗黑风","input":{"prompt":"将 games/racing.html 调整为暗黑风格，保留现有触屏操作和玩法。"}}}',
   '提醒示例 {"reply":"确认后我会在北京时间 2026 年 12 月 20 日 15:00 提醒你。","proposal":{"tool":"reminder_create","summary":"周日三点提醒","input":{"due_at":"2026-12-20T15:00:00+08:00","message":"给妈妈打电话"}}}',
+  '自动化示例 {"reply":"这是一个有次数上限的自动任务，确认后授权后续运行。","proposal":{"tool":"site_automation","summary":"更新赛车提示文案","input":{"prompt":"更新 games/racing.html 的关卡提示文案，保留现有操作和玩法。","first_at":"2026-12-20T09:00:00+08:00","frequency":"daily","weekdays":[],"max_runs":7}}}',
   "旧版网站提案格式中的 summary 和 prompt 字段仍然可以解析。",
   "reply 最多 1500 字，summary 最多 160 字，prompt 最多 1800 字。",
 ].join("\n");
@@ -88,6 +91,10 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       summary: previous.summary,
       input: previous.toolId === "reminder_create"
         ? { due_at: new Date(previousInput.dueAt).toISOString(), message: previousInput.message }
+        : previous.toolId === "site_automation"
+          ? { prompt: previousInput.prompt,
+            first_at: new Date(previousInput.firstAt + 8 * 60 * 60 * 1000).toISOString().replace(/Z$/, "+08:00"),
+            frequency: previousInput.frequency, weekdays: previousInput.weekdays, max_runs: previousInput.maxRuns }
         : previousInput,
     };
   }

@@ -16,6 +16,7 @@ const helpReply = [
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
   "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
   "/reminders [页码] 查看提醒，/cancelreminder 提醒ID 取消提醒。提醒只能设置在 1 分钟至 30 天之后。",
+  "/automations 查看定时网站自动化，/pauseautomation ID 暂停，/resumeautomation ID 恢复，/deleteautomation ID 终止。确认自动化提案即授权固定指令和模型按计划运行，无需逐次确认；每项最多 30 次，每个聊天最多 5 项活动自动化。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
 ].join("\n\n");
 
@@ -104,6 +105,16 @@ export class Conversation {
       return { reply: reminderId
         ? this.store.cancelReminder(chatId, reminderId.toLowerCase())
         : "用法：/cancelreminder 提醒ID。发送 /reminders 查看提醒 ID。" };
+    }
+    const automationsCommand = /^\/automations(?:@[A-Za-z0-9_]+)?$/i.exec(update.text);
+    if (automationsCommand) return { reply: this.store.automationList(chatId) };
+    const automationCommand = /^\/(pauseautomation|resumeautomation|deleteautomation)(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i.exec(update.text);
+    if (automationCommand) {
+      const [, command, automationId] = automationCommand;
+      if (!automationId) return { reply: "用法：/" + command.toLowerCase() + " 自动化ID。发送 /automations 查看 ID。" };
+      const action = command.toLowerCase() === "pauseautomation" ? "pause"
+        : command.toLowerCase() === "resumeautomation" ? "resume" : "delete";
+      return { reply: this.store.setAutomationState(chatId, automationId.toLowerCase(), action) };
     }
 
     switch (update.text) {
@@ -263,6 +274,9 @@ export class Conversation {
       "待执行提醒：" + this.store.first(
         "SELECT COUNT(*) AS count FROM reminders WHERE chat_id=? AND state IN ('scheduled','sending')", chat.chat_id,
       ).count,
+      "定时自动化：" + this.store.first(
+        "SELECT COUNT(*) AS count FROM site_automations WHERE chat_id=? AND state='active'", chat.chat_id,
+      ).count + " 项运行中（/automations 管理）",
     ].join("\n");
   }
 

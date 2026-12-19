@@ -94,6 +94,26 @@ test("a reminder draft is serialized back to the model as timezone-qualified ISO
   assert.doesNotMatch(finalInput, /dueAt/);
 });
 
+test("a site automation draft keeps its Beijing time when serialized for refinement", async (t) => {
+  let payload;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    payload = JSON.parse(init.body);
+    return completed();
+  });
+  t.mock.method(console, "log", () => {});
+  await draftReply(env, "把首次时间改晚一小时", [], {
+    toolId: "site_automation", summary: "每日更新",
+    input: {
+      prompt: "更新活动页文案",
+      firstAt: Date.parse("2026-12-20T09:00:00+08:00"),
+      frequency: "daily", weekdays: [], maxRuns: 7,
+    },
+  }, 102, "sol");
+  const finalInput = payload.input.at(-1).content;
+  assert.match(finalInput, /"first_at":"2026-12-20T09:00:00\.000\+08:00"/);
+  assert.match(finalInput, /"max_runs":7/);
+});
+
 test("switching back to DeepSeek preserves the original chat completion contract", async (t) => {
   let request;
   const usageEvents = [];

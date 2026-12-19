@@ -3,6 +3,8 @@ import { normalizeChatModel } from "./chat-models.mjs";
 const reminderLimitMs = 30 * 24 * 60 * 60 * 1000;
 const reminderMinimumLeadMs = 60 * 1000;
 const reminderTimePattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})$/i;
+const automationMinimumLeadMs = 5 * 60 * 1000;
+const automationFirstRunLimitMs = 30 * 24 * 60 * 60 * 1000;
 const own = (value, keys) => Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const text = (value, limit) => typeof value === "string" && value.trim().length > 0 && value.trim().length <= limit
   ? value.trim() : null;
@@ -39,6 +41,48 @@ function reminderCreate(value, now) {
   if (!summary || !message || !Number.isSafeInteger(dueAt) ||
       dueAt < now + reminderMinimumLeadMs || dueAt > now + reminderLimitMs) return null;
   return { toolId: "reminder_create", toolVersion: 1, summary, input: { dueAt, message }, createdAt: now };
+}
+
+function parseShanghaiTime(value) {
+  const match = typeof value === "string" ? reminderTimePattern.exec(value) : null;
+  if (!match || !value.endsWith("+08:00")) return NaN;
+  const [, year, month, day, hour, minute, second = "0"] = match;
+  const localDate = new Date(Date.UTC(+year, +month - 1, +day, +hour, +minute, +second));
+  const calendarValid = localDate.getUTCFullYear() === +year && localDate.getUTCMonth() === +month - 1 &&
+    localDate.getUTCDate() === +day && localDate.getUTCHours() === +hour &&
+    localDate.getUTCMinutes() === +minute && localDate.getUTCSeconds() === +second;
+  return calendarValid ? Date.parse(value) : NaN;
+}
+
+function siteAutomation(value, now) {
+  if (!own(value, ["tool", "summary", "input"]) || value.tool !== "site_automation" ||
+      !value.input || !own(value.input, ["prompt", "first_at", "frequency", "weekdays", "max_runs"])) return null;
+  const summary = text(value.summary, 160);
+  const prompt = text(value.input.prompt, 1800);
+  const firstAt = parseShanghaiTime(value.input.first_at);
+  const frequency = value.input.frequency;
+  const maxRuns = value.input.max_runs;
+  let weekdays = [];
+  if (frequency === "weekly" && Array.isArray(value.input.weekdays) && value.input.weekdays.length >= 1 &&
+      value.input.weekdays.length <= 7 && value.input.weekdays.every((day) => Number.isInteger(day) && day >= 1 && day <= 7)) {
+    weekdays = [...new Set(value.input.weekdays)].sort((a, b) => a - b);
+    const firstWeekday = new Date(firstAt + 8 * 60 * 60 * 1000).getUTCDay() || 7;
+    if (!weekdays.includes(firstWeekday)) return null;
+  } else if ((frequency === "once" || frequency === "daily") &&
+      Array.isArray(value.input.weekdays) && value.input.weekdays.length === 0) {
+    // Non-weekly schedules have no weekday selector.
+  } else {
+    return null;
+  }
+  if (!summary || !prompt || !Number.isSafeInteger(firstAt) ||
+      firstAt < now + automationMinimumLeadMs || firstAt > now + automationFirstRunLimitMs ||
+      !["once", "daily", "weekly"].includes(frequency) || !Number.isInteger(maxRuns) ||
+      maxRuns < 1 || maxRuns > 30 || (frequency === "once" && maxRuns !== 1) ||
+      (frequency !== "once" && maxRuns < 2)) return null;
+  return {
+    toolId: "site_automation", toolVersion: 1, summary,
+    input: { prompt, firstAt, frequency, weekdays, maxRuns }, createdAt: now,
+  };
 }
 
 function consumeProposal(sql, chatId) {
@@ -93,12 +137,46 @@ const registry = new Map([
       };
     },
   })],
+  ["site_automation", Object.freeze({
+    id: "site_automation",
+    version: 1,
+    confirmationLabel: "✅ 授权自动运行",
+    validate: siteAutomation,
+    describe(proposal) {
+      const input = proposal.input;
+      const first = new Date(input.firstAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+      const frequency = input.frequency === "once" ? "仅执行一次"
+        : input.frequency === "daily" ? "每天执行" : "每周执行（周" + input.weekdays.join("、") + "）";
+      return "定时网站任务：" + proposal.summary + "\n首次运行（北京时间）:" + first +
+        "\n计划：" + frequency + "，最多 " + input.maxRuns + " 次\n" +
+        "自动执行指令：\n" + input.prompt +
+        "\n\n确认即授权后续自动运行，无需逐次确认。自动任务仅修改现有 games/*.html 和游戏专属 js/*.js；不能新增游戏、改首页或全站样式。每次最多 5 个文件、250 行且不能删除文件；超出边界会失败并暂停。可随时用 /automations 管理。";
+    },
+    execute({ store, sql, update, proposal }) {
+      const { GITHUB_DISPATCH_TOKEN, TASK_RESULT_SECRET } = store.env;
+      const modelId = normalizeChatModel(proposal.modelId);
+      if (!GITHUB_DISPATCH_TOKEN || !TASK_RESULT_SECRET || !modelId) {
+        return { reply: "自动化配置尚未就绪（派发密钥、签名密钥或模型快照缺失），提案仍保留。" };
+      }
+      const created = store.createAutomation(update.updateId, update.chatId, proposal);
+      if (!created) return { reply: "自动化未能创建。请检查活动任务数量和频率限制，提案仍然有效。" };
+      consumeProposal(sql, update.chatId);
+      return {
+        reply: "已创建定时自动化「" + created.summary + "」。首次运行：" + created.firstLabel +
+          "（北京时间），最多 " + created.maxRuns + " 次。后续会自动执行并回报；失败或超出安全边界会暂停。" +
+          "\n发送 /automations 查看、/pauseautomation ID 暂停、/resumeautomation ID 恢复或 /deleteautomation ID 终止。",
+        removeMessageId: proposal.messageId,
+        announce: update.kind === "callback",
+      };
+    },
+  })],
 ]);
 
 export function normalizeToolProposal(value, now = Date.now()) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   if (value.tool === "site_edit" || Object.hasOwn(value, "prompt")) return siteEdit(value, now);
   if (value.tool === "reminder_create") return reminderCreate(value, now);
+  if (value.tool === "site_automation") return siteAutomation(value, now);
   return null;
 }
 
