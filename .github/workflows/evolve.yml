@@ -505,7 +505,7 @@ jobs:
             throw new Error("Invalid model usage report metadata");
           }
           const calls = JSON.parse(MODEL_USAGE);
-          if (!Array.isArray(calls) || calls.length > 24) throw new Error("Invalid model usage report");
+          if (!Array.isArray(calls) || calls.length > 48) throw new Error("Invalid model usage report");
           const body = JSON.stringify({
             task_id: TASK_ID, run_id: Number(GITHUB_RUN_ID),
             run_attempt: Number(GITHUB_RUN_ATTEMPT), calls,

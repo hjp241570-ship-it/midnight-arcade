@@ -6,7 +6,7 @@ import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "./model-
 import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
 import { isProjectPath, projectFiles, projectTarget, validateProjectText } from "./project-policy.mjs";
 
-const defaultBudget = Object.freeze({ calls: 24, promptTokens: 250_000, completionTokens: 48_000 });
+const defaultBudget = Object.freeze({ calls: 48, promptTokens: 750_000, completionTokens: 192_000 });
 const streamLimits = Object.freeze({
   maxBodyBytes: 8 * 1024 * 1024,
   maxOutputTextBytes: 512 * 1024,
@@ -58,7 +58,20 @@ function checkLimit(value, label) {
 function makeBudget(limits, taskId, githubOutput) {
   const configured = { ...defaultBudget, ...limits };
   for (const key of Object.keys(defaultBudget)) checkLimit(configured[key], key);
-  return { limits: configured, taskId, githubOutput, calls: 0, input: 0, output: 0, usage: [] };
+  return { limits: configured, taskId, githubOutput, calls: 0, input: 0, output: 0, inputReserve: 0, outputReserve: 0, plannedSteps: 0, completedSteps: 0, usage: [] };
+}
+
+function budgetError(budget, kind) {
+  const labels = { calls: "调用次数", input: "输入 token", output: "输出 token" };
+  const legacy = { calls: "model call budget", input: "prompt token budget", output: "completion token budget" };
+  const used = kind === "calls" ? budget.calls : budget[kind];
+  const limit = budget.limits[kind === "calls" ? "calls" : kind === "input" ? "promptTokens" : "completionTokens"];
+  const reserve = kind === "calls" ? 0 : budget[kind + "Reserve"];
+  const message = "模型调用失败：项目" + labels[kind] + "预算不足（" + legacy[kind] +
+    "；已知 " + (used - reserve) + " + 未知用量预留 " + reserve + " = " + used + "/" + limit +
+    "；已完成 " + budget.completedSteps + "/" + budget.plannedSteps + " 步；调用 " + budget.calls + "/" + budget.limits.calls +
+    "）。本次未发布，请缩小任务或调整项目预算后重新提交。";
+  return Object.assign(new Error(message), { modelFailureCode: "project_budget_exceeded" });
 }
 
 function reportUsage(budget, modelId) {
@@ -70,6 +83,9 @@ function reportUsage(budget, modelId) {
     event: "evolve_task_usage", task_id: budget.taskId, model_id: modelId, calls: budget.calls,
     prompt_tokens: sum("prompt_tokens"), prompt_cache_hit_tokens: sum("prompt_cache_hit_tokens"),
     prompt_cache_miss_tokens: sum("prompt_cache_miss_tokens"), completion_tokens: sum("completion_tokens"),
+    budget_limits: budget.limits, prompt_budget_used: budget.input, completion_budget_used: budget.output,
+    reserved_unknown_prompt_tokens: budget.inputReserve, reserved_unknown_completion_tokens: budget.outputReserve,
+    planned_steps: budget.plannedSteps, completed_steps: budget.completedSteps,
     usage_unknown_calls: budget.usage.filter((row) => row.prompt_tokens === null || row.completion_tokens === null).length,
     usage_calls: budget.usage,
   }));
@@ -83,10 +99,10 @@ async function requestJson(...args) {
 async function requestJsonAttempt(config, budget, instructions, input, requestedOutput) {
   const prompt = JSON.stringify(input);
   const estimate = Math.ceil(Buffer.byteLength(instructions + prompt, "utf8") / 2);
-  if (budget.calls >= budget.limits.calls) throw new Error("Project task reached its model call budget.");
-  if (budget.input + estimate > budget.limits.promptTokens) throw new Error("Project task reached its prompt token budget.");
+  if (budget.calls >= budget.limits.calls) throw budgetError(budget, "calls");
+  if (budget.input + estimate > budget.limits.promptTokens) throw budgetError(budget, "input");
   const allowance = budget.limits.completionTokens - budget.output;
-  if (allowance < 1) throw new Error("Project task reached its completion token budget.");
+  if (allowance < 1) throw budgetError(budget, "output");
   const maxOutput = Math.min(requestedOutput, allowance);
   const responses = config.api === "responses";
   const payload = responses ? {
@@ -130,11 +146,13 @@ async function requestJsonAttempt(config, budget, instructions, input, requested
     if (!object(parsed)) throw new Error("Project model must return a JSON object.");
     return parsed;
   } finally {
-    budget.input += tokenCount(received?.prompt_tokens) ?? estimate;
-    budget.output += tokenCount(received?.completion_tokens) ?? maxOutput;
-    if (budget.input > budget.limits.promptTokens || budget.output > budget.limits.completionTokens) {
-      throw new Error("Project task exceeded its token budget; no project files were written.");
-    }
+    const knownInput = tokenCount(received?.prompt_tokens), knownOutput = tokenCount(received?.completion_tokens);
+    budget.input += knownInput ?? estimate;
+    budget.output += knownOutput ?? maxOutput;
+    if (knownInput === null) budget.inputReserve += estimate;
+    if (knownOutput === null) budget.outputReserve += maxOutput;
+    if (budget.input > budget.limits.promptTokens) throw budgetError(budget, "input");
+    if (budget.output > budget.limits.completionTokens) throw budgetError(budget, "output");
   }
 }
 
@@ -249,6 +267,7 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
     if (Buffer.byteLength(JSON.stringify(catalog)) > manifestLimit) throw new Error("Project manifest exceeded the context budget.");
     const plan = await requestJson(config, budget, plannerInstructions, { request: prompt, source_files: catalog }, 4096);
     const steps = validatePlan(plan, projectDir, known);
+    budget.plannedSteps = steps.length;
     console.log("Project task planned " + steps.length + " sequential step(s).");
     const working = new Map(), originals = new Map(), touched = new Set(), completed = [];
     for (const [index, step] of steps.entries()) {
@@ -267,6 +286,7 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
       const changes = await requestJson(config, budget, executorInstructions, input, 16384);
       applyStep(changes, step, sources, projectDir, working, touched);
       completed.push(safeSummary(changes.summary));
+      budget.completedSteps = completed.length;
       console.log("Project step " + (index + 1) + "/" + steps.length + " prepared: " + step.files.join(", "));
     }
     // Validate every destination and original before the first write. Model

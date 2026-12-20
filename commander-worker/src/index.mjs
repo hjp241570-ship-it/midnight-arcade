@@ -176,7 +176,7 @@ function isPositiveOrZero(value) {
 function handleModelUsage(payload, env) {
   const { task_id: taskId, run_id: runId, run_attempt: attempt, calls } = payload;
   if (!validTaskId(taskId) || !isPositiveId(runId) || !isPositiveId(attempt) ||
-      !Array.isArray(calls) || calls.length > 24 || calls.some((call) =>
+      !Array.isArray(calls) || calls.length > 48 || calls.some((call) =>
         !call || !isPositiveId(call.call_index) ||
         typeof call.requested_model !== "string" || !/^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(call.requested_model) ||
         typeof call.outcome !== "string" || !/^[a-z0-9_]{1,32}$/i.test(call.outcome) ||

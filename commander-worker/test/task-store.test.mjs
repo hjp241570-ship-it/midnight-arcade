@@ -3204,3 +3204,14 @@ test("model failure notifications preserve the safe reason and retry result", ()
   assert.ok(text.includes(summary));
   assert.match(text, /GitHub Actions 失败/);
 });
+
+test("usage callbacks accept the expanded 48-call project budget but reject larger reports", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  const calls = Array.from({ length: 48 }, (_, i) => ({ call_index: i + 1,
+    requested_model: "gpt-6.1-sol", response_model: null, outcome: "protocol_error", http_status: 200,
+    prompt_tokens: null, completion_tokens: null }));
+  assert.equal((await f.reportUsage(calls)).status, 200);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM model_usage").get().count, 48);
+  assert.equal((await f.reportUsage([...calls, { ...calls[0], call_index: 49 }])).status, 400);
+});

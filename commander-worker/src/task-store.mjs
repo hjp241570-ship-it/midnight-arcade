@@ -244,7 +244,7 @@ export class TaskStore {
 
   recordEvolveUsage(taskId, runId, attempt, calls) {
     if (!validTaskId(taskId) || !Number.isSafeInteger(runId) || runId <= 0 ||
-        !Number.isSafeInteger(attempt) || attempt <= 0 || !Array.isArray(calls) || calls.length > 24) return;
+        !Number.isSafeInteger(attempt) || attempt <= 0 || !Array.isArray(calls) || calls.length > 48) return;
     const task = this.first("SELECT chat_id FROM tasks WHERE task_id = ?", taskId);
     if (!task) return;
     for (const event of calls) {

@@ -296,3 +296,40 @@ test("project planning retries a transient provider event once and counts every 
   assert.equal(usage.calls, 3);
   assert.equal(usage.usage_unknown_calls, 1);
 });
+
+test("seven-step task survives the two recovered provider failures from the incident while keeping reserves bounded", async (t) => {
+  function fixtureReplies() {
+    const steps = Array.from({ length: 7 }, (_, i) => step("阶段 " + (i + 1), ["backend/step" + (i + 1) + ".mjs"]));
+    const response = (value, input, output) => Response.json({ status: "completed", model: "gpt-6.1-sol",
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(value) }] }],
+      usage: { input_tokens: input, output_tokens: output } });
+    const failed = () => new Response('data: {"type":"error","error":{"code":"fixture-unknown-provider-code"}}\n\n',
+      { headers: { "Content-Type": "text/event-stream" } });
+    const outputs = [response(plan(steps), 1371, 6009)];
+    for (let i = 0; i < 7; i++) {
+      if (i < 2) outputs.push(failed());
+      outputs.push(response({ summary: "完成阶段", files: { [steps[i].files[0]]: "export const ready = true;\n" } },
+        i === 0 ? 24265 : i === 1 ? 11592 : 1000, i === 0 ? 7454 : i === 1 ? 4763 : 1000));
+    }
+    return outputs;
+  }
+  const old = setup(t, fixtureReplies(), { modelId: "sol" });
+  await assert.rejects(old.run("完成七步项目", { completionTokens: 48_000 }), (error) => {
+    assert.equal(error.modelFailureCode, "project_budget_exceeded");
+    assert.match(error.message, /50994\/48000/);
+    assert.match(error.message, /未知用量预留 32768/);
+    return true;
+  });
+  assert.equal(fs.existsSync(old.file("backend/step1.mjs")), false);
+  const fixed = setup(t, fixtureReplies(), { modelId: "sol" });
+  await fixed.run();
+  const usage = fixed.logs.map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .find((entry) => entry?.event === "evolve_task_usage");
+  assert.equal(usage.completed_steps, 7);
+  assert.equal(usage.calls, 10);
+  assert.equal(usage.completion_tokens, 23226);
+  assert.equal(usage.reserved_unknown_completion_tokens, 32768);
+  assert.equal(usage.completion_budget_used, 55994);
+  assert.ok(usage.completion_budget_used < usage.budget_limits.completionTokens);
+  assert.equal(fixed.read("backend/step7.mjs"), "export const ready = true;\n");
+});
