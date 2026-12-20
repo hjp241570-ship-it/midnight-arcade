@@ -81,10 +81,111 @@ test("a failed repair resumes its saved plan without repeating generation, plann
 test("automatic repair cannot edit tests or other control files to manufacture a pass", async (t) => {
   const evil = { summary: "skip test", steps: [{ summary: "skip", instruction: "weaken test",
     files: ["tests/strings.test.mjs"] }] };
-  const f = engine(t, [generated, broken, evil]);
-  await assert.rejects(f.run(), /cannot change tests/);
-  assert.equal(f.requests.length, 3);
+  const weak = { summary: "weaken", files: { "tests/strings.test.mjs": newTest.replace(", 5)", ", -1)") } };
+  const f = engine(t, [generated, broken, evil, weak]);
+  await assert.rejects(f.run(), /新生成测试修复被拒绝/);
+  assert.equal(f.requests.length, 4);
   assert.equal(fs.readFileSync(path.join(f.candidate, "tests/strings.test.mjs"), "utf8"), newTest);
+});
+
+test("a newly generated test with a broken import is repaired, retested and preserves old tests", async (t) => {
+  const initial = { summary: "Add strings", files: { ...fixed.files,
+    "tests/strings.test.mjs": newTest.replace("sum.mjs", "sum.js") } };
+  const plan = { summary: "Fix test import", steps: [{ summary: "Correct module extension", instruction: "Fix the missing module path only",
+    files: ["tests/strings.test.mjs"], read_files: ["src/sum.mjs"] }] };
+  const f = engine(t, [generated, initial, plan, { summary: "Correct import", files: { "tests/strings.test.mjs": newTest } }]);
+  const original = fs.readFileSync(path.join(f.baseline, "tests/sum.test.mjs"), "utf8");
+  await f.run();
+  assert.equal(f.validations(), 2);
+  assert.equal(fs.readFileSync(path.join(f.candidate, "tests/strings.test.mjs"), "utf8"), newTest);
+  assert.equal(fs.readFileSync(path.join(f.candidate, "tests/sum.test.mjs"), "utf8"), original);
+  const input = JSON.parse(f.requests.at(-1).messages.at(-1).content);
+  assert.deepEqual(input.new_test_targets, ["tests/strings.test.mjs"]);
+  assert.match(input.test_repair_policy, /预期值/);
+  // Replaying a completed checkpoint must revalidate test changes against the
+  // original generated contract, rather than trusting the saved repair blindly.
+  fs.rmSync(f.candidate, { recursive: true, force: true });
+  snapshotProject(f.baseline, f.candidate);
+  await f.run(2);
+  assert.equal(f.requests.length, 4, "valid saved repairs do not need more paid calls");
+  const checkpoint = JSON.parse(fs.readFileSync(f.options.checkpointPath, "utf8"));
+  checkpoint.repairResults[0].files["tests/strings.test.mjs"] = newTest.replace(", 5)", ", 0)");
+  fs.writeFileSync(f.options.checkpointPath, JSON.stringify(checkpoint));
+  fs.rmSync(f.candidate, { recursive: true, force: true });
+  snapshotProject(f.baseline, f.candidate);
+  await assert.rejects(f.run(3), /新生成测试修复被拒绝/);
+  assert.equal(f.requests.length, 4);
+});
+
+test("existing tests cannot be generation targets or functional repair targets", async (t) => {
+  const plan = { summary: "Edit old test", steps: [{ summary: "Edit old test", instruction: "change assertion",
+    files: ["tests/sum.test.mjs"] }] };
+  const f = engine(t, [plan]);
+  await assert.rejects(f.run(), /已有测试已锁定/);
+  assert.equal(f.requests.length, 1);
+});
+
+test("a functional repair plan cannot target a test that existed before generation", async (t) => {
+  const plan = { summary: "Change old test", steps: [{ summary: "Change old assertion", instruction: "make old test pass",
+    files: ["tests/sum.test.mjs"] }] };
+  const f = engine(t, [generated, broken, plan]);
+  const old = fs.readFileSync(path.join(f.candidate, "tests/sum.test.mjs"), "utf8");
+  await assert.rejects(f.run(), /existing or unsupported tests/);
+  assert.equal(f.requests.length, 3);
+  assert.equal(fs.readFileSync(path.join(f.candidate, "tests/sum.test.mjs"), "utf8"), old);
+});
+
+test("a test-only task can fix a new import into an unchanged existing business module", async (t) => {
+  const expected = newTest.replace("'2', '3'", "2, 3");
+  const plan = { summary: "Add numeric test", steps: [{ summary: "New test", instruction: "Test existing sum",
+    files: ["tests/strings.test.mjs"] }] };
+  const repair = { summary: "Correct import", steps: [{ summary: "Correct path", instruction: "Use actual sum module",
+    files: ["tests/strings.test.mjs"] }] };
+  const f = engine(t, [plan, { summary: "New test", files: { "tests/strings.test.mjs": expected.replace("sum.mjs", "sum.js") } },
+    repair, { summary: "Correct import", files: { "tests/strings.test.mjs": expected } }]);
+  const original = fs.readFileSync(path.join(f.baseline, "src/sum.mjs"), "utf8");
+  await f.run();
+  assert.equal(f.validations(), 2);
+  assert.equal(fs.readFileSync(path.join(f.candidate, "src/sum.mjs"), "utf8"), original);
+});
+
+test("a generated source-scanning regex is corrected without changing its assertions", async (t) => {
+  const before = "import test from 'node:test'; import assert from 'node:assert/strict';\n" +
+    "import { readFileSync } from 'node:fs';\n" + String.raw`
+test('exported sum exists', () => {
+  const source = readFileSync(new URL('../src/sum.mjs', import.meta.url), 'utf8');
+  const matches = [...source.matchAll(/\\bexport\\s+const\\s+sum\\b/g)];
+  assert.equal(matches.length, 1);
+});`;
+  const slash = String.fromCharCode(92);
+  const after = before.replaceAll(slash + slash, slash);
+  const initial = { summary: "Add export test", files: { ...fixed.files, "tests/strings.test.mjs": before } };
+  const plan = { summary: "Fix test regex", steps: [{ summary: "Correct escaping", instruction: "Fix doubled escaping only",
+    files: ["tests/strings.test.mjs"] }] };
+  const f = engine(t, [generated, initial, plan, { summary: "Correct scanner", files: { "tests/strings.test.mjs": after } }]);
+  await f.run();
+  assert.equal(f.validations(), 2);
+  assert.equal(fs.readFileSync(path.join(f.candidate, "tests/strings.test.mjs"), "utf8"), after);
+});
+
+test("partial generation recovery freezes the completed test, not an earlier draft", async (t) => {
+  const before = newTest.replace("sum.mjs", "sum.js"), draft = before.replace("numeric strings", "draft strings");
+  const plan = { summary: "Three stages", steps: [
+    { summary: "Draft test", instruction: "Add test", files: ["tests/strings.test.mjs"] },
+    { summary: "Implement", instruction: "Support numeric strings", files: ["src/sum.mjs"] },
+    { summary: "Complete test", instruction: "Name complete test", files: ["tests/strings.test.mjs"] },
+  ] };
+  const repair = { summary: "Fix import", steps: [{ summary: "Fix module path", instruction: "Correct extension",
+    files: ["tests/strings.test.mjs"] }] };
+  const replies = [plan, { summary: "Draft", files: { "tests/strings.test.mjs": draft } }, new TypeError("fixture-interrupted-generation")];
+  const f = engine(t, replies);
+  await assert.rejects(f.run(), /interrupted-generation/);
+  fs.rmSync(f.candidate, { recursive: true, force: true }); snapshotProject(f.baseline, f.candidate);
+  replies.push(fixed, { summary: "Complete", files: { "tests/strings.test.mjs": before } }, repair,
+    { summary: "Fixed import", files: { "tests/strings.test.mjs": newTest } });
+  await f.run(2);
+  assert.equal(fs.readFileSync(path.join(f.candidate, "tests/strings.test.mjs"), "utf8"), newTest);
+  assert.equal(f.requests.length, 7);
 });
 
 test("test paths and configuration never enter the business repair target set", () => {

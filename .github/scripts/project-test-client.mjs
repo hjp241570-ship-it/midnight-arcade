@@ -104,7 +104,8 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
         error.modelFailureCode = "project_tests_failed";
         throw error;
       }
-      console.warn("Project tests failed; repairing business sources after check " + round + ". Test files remain unchanged.");
+      console.warn("Project tests failed; repairing sources or strictly guarded new-test harnesses after check " + round +
+        ". Existing tests and assertion contracts remain locked.");
       await repair(report);
     }
   };
