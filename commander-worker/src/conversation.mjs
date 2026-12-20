@@ -4,6 +4,7 @@ import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 import { executeConfirmedTool, proposalText } from "./tool-registry.mjs";
 import { buildModelContext } from "./model-context.mjs";
 import { imageDownloadBudgetMs, loadTelegramImage, MediaError } from "./telegram-media.mjs";
+import { localMessages, localOfflineReply } from "./local-chat.mjs";
 
 const updateRetentionMs = 7 * 24 * 60 * 60 * 1000;
 const fallbackReply = "暂时无法生成回复，请稍后再试。";
@@ -16,7 +17,7 @@ const helpReply = [
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
   "看图：发送单张照片、JPEG/PNG/WebP 图片文件，或回复图片并发送问题。可以附说明；每张最多 4 MiB，暂不支持相册、动图和视频。当前图片输入接到 sol、astra、astra63，实际支持情况以服务商为准；DeepSeek 暂未接入。识图失败会说明原因，图片不会自动执行任何修改。",
   "本地生图：/draw 中文画面描述（1024），/preview 中文描述（768 预览）。例如 /preview 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
-  "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63。切换保留对话历史，未确认修改提案会失效。",
+  "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63、local（本地 Qwen）。本地目前提供文字聊天，不执行工具；电脑离线不会切收费模型。切换保留对话历史，未确认修改提案会失效。",
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
   "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
   "/reminders [页码] 查看提醒，/cancelreminder 提醒ID 取消提醒。提醒只能设置在 1 分钟至 30 天之后。",
@@ -136,6 +137,7 @@ export class Conversation {
         return this.cancel(chat);
       case "/reset":
       case "/clear":
+        this.store.localChat.cancelChat(chatId);
         this.sql.exec(
           "UPDATE chat_state SET history = '[]', proposal = NULL, epoch = epoch + 1, revision = revision + 1 " +
           "WHERE chat_id = ?", chatId,
@@ -159,15 +161,23 @@ export class Conversation {
   }
 
   queueMessage(update, chat) {
+    const local = this.selectedModel(update.chatId) === "local";
+    if (local) {
+      if (update.image) return { reply: "本地 Qwen 当前只支持文字聊天。看图请手动切换 sol、astra 或 astra63。" };
+      if (!this.store.localChat.online()) return { reply: localOfflineReply };
+      try { localMessages(update.text); } catch (cause) { return { reply: cause.message }; }
+    }
     const revision = chat.revision + 1;
     this.sql.exec("UPDATE chat_state SET revision = ? WHERE chat_id = ?", revision, update.chatId);
+    this.store.localChat.cancelChat(update.chatId, true);
     this.sql.exec(
       "UPDATE telegram_updates SET state = 'queued', due_at = ?, epoch = ?, revision = ?, user_text = ?, model_id = ?, image = ? " +
       "WHERE update_id = ?", Date.now(), chat.epoch, revision, update.text, this.selectedModel(update.chatId),
       update.image ? JSON.stringify(update.image) : null, update.updateId,
     );
     return { removeMessageId: this.currentProposal(chat)?.messageId,
-      ...(update.image ? { reply: "收到图片，正在识别，请稍候。" } : {}) };
+      ...(update.image ? { reply: "收到图片，正在识别，请稍候。" } : local
+        ? { reply: "已交给本地 Qwen。生图或其它模型占用显存时会等待；不会切换收费模型。" } : {}) };
   }
 
   selectedModel(chatId) {
@@ -185,10 +195,10 @@ export class Conversation {
     const options = chatModelOptions(this.store.env);
     return {
       reply: "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)) +
-        "\n选择下方模型，或发送 /model sol、/model astra、/model astra63、/model deepseek。" +
-        (options.some(({ configured }) => !configured) ? "\n标为未配置的模型需要先设置对应 API 密钥。" : ""),
+        "\n选择下方模型，或发送 /model sol、/model astra、/model astra63、/model deepseek、/model local。\n" + this.store.localChat.status() +
+        (options.some(({ configured }) => !configured) ? "\n标为未配置的模型需要先配置对应服务或本地配对。" : ""),
       reply_markup: { inline_keyboard: options.map(({ id, model, configured }) => [{
-        text: model + (configured ? "" : "（未配置）"), callback_data: "model:" + id + ":" + menuId,
+        text: (id === "local" ? "本地 Qwen 7B" : model) + (configured ? "" : "（未配置）"), callback_data: "model:" + id + ":" + menuId,
       }]) },
     };
   }
@@ -215,6 +225,7 @@ export class Conversation {
     );
     const removeMessageIds = isButton ? [update.messageId] : [];
     if (previous !== modelId) {
+      this.store.localChat.cancelChat(update.chatId);
       if (chat.proposal?.messageId) removeMessageIds.push(chat.proposal.messageId);
       this.sql.exec(
         "UPDATE chat_state SET proposal = NULL, epoch = epoch + 1, revision = revision + 1 WHERE chat_id = ?",
@@ -227,7 +238,8 @@ export class Conversation {
     }
     return {
       reply: (previous === modelId ? "当前已使用：" : "已切换聊天模型：") + config.model +
-        (previous !== modelId ? "。对话历史已保留，旧的待确认提案和未发送回复已失效。" : "。"),
+        (previous !== modelId ? "。对话历史已保留，旧的待确认提案和未发送回复已失效。" : "。") +
+        (modelId === "local" ? "\n当前仅文字聊天；" + this.store.localChat.status() : ""),
       ...(removeMessageIds.length ? { removeMessageIds: [...new Set(removeMessageIds)] } : {}),
       announce: isButton,
     };
@@ -288,6 +300,7 @@ export class Conversation {
         "（" + (normalizeChatModel(model_id) ? chatModelLabel(this.store.env, model_id) : "模型未绑定") + "）：" + count + " 项")
         : [review ? "除待审核补丁外，当前没有其它正在执行的任务。" : "当前没有正在执行的任务。"]),
       this.store.images.status(chat.chat_id),
+      this.store.localChat.status(),
       "待执行提醒：" + this.store.first(
         "SELECT COUNT(*) AS count FROM reminders WHERE chat_id=? AND state IN ('scheduled','sending')", chat.chat_id,
       ).count,
@@ -339,7 +352,8 @@ export class Conversation {
       // A previous invocation stopped before recording the result. Finish without another model call.
       console.warn({ event: "model_reply_failed", update_id: job.update_id, issue: "interrupted" });
       this.store.storage.transactionSync(() => this.recordReply(job, null,
-        job.image ? "上次图片识别被中断，未自动重试。请重新发送图片。" : undefined));
+        job.model_id === "local" ? "上次本地聊天提交被中断，没有自动重试或切换收费模型，请重新发送。"
+          : job.image ? "上次图片识别被中断，未自动重试。请重新发送图片。" : undefined));
     } else {
       await this.generateReply(job);
     }
@@ -370,6 +384,11 @@ export class Conversation {
       return;
     }
 
+    if (job.model_id === "local") {
+      const failure = this.store.localChat.enqueue(job, chat.history);
+      if (failure) this.store.storage.transactionSync(() => this.recordReply(job, null, failure));
+      return;
+    }
     let output = null;
     let failureReply;
     try {

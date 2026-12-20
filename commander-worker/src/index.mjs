@@ -215,7 +215,8 @@ function handleGitHub(request, payload, env) {
 export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
-    const bridge = ["/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result"].includes(path);
+    const bridge = ["/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result",
+      "/bridge/chat/claim", "/bridge/chat/heartbeat", "/bridge/chat/result", "/bridge/chat/probe"].includes(path);
     if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/model-usage", "/callbacks/automation-authorize", "/callbacks/project-authorize",
       "/callbacks/review-ready", "/callbacks/github"].includes(path)) {
       return error(404, "Not found");

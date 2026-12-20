@@ -1,8 +1,11 @@
+import { localChatModel } from "./local-chat.mjs";
+
 const aliases = new Map([
   ["deepseek", "deepseek"],
   ["sol", "sol"], ["gpt-6.1-sol", "sol"],
   ["astra", "astra"], ["gpt-6-astra", "astra"],
   ["astra63", "astra63"], ["gpt-6.3-astra", "astra63"],
+  ["local", "local"], ["qwen", "local"], [localChatModel.toLowerCase(), "local"],
 ]);
 
 const jarvisModels = { sol: "gpt-6.1-sol", astra: "gpt-6-astra", astra63: "gpt-6.3-astra" };
@@ -17,6 +20,8 @@ export function normalizeChatModel(value) {
 export function chatModelConfig(env, value = defaultChatModel) {
   const id = normalizeChatModel(value);
   if (!id) throw new RangeError("Unknown chat model");
+  if (id === "local") return { id, model: localChatModel, api: "local_bridge", imageInput: null,
+    apiKey: env.LOCAL_IMAGE_SECRET, secretName: "LOCAL_IMAGE_SECRET", timeoutMs: 300_000 };
   const external = id !== "deepseek";
   return {
     id,
@@ -33,7 +38,7 @@ export function chatModelConfig(env, value = defaultChatModel) {
 }
 
 export function chatModelOptions(env) {
-  return ["deepseek", "sol", "astra", "astra63"].map((id) => {
+  return ["deepseek", "sol", "astra", "astra63", "local"].map((id) => {
     const config = chatModelConfig(env, id);
     return { id, model: config.model, configured: typeof config.apiKey === "string" && !!config.apiKey.trim() };
   });
@@ -44,6 +49,7 @@ export function chatModelLabel(env, value) {
 }
 
 export function chatModelEndpoint(config) {
+  if (config.api === "local_bridge") throw new TypeError("Local Qwen must use the paired outbound bridge, never a paid API");
   const url = new URL(config.baseUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
     throw new TypeError("Invalid chat model base URL");

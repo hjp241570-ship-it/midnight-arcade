@@ -1192,7 +1192,7 @@ test("malformed model JSON falls back to a plain reply without a proposal or dis
   assert.equal(f.dispatches.length, 0);
 });
 
-test("/model is local, shows the four allowlisted options, and marks missing provider credentials", async (t) => {
+test("/model is local, shows five allowlisted options, and marks missing provider credentials", async (t) => {
   const f = fixture(t, { env: { DEEPSEEK_API_KEY: "fixture-deepseek", JARVIS_API_KEY: undefined } });
   const response = await f.sendText("/model", 100);
   const body = await response.json();
@@ -1201,9 +1201,9 @@ test("/model is local, shows the four allowlisted options, and marks missing pro
   assert.match(body.text, /deepseek-flash/);
   assert.match(body.text, /标为未配置/);
   const rows = body.reply_markup.inline_keyboard;
-  assert.equal(rows.length, 4);
+  assert.equal(rows.length, 5);
   assert.deepEqual(rows.map(([button]) => button.callback_data.split(":")[1]),
-    ["deepseek", "sol", "astra", "astra63"]);
+    ["deepseek", "sol", "astra", "astra63", "local"]);
   assert.ok(rows.flat().every((button) => Buffer.byteLength(button.callback_data) <= 64));
   assert.ok(rows[1][0].text.includes("未配置"));
   assert.equal(f.modelRequests.length, 0);

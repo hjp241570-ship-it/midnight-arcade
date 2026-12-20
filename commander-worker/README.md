@@ -2,7 +2,7 @@
 
 ## Telegram 聊天模型切换
 
-发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。发送 `/tasks` 查看最近网站、生图和提醒任务，再用 `/task <完整任务ID>` 看状态与回执。发送 `/usage` 可查看近 30 天聊天与网站任务的真实 token 统计。
+发送 `/model` 选择模型，或直接发送 `/model sol`、`/model astra`、`/model astra63`、`/model deepseek`、`/model local`。也支持完整模型名。选择按私聊持久保存，`/status` 显示当前模型，`/clear` 保留模型选择。发送 `/tasks` 查看最近网站、生图和提醒任务，再用 `/task <完整任务ID>` 看状态与回执。发送 `/usage` 可查看近 30 天聊天与网站任务的真实 token 统计。
 
 明确要求创建提醒时，模型会先生成时间和正文提案；点击确认后才会写入 SQLite Durable Object。提醒时间必须在 1 分钟至 30 天之间，最多保留 20 个待执行提醒。发送 `/reminders [页码]` 查看列表，`/cancelreminder <提醒ID>` 取消待执行项。提醒依靠 Durable Object Alarm 触发，Telegram 明确限流时有限重试；网络结果不明时标为待核实并停止自动重发，避免重复提醒。
 
@@ -57,6 +57,16 @@ Telegram 聊天请求对 Jarvis Sol 最多等待 60 秒，对 Astra 型号最多
 ## 使用
 
 Telegram 私聊发送 `/draw 雨窗边的一只橘猫`；普通消息仍走原有聊天，网站修改仍需确认。`/status` 查看电脑和任务状态，`/help` 查看用法。
+
+## 本地 Qwen 聊天
+
+发送 `/model local`（或 `/model qwen`）选择电脑上的 `R4C3R/qwen2.5-7b-instruct-heretic:q4_k_m`，再正常发文字；`/model sol` 等可切回云端。模型选择按私聊保存，切换保留历史，`/clear` 清历史但保留模型选择，`/status` 显示本地在线及显存等待状态。本地仅纯文字聊天，不生成工具提案、不识图；`/draw`、提醒列表等固定命令仍可使用。离线、超时或失败不会自动切换收费模型。
+
+复用现有 `LOCAL_IMAGE_SECRET` 配对及 `D:\AI\telegram-image-bridge` 启动程序，不需要新 Secret、公网端口或新的 Telegram Webhook。电脑、Ollama 和新版桥接需在线；ComfyUI 只在生图时需要。聊天推理发生在电脑，Telegram/Worker 仍传递消息并保存有界对话历史，并非全程离线。发送给本地模型的短提示与历史按 UTF-8 预算裁剪（包含最近长回复节选），4K 上下文、每次最多 768 输出 tokens；当前单条文字最多 2200 UTF-8 字节，过长会要求分段。`/usage` 记录 Ollama 实际返回的 token 数，不代表付费云端调用。
+
+聊天与生图由同一桥接串行协调：有图片任务时聊天等候；仅在 ComfyUI 队列空闲后请求释放闲置模型，并确认显存释放，再运行 Qwen。回复后 `keep_alive=0` 卸载本任务模型，图片提交前再次检查 Ollama。其它手动加载的 Ollama 模型不会被强制卸载。不会取消手动 ComfyUI 图像任务；外部软件直接使用显卡时仍需自行协调。队列最多三项，等待及生成合计最多五分钟。新消息、清空或切换模型会使旧任务/迟到回复失效；桥接在推理前复核任务，进程中断后不盲目重复推理，上传重试复用本地已保存的回复。
+
+测试：`python.exe -B -m unittest discover -s commander-worker/local-bridge -p "test_*.py"`；固定探针通过 `start.ps1 -CheckChat` 走真实 Worker 队列和本地模型，使用虚构历史验证上下文，不发送 Telegram 消息、不调用付费模型。
 
 链路：Telegram → commander-worker 的 SQLite 任务表 → 电脑主动拉取 → 本地 ComfyUI → Worker → Telegram 图片。无需开放电脑端口；本地桥接没有 Telegram Bot Token。
 

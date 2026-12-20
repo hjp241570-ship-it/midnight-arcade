@@ -80,10 +80,12 @@ class Config:
     comfy_url: str
     secret: str = field(repr=False)
     state_dir: Path
+    ollama_url: str = "http://127.0.0.1:11434"
 
     def __post_init__(self):
         object.__setattr__(self, "worker_url", validate_url(self.worker_url, local=False))
         object.__setattr__(self, "comfy_url", validate_url(self.comfy_url, local=True))
+        object.__setattr__(self, "ollama_url", validate_url(self.ollama_url, local=True))
         if len(self.secret) < 32 or len(self.secret) > 4096 or any(c.isspace() for c in self.secret):
             raise ValueError("LOCAL_IMAGE_SECRET must contain 32–4096 non-whitespace characters")
         object.__setattr__(self, "state_dir", Path(self.state_dir).resolve())
@@ -92,7 +94,8 @@ class Config:
     def from_env(cls):
         return cls(os.environ.get("IMAGE_WORKER_URL", "https://commander-worker.hjp241570.workers.dev"),
                    os.environ.get("COMFY_URL", "http://127.0.0.1:8189"),
-                   os.environ.get("LOCAL_IMAGE_SECRET", ""), Path(__file__).resolve().parent / "state")
+                   os.environ.get("LOCAL_IMAGE_SECRET", ""), Path(__file__).resolve().parent / "state",
+                   os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -136,7 +139,8 @@ def http_request(url: str, data: bytes | None, headers: dict, timeout: int, *, m
 
 
 def signature_headers(secret: str, path: str, body: bytes, timestamp: int | None = None) -> dict:
-    if path not in {"/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result"}:
+    if path not in {"/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result",
+                    "/bridge/chat/claim", "/bridge/chat/heartbeat", "/bridge/chat/result", "/bridge/chat/probe"}:
         raise ValueError("Unknown signed endpoint")
     stamp = str(int(time.time()) if timestamp is None else timestamp)
     digest = hmac.new(secret.encode("utf-8"), (stamp + "." + path + ".").encode() + body, hashlib.sha256).hexdigest()
@@ -595,7 +599,7 @@ def retry_seconds(response: HttpResult, now: float) -> int:
 
 
 class Bridge:
-    def __init__(self, config: Config, *, worker=None, comfy=None, journal=None, clock=time.time):
+    def __init__(self, config: Config, *, worker=None, comfy=None, journal=None, clock=time.time, gpu=None):
         self.config = config
         self.worker = worker or WorkerClient(config)
         self.comfy = comfy or ComfyClient(config)
@@ -608,6 +612,7 @@ class Bridge:
         self.monitor = None
         self.pulse_lock = threading.Lock()
         self.online = False
+        self.gpu = gpu
 
     def poll_delay(self) -> float:
         if self.clock() < self.heartbeat_retry_at:
@@ -720,6 +725,8 @@ class Bridge:
                                         started_at=self.clock(), seed=task["seed"] if task.get("requested_seed") is not None else -1, updated_at=self.clock())
                     return
                 if not self.comfy.idle():
+                    return
+                if self.gpu and not self.gpu.prepare_image():
                     return
                 self._ensure_monitor(task)
                 self._record_metrics(task, queue_ms=milliseconds(self.clock() - task["admitted_at"]))
@@ -897,22 +904,30 @@ def main(argv=None) -> int:
         return 2
     stop = threading.Event()
     journal = None
+    chat = None
     heartbeat_thread = None
     try:
         with ProcessLock(config.state_dir / "bridge.lock"):
             journal = Journal(config.state_dir)
             bridge = Bridge(config, journal=journal)
+            from local_chat import ChatBridge, GpuCoordinator, OllamaClient
+            ollama = OllamaClient(config.ollama_url, http_request)
+            gpu = GpuCoordinator(ollama, bridge.comfy)
+            bridge.gpu = gpu
+            chat = ChatBridge(config, bridge.worker, ollama, gpu, log=log)
             def pulses():
                 while not stop.wait(HEARTBEAT_SECONDS):
                     try:
                         bridge.pulse()
+                        chat.pulse()
                     except Exception as exc:
                         log("heartbeat_unavailable", reason=type(exc).__name__)
             heartbeat_thread = threading.Thread(target=pulses, name="bridge-heartbeat", daemon=True)
             heartbeat_thread.start()
-            print("Telegram 本地生图桥接已启动。保持电脑、ComfyUI 和此窗口运行；Ctrl+C 停止。")
+            print("Telegram 本地聊天/生图桥接已启动。聊天需要 Ollama，生图需要 ComfyUI；共用显存依次执行，Ctrl+C 停止。")
             while not stop.is_set():
                 try:
+                    chat.tick(bridge.active)
                     bridge.tick()
                 except KeyboardInterrupt:
                     raise
@@ -932,6 +947,8 @@ def main(argv=None) -> int:
         if journal:
             bridge.close_monitor()
             journal.close()
+        if chat:
+            chat.close()
     return 0
 
 

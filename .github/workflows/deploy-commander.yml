@@ -39,6 +39,7 @@ jobs:
         with:
           node-version: 22
       - run: node .github/scripts/run-project-tests.mjs
+      - run: python3 -B -m unittest discover -s commander-worker/local-bridge -p 'test_*.py'
 
   deploy:
     name: Deploy Commander Worker

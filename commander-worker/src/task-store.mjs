@@ -1,5 +1,6 @@
 import { Conversation } from "./conversation.mjs";
 import { ImageTasks } from "./image-tasks.mjs";
+import { LocalChat } from "./local-chat.mjs";
 import { chatModelLabel, normalizeChatModel } from "./chat-models.mjs";
 import { removeTelegramButtons, sendTelegram, sendTelegramReview } from "./telegram.mjs";
 import { getAutomationTool, normalizeAutomationConfig } from "./automation-registry.mjs";
@@ -208,6 +209,7 @@ export class TaskStore {
     this.sql.exec("CREATE INDEX IF NOT EXISTS model_usage_chat_time ON model_usage(chat_id, recorded_at)");
     this.images = new ImageTasks(this);
     this.conversation = new Conversation(this);
+    this.localChat = new LocalChat(this);
   }
 
   first(query, ...args) {
@@ -802,6 +804,7 @@ export class TaskStore {
   }
 
   async fetch(request) {
+    if (new URL(request.url).pathname.startsWith("/bridge/chat/")) return this.localChat.fetch(request);
     if (new URL(request.url).pathname.startsWith("/bridge/images/")) return this.images.fetch(request);
     const data = await request.json();
     this.storage.transactionSync(() => this.cleanupTerminalTasks());
@@ -993,7 +996,7 @@ export class TaskStore {
       this.first("SELECT MIN(scheduled_for) AS next FROM automation_executions WHERE state='queued'")?.next,
     ].filter(Number.isFinite);
     const taskDue = dueTimes.length ? Math.min(...dueTimes) : null;
-    const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity, this.images.nextDue() ?? Infinity);
+    const next = Math.min(taskDue ?? Infinity, this.conversation.head()?.due_at ?? Infinity, this.images.nextDue() ?? Infinity, this.localChat.nextDue() ?? Infinity);
     if (!Number.isFinite(next)) return;
 
     const desired = Math.max(Date.now() + 10, next);
@@ -1440,6 +1443,7 @@ export class TaskStore {
 
   async alarm() {
     try {
+      this.storage.transactionSync(() => this.localChat.expire());
       this.storage.transactionSync(() => this.cleanupTerminalTasks());
       // Resume a persisted queue item first. A DO restart can happen after the
       // schedule advanced but before the queued worker action was claimed.

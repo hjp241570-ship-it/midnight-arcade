@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$CheckChat)
+$ErrorActionPreference = 'Stop'
 # Select built-in modules from this PowerShell installation, even when launched from PowerShell 7.
 Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1') -ErrorAction Stop
 Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
@@ -16,8 +17,11 @@ try {
     }
     if (-not (Test-Path -LiteralPath $comfyPython)) { throw '未找到 ComfyUI 便携 Python，请更新 start.ps1 中的路径。' }
     Set-Location -LiteralPath $bridgeDir
-    & $comfyPython -B -s -X utf8 (Join-Path $bridgeDir 'bridge.py')
+    $scriptName = if ($CheckChat) { 'local_chat_probe.py' } else { 'bridge.py' }
+    & $comfyPython -B -s -X utf8 (Join-Path $bridgeDir $scriptName)
+    $bridgeExit = $LASTEXITCODE
 } finally {
     $env:LOCAL_IMAGE_SECRET = $previousSecret
     $previousSecret = $null
 }
+exit $bridgeExit

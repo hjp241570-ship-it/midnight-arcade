@@ -1,6 +1,6 @@
-# Telegram 本地生图桥接
+# Telegram 本地聊天与生图桥接
 
-此程序让当前电脑主动领取 Cloudflare Worker 中的生图任务，再调用本地 ComfyUI，将图片送回原来的 Telegram 私聊。不开放电脑公网端口，不保存或读取 Telegram Bot Token。
+此程序让当前电脑主动领取 Cloudflare Worker 中的聊天或生图任务，调用本地 Ollama Qwen 或 ComfyUI，再把结果送回原来的 Telegram 私聊。不开放电脑公网端口，不保存或读取 Telegram Bot Token。
 
 ## 第一次配置
 
@@ -45,3 +45,13 @@ Lustify V10 Turbo Q4 / `qwen3vl_4b_fp8_scaled.safetensors` Krea2 编码器 / `qw
 前者全部使用替身客户端和临时 SQLite，不连接真实 Worker/Telegram、不生成图片。后者仅检查本地 ComfyUI，不连接 Worker。便携 Python 的隔离路径设置可能不支持从当前目录直接运行 `-m unittest test_bridge`，请用上面的脚本绝对路径。
 
 日志只输出任务 ID、状态、异常类型和 HTTP 状态码，不输出提示词、密钥、Telegram API 地址或原始错误响应。
+
+## 本地聊天
+
+保持 Ollama 和本桥接运行，发送 `/model local` 选择已安装的 Qwen 7B，然后正常聊天；`/status` 看在线和等待状态。固定模型为 `R4C3R/qwen2.5-7b-instruct-heretic:q4_k_m`，Ollama 默认 `http://127.0.0.1:11434`，只允许通过 `OLLAMA_URL` 改为回环 HTTP 地址。程序不自动下载模型、不调用云端模型、不执行模型工具提案。ComfyUI 关闭时仍可聊；ComfyUI 工作或其它 Ollama 模型驻留时聊天会等待显存。正常本地聊天请求也计入 Worker 的实际 token 统计，但不调用付费 API。
+
+同一进程协调两类任务，不启动两套独立抢显存的桥接。图片运行期间不启动聊天；ComfyUI 空闲后只请求释放闲置模型，不中断图像任务。Qwen 回复结束后卸载，图片开始前再检查 Ollama，手动加载的其它模型不会被强制卸载。
+
+`state/local-chat.sqlite3` 只保留任务租约、推理状态和待确认上传的回复；收到服务端确认后清除回复正文。推理前先落盘，重启后对结果不明的请求报告中断，不重复推理。结果上传失败只重传原回复；清空/切换/新消息后旧回复不会重新写入对话。Worker 会保留共享聊天历史，本地按 4K 上下文裁剪最近内容；单条输入过长会提示分段。
+
+自测：运行 `test_local_chat.py`（全是替身、不调用模型）。部署后使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start.ps1 -CheckChat`，通过已配对 Worker 创建固定历史探针，等待当前桥接调用真实本地模型并回传。探针不发送 Telegram 消息、不写入真实聊天历史，日志不显示模型回复正文、密钥或用户内容。

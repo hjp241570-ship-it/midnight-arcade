@@ -103,6 +103,7 @@ function parseReply(choice) {
 export async function draftReply(env, text, history, previous, updateId, modelId = defaultChatModel, queueWaitMs = 0,
   onUsage = null, runtimeContext = null, image = null) {
   const config = chatModelConfig(env, modelId);
+  if (config.api === "local_bridge") throw new ModelReplyError("local_bridge_required", "本地 Qwen 只能通过电脑桥接运行，不会转发给收费模型。");
   if (image && config.imageInput !== "responses") {
     throw new ModelReplyError("image_not_supported",
       "当前选择的模型尚未接入识图，请用 /model 选择 sol、astra 或 astra63 后重新发送图片。");
