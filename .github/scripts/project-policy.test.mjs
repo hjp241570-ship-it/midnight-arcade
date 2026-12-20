@@ -1,3 +1,4 @@
+import { validateProjectSource, ProjectSyntaxError } from "./project-policy.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -174,4 +175,15 @@ test("staging rehashes equal-size candidate edits even when source timestamps ma
   fs.utimesSync(path.join(candidate, "src/app.mjs"), stamp, stamp);
   assert.deepEqual(stageProject(baseline, candidate), ["src/app.mjs"]);
   assert.equal(git(baseline, "show", ":src/app.mjs"), "export const version = 2;");
+});
+
+test("syntax diagnostics identify the file and line without printing source text", () => {
+  assert.throws(() => validateProjectSource("tests/generated.test.mjs", "// fixture-private-diagnostic\nexport const broken = ;\n"), (error) => {
+    assert.ok(error instanceof ProjectSyntaxError);
+    assert.match(error.message, /tests\/generated.test.mjs:2/);
+    assert.match(error.message, /Unexpected token/);
+    assert.doesNotMatch(error.message, /fixture-private-diagnostic|export const/);
+    return true;
+  });
+  assert.doesNotThrow(() => validateProjectSource("src/good.mjs", "export const ready = true;"));
 });

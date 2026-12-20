@@ -1,6 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 
-export async function withModelRetry(operation, { sleep = setTimeout } = {}) {
+export async function withModelRetry(operation, { sleep = setTimeout, failureAdvice = "本次未发布，请检查模型服务后重新提交任务。" } = {}) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try { return await operation(); }
     catch (error) {
@@ -14,7 +14,7 @@ export async function withModelRetry(operation, { sleep = setTimeout } = {}) {
         continue;
       }
       const final = new Error("模型调用失败：" + hint + "（" + (failure?.code ?? error.code) +
-        "；" + (attempt ? "已重试 1 次" : "不自动重试") + "）。本次未发布，请检查模型服务后重新提交任务。");
+        "；" + (attempt ? "已重试 1 次" : "不自动重试") + "）。" + failureAdvice);
       final.modelFailureCode = failure?.code ?? error.code;
       throw final;
     }

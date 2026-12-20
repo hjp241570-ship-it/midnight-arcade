@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "./model-provider.mjs";
 import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
-import { isProjectPath, projectFiles, projectTarget, validateProjectText } from "./project-policy.mjs";
+import { isProjectPath, projectFiles, projectTarget, validateProjectText, validateProjectSource, ProjectSyntaxError } from "./project-policy.mjs";
 
 const defaultBudget = hardProjectBudget;
 const streamLimits = Object.freeze({
@@ -123,7 +123,9 @@ function reportUsage(budget, modelId) {
 }
 
 async function requestJson(...args) {
-  return withModelRetry(() => requestJsonAttempt(...args));
+  return withModelRetry(() => requestJsonAttempt(...args), args[1].checkpointEnabled ? {
+    failureAdvice: "本次未发布；请在原运行页面确认阶段检查点已保存，再选择 Re-run failed jobs 续跑，无需重新提交整个任务。",
+  } : {});
 }
 
 async function requestJsonAttempt(config, budget, instructions, input, requestedOutput) {
@@ -285,6 +287,7 @@ function applyStep(value, step, sources, projectDir, working, touched) {
       throw new Error("Invalid or oversized project file change: " + name);
     }
     validateProjectText(name, Buffer.from(next, "utf8"));
+    validateProjectSource(name, next);
     pending.push([name, next]);
   }
   if (pending.length !== allowed.size) throw new Error("Project step omitted a planned target file.");
@@ -297,6 +300,7 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
   if (!selected) throw new Error("A supported SITE_MODEL_ID is required for a project task.");
   if (!Number.isSafeInteger(runAttempt) || runAttempt < 1 || runAttempt > 3) throw new Error("Project recovery allows at most three workflow attempts.");
   const budget = makeBudget(budgetLimits, taskId, githubOutput, runAttempt);
+  budget.checkpointEnabled = Boolean(checkpointPath);
   const config = chatModelConfig(env, selected);
   let plan = null, steps = [], results = [];
   try {
@@ -356,8 +360,27 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
       const input = { request: prompt, step: index + 1, total_steps: steps.length, instruction: step.instruction,
         completed_steps: completed, targets: step.files, source: sources, read_only: references };
       if (Buffer.byteLength(JSON.stringify(input)) > stepContextLimit) throw new Error("Project step context exceeded its byte budget.");
-      const changes = await requestJson(config, budget, executorInstructions, input, 16384);
-      applyStep(changes, step, sources, projectDir, working, touched);
+      let changes, retryInput = input;
+      for (let repair = 0; repair < 2; repair++) {
+        changes = await requestJson(config, budget, executorInstructions, retryInput, 16384);
+        try { applyStep(changes, step, sources, projectDir, working, touched); break; }
+        catch (error) {
+          if (!(error instanceof ProjectSyntaxError)) throw error;
+          if (repair === 1) {
+            const final = new Error("模型调用失败：生成代码语法检查未通过（" + error.file +
+              (error.line ? ":" + error.line : "") + "；" + error.category +
+              "）。已修复 1 次，本阶段未保存；可从原运行的检查点继续排查，禁止发布。" );
+            final.modelFailureCode = "project_syntax_invalid";
+            throw final;
+          }
+          console.warn(error.message + "; requesting one bounded repair of the current stage.");
+          retryInput = { ...input, syntax_feedback: error.message, invalid_output: changes,
+            repair_instruction: "只修复本步骤列出的目标文件中的语法错误，完整返回本步骤全部目标文件。保留既有功能，不得删除测试、弱化断言或改其它阶段。注意 JSON 字符串与 JavaScript 正则表达式的不同转义层级。" };
+          if (Buffer.byteLength(JSON.stringify(retryInput)) > stepContextLimit) delete retryInput.read_only;
+          if (Buffer.byteLength(JSON.stringify(retryInput)) > stepContextLimit) delete retryInput.invalid_output;
+          if (Buffer.byteLength(JSON.stringify(retryInput)) > stepContextLimit) throw new Error("Project syntax repair context exceeded its byte budget.");
+        }
+      }
       completed.push(safeSummary(changes.summary));
       results.push({ summary: completed.at(-1), files: Object.fromEntries(step.files.map((name) => [name, working.get(name)])) });
       budget.completedSteps = completed.length;

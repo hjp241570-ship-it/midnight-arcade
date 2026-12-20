@@ -1,3 +1,4 @@
+import { ResponsesProtocolError, providerFailure } from "./responses-client.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -27,6 +28,7 @@ function harness(t) {
     assert.ok(replies.length, "Recovery must not regenerate completed stages");
     const next = replies.shift();
     if (next instanceof Error) throw next;
+    if (next instanceof Response) return next;
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(next) } }],
       usage: { prompt_tokens: 20, completion_tokens: 30 } });
   });
@@ -120,4 +122,16 @@ test("missing checkpoints and exhausted cumulative budgets cannot restart paid w
   await assert.rejects(f.run(2, { budgetLimits: { calls: 3 } }), /model call budget/);
   assert.equal(f.calls.length, 3);
   await assert.rejects(f.run(4), /at most three/);
+});
+
+test("recoverable provider failures point to the saved stages instead of restarting the task", async (t) => {
+  const f = harness(t);
+  const failed = () => new ResponsesProtocolError("response_failed", providerFailure({ error: { code: "upstream_error" } }));
+  f.replies([plan, first, failed(), failed()]);
+  await assert.rejects(f.run(), (error) => {
+    assert.match(error.message, /Re-run failed jobs/);
+    assert.match(error.message, /无需重新提交整个任务/);
+    return true;
+  });
+  assert.equal(JSON.parse(fs.readFileSync(f.checkpointPath, "utf8")).results.length, 1);
 });

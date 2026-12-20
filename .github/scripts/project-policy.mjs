@@ -236,19 +236,43 @@ export function stageProject(baseline, candidate) {
   return checkProjectIndex(baseline);
 }
 
-export function checkProjectSyntax(cwd = process.cwd()) {
-  for (const rel of checkProjectIndex(cwd)) {
-    const content = command("git", ["show", ":" + rel], { cwd });
-    if (/\.(?:js|mjs|cjs)$/.test(rel)) {
-      command(process.execPath, ["--check", "--input-type=" + (rel.endsWith(".cjs") ? "commonjs" : "module")], { input: content });
-    } else if (/\.json$/.test(rel)) {
-      try { JSON.parse(content); } catch { throw new Error("Invalid project JSON: " + rel); }
-    } else if (/\.jsonc$/.test(rel)) {
-      try { parseJsonc(content); } catch { throw new Error("Invalid project JSONC: " + rel); }
-    } else if (/\.py$/.test(rel)) {
-      command(process.platform === "win32" ? "python" : "python3", ["-c", "import ast,sys; ast.parse(sys.stdin.read())"], { input: content });
-    }
+export class ProjectSyntaxError extends Error {
+  constructor(rel, line, category) {
+    super("Generated source syntax invalid: " + rel + (line ? ":" + line : "") + " (" + category + ")");
+    this.name = "ProjectSyntaxError";
+    this.file = rel; this.line = line; this.category = category;
   }
+}
+
+export function validateProjectSource(rel, content) {
+  if (/\.json$/.test(rel)) {
+    try { JSON.parse(content); } catch { throw new ProjectSyntaxError(rel, null, "Invalid JSON"); }
+    return;
+  }
+  if (/\.jsonc$/.test(rel)) {
+    try { parseJsonc(content); } catch { throw new ProjectSyntaxError(rel, null, "Invalid JSONC"); }
+    return;
+  }
+  let binary, args;
+  if (/\.(?:js|mjs|cjs)$/.test(rel)) {
+    binary = process.execPath;
+    args = ["--check", "--input-type=" + (rel.endsWith(".cjs") ? "commonjs" : "module")];
+  } else if (/\.py$/.test(rel)) {
+    binary = process.platform === "win32" ? "python" : "python3";
+    args = ["-c", "import ast,sys; ast.parse(sys.stdin.read())"];
+  } else return;
+  const result = spawnSync(binary, args, { input: content, encoding: "utf8", maxBuffer: 64 * 1024, timeout: 15_000 });
+  if (!result.error && result.status === 0) return;
+  const stderr = result.stderr ?? "";
+  const line = Number(/(?:\[stdin\]:|line )(\d+)/.exec(stderr)?.[1]) || null;
+  const category = ["Invalid regular expression flags", "Invalid regular expression", "Unexpected token",
+    "Unexpected identifier", "Unexpected end of input", "Invalid or unexpected token", "unterminated string literal",
+    "invalid syntax", "IndentationError"].find((label) => stderr.includes(label)) ?? "Syntax check failed";
+  throw new ProjectSyntaxError(rel, line, category);
+}
+
+export function checkProjectSyntax(cwd = process.cwd()) {
+  for (const rel of checkProjectIndex(cwd)) validateProjectSource(rel, command("git", ["show", ":" + rel], { cwd }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

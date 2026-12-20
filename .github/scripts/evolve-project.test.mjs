@@ -333,3 +333,32 @@ test("seven-step task survives the two recovered provider failures from the inci
   assert.ok(usage.completion_budget_used < usage.budget_limits.completionTokens);
   assert.equal(fixed.read("backend/step7.mjs"), "export const ready = true;\n");
 });
+
+test("invalid generated JavaScript is repaired once in the current stage before it can be saved", async (t) => {
+  const invalid = { summary: "broken", files: { "backend/service.mjs": "export const broken = ;\n" } };
+  const valid = { summary: "fixed", files: { "backend/service.mjs": "export const ready = true;\n" } };
+  const f = setup(t, [plan([step("service", ["backend/service.mjs"])]), invalid, valid]);
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  const feedback = requestInput(f.requests[2]);
+  assert.match(feedback.syntax_feedback, /backend\/service.mjs:1/);
+  assert.match(feedback.syntax_feedback, /Unexpected token/);
+  assert.equal(feedback.invalid_output.files["backend/service.mjs"], invalid.files["backend/service.mjs"]);
+  assert.equal(f.read("backend/service.mjs"), valid.files["backend/service.mjs"]);
+  const exhausted = setup(t, [plan([step("service", ["backend/service.mjs"])]), invalid]);
+  await assert.rejects(exhausted.run("新增服务", { calls: 2 }), /model call budget/);
+  assert.equal(fs.existsSync(exhausted.file("backend/service.mjs")), false);
+});
+
+test("a second syntax failure stops without publishing or weakening validation", async (t) => {
+  const invalid = { summary: "broken", files: { "backend/service.mjs": "export const broken = ;\n" } };
+  const f = setup(t, [plan([step("service", ["backend/service.mjs"])]), invalid, invalid]);
+  await assert.rejects(f.run(), (error) => {
+    assert.equal(error.modelFailureCode, "project_syntax_invalid");
+    assert.match(error.message, /backend\/service.mjs:1/);
+    assert.match(error.message, /已修复 1 次/);
+    return true;
+  });
+  assert.equal(f.requests.length, 3);
+  assert.equal(fs.existsSync(f.file("backend/service.mjs")), false);
+});

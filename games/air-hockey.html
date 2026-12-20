@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>霓虹气垫球 — 深夜游戏厅</title>
+  <meta name="description" content="与电脑展开霓虹气垫球对决，先得七分获胜。支持鼠标、键盘和触屏拖动。">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/air-hockey.css">
+</head>
+<body class="air-hockey">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">操作说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="ah-eyebrow">NEON AIR HOCKEY · 单人对电脑</p>
+        <h1>霓虹气垫球</h1>
+        <p>守住下方球门，寻找反弹角度；先得 7 分即获胜。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="ah-layout" aria-label="气垫球游戏">
+      <div class="stage ah-stage">
+        <div class="ah-scoreboard" role="group" aria-label="本局比分" aria-live="off">
+          <div class="ah-score ah-player">
+            <span>◆ 你 · 下半场</span>
+            <output id="player-score" aria-label="你的进球数">0</output>
+          </div>
+          <div class="ah-score-rule"><span aria-hidden="true">:</span><small>先得 7 分</small></div>
+          <div class="ah-score ah-computer">
+            <span>◎ 电脑 · 上半场</span>
+            <output id="computer-score" aria-label="电脑进球数">0</output>
+          </div>
+        </div>
+
+        <!-- 控制器仅在进球、暂停、发球或结算等状态变化时更新此播报区，不逐帧更新。 -->
+        <p id="status" class="ah-status" role="status" aria-live="polite" aria-atomic="true">准备就绪，点击“开始游戏”。</p>
+
+        <div class="ah-court-wrap">
+          <p class="ah-end-label">上方球门 · 电脑防守</p>
+          <!-- width/height 为初始逻辑尺寸。控制器按 DPR 设置位图，并按实际边界映射指针坐标。 -->
+          <canvas id="air-hockey-canvas" width="480" height="800" tabindex="0" aria-label="气垫球球场，你控制下半场球拍" aria-describedby="court-help keyboard-help rules-help status">
+            你的浏览器不支持 Canvas，无法显示球场。请使用支持 Canvas 的现代浏览器，或返回首页选择其他游戏。
+          </canvas>
+          <p class="ah-end-label">下方球门 · 你防守</p>
+        </div>
+
+        <div class="controls ah-controls" role="group" aria-label="游戏控制">
+          <button class="btn" type="button" id="start" aria-controls="air-hockey-canvas">开始游戏</button>
+          <button class="btn ghost" type="button" id="pause" aria-controls="air-hockey-canvas" disabled>暂停</button>
+          <button class="btn ghost" type="button" id="restart" aria-controls="air-hockey-canvas">重新开始</button>
+          <button class="btn ghost" type="button" id="mute" aria-pressed="false">静音</button>
+        </div>
+        <p class="ah-record">本地最好 · 单局进球：<output id="best" aria-label="历史单局最高进球数">—</output> / 7</p>
+        <p class="ah-small">仅在一局结束后记录成绩，不代表胜场数。</p>
+        <noscript><p class="ah-warning">此游戏需要启用 JavaScript。你仍可通过“回首页”选择其他内容。</p></noscript>
+      </div>
+
+      <aside class="ah-instructions" id="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">如何上场</h2>
+        <section>
+          <h3>鼠标 / 触屏</h3>
+          <p id="court-help">鼠标在球场内移动，或在球场上按住并拖动，控制下方的「◆ 你」球拍。球拍只能在下半场移动，并以有限速度追随目标。</p>
+          <p>只有球场内的拖动用于击球；在球场外仍可正常滚动页面和缩放。</p>
+        </section>
+        <section>
+          <h3>键盘</h3>
+          <p id="keyboard-help">先用 Tab 聚焦球场，再用方向键或 W / A / S / D 移动。Enter 开始新局；P 或 Esc 暂停 / 继续。也可用 Tab 选择下方按钮，按 Enter 激活。</p>
+        </section>
+        <section>
+          <h3>规则与提示</h3>
+          <p id="rules-help">白色圆盘完整穿过对方球门得 1 分，撞墙或球拍会反弹。先得 7 分获胜；进球后稍候发球。上方「◎ 电脑」同样不能越过中线。</p>
+          <p>暂停按钮在暂停后变为“继续”。切换到其他窗口或后台时会自动暂停，返回后需主动继续。重新开始会清空本局双方比分。</p>
+          <p>静音按钮按下表示已静音；音效不承载必要信息，比分和状态始终有文字提示。</p>
+        </section>
+        <a class="ah-home-link" href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>最高成绩仅保存在本地浏览器</span></div></footer>
+  <script src="../js/common.js"></script>
+  <!-- 浏览器控制器连接纯逻辑核心，统一处理输入、绘制、暂停、音效及成绩。 -->
+  <script type="module" src="../js/air-hockey.js"></script>
+</body>
+</html>
