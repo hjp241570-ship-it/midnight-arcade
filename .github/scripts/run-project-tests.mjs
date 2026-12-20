@@ -54,11 +54,11 @@ function npmCli() {
   throw new Error("Cannot locate npm-cli.js; install Node.js with npm before running project tests.");
 }
 
-function isTest(rel) {
+export function isProjectNodeTest(rel) {
   if (!/\.(?:js|mjs|cjs)$/i.test(rel)) return false;
   const parts = rel.split("/");
-  return parts.slice(0, -1).some((part) => /^(?:test|tests)$/i.test(part)) ||
-    /^(?:test(?:-.+)?|.+\.test)\.(?:js|mjs|cjs)$/i.test(parts.at(-1));
+  return parts.slice(0, -1).some((part) => /^(?:tests?|__tests__)$/i.test(part)) ||
+    /^(?:test(?:[-_.].+)?|.+\.(?:test|spec))\.(?:js|mjs|cjs)$/i.test(parts.at(-1));
 }
 
 export function runProjectTests(cwd = process.cwd()) {
@@ -100,7 +100,7 @@ export function runProjectTests(cwd = process.cwd()) {
       installedPackages.push(pkg.manifest);
     }
   }
-  const testFiles = tracked.filter(isTest);
+  const testFiles = tracked.filter(isProjectNodeTest);
   for (const rel of testFiles) regularFile(cwd, rel);
   if (testFiles.length) {
     output += command(process.execPath, ["--test", "--", ...testFiles.map((rel) => path.join(cwd, rel))],

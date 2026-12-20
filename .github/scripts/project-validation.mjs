@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { checkProjectIndex, checkProjectSyntax, isProjectPath } from "./project-policy.mjs";
-import { runProjectTests } from "./run-project-tests.mjs";
+import { runProjectTests, isProjectNodeTest } from "./run-project-tests.mjs";
 
 export function patchDigest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
@@ -51,7 +51,7 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
     checkProjectSyntax(cwd);
     report.phase = "node_tests";
     report.test_files = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8" }).stdout?.split("\0")
-      .filter((name) => isProjectPath(name) && /(?:^|\/)(?:tests?\/|test[-_.])|\.test\./i.test(name)).slice(0, 100) ?? [];
+      .filter((name) => isProjectPath(name) && isProjectNodeTest(name)).slice(0, 100) ?? [];
     try { report.test_files = tests(cwd).testFiles.filter(isProjectPath); }
     catch (error) {
       report.repairable = /^Tracked Node project tests failed/.test(error.message);

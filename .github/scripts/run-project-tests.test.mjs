@@ -28,15 +28,32 @@ test("new staged backend and conventional tests run while untracked and generate
   f.write("backend/with space.test.cjs", pass);
   f.write("backend/test-feature.cjs", pass);
   f.write("tests/feature.cjs", pass);
+  f.write("backend/__tests__/behavior.cjs", pass);
+  f.write("backend/calculation.spec.cjs", pass);
+  f.write("backend/test_edge.cjs", pass);
   f.write("-feature.test.cjs", pass);
   f.write("node_modules/dependency/failure.test.cjs", "throw new Error('must be excluded');\n");
   f.write("dist/failure.test.cjs", "throw new Error('must be excluded');\n");
   f.stage();
   f.write("untracked.test.cjs", "throw new Error('must be untracked');\n");
   const result = runProjectTests(f.dir);
-  assert.deepEqual(result.testFiles, ["-feature.test.cjs", "backend/test-feature.cjs", "backend/with space.test.cjs", "tests/feature.cjs"]);
+  assert.deepEqual(result.testFiles, ["-feature.test.cjs", "backend/__tests__/behavior.cjs", "backend/calculation.spec.cjs",
+    "backend/test-feature.cjs", "backend/test_edge.cjs", "backend/with space.test.cjs", "tests/feature.cjs"]);
   assert.deepEqual(result.installedPackages, []);
-  assert.match(result.output, /# pass 4/);
+  assert.match(result.output, /# pass 7/);
+});
+
+test("failing specs, __tests__ files and underscored test names cannot be omitted from verification", (t) => {
+  for (const name of ["src/feature.spec.mjs", "src/__tests__/feature.mjs", "src/test_feature.mjs"]) {
+    const f = repository(t);
+    f.write(name, "import test from 'node:test'; import assert from 'node:assert/strict'; test('required new test', () => assert.equal(1, 2));\n");
+    f.stage();
+    assert.throws(() => runProjectTests(f.dir), (error) => {
+      assert.match(error.message, /required new test/);
+      assert.match(error.message, /# fail 1/);
+      return true;
+    });
+  }
 });
 
 test("a failing newly added backend test blocks the project check", (t) => {
