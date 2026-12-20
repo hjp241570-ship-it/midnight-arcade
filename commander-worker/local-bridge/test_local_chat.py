@@ -1,6 +1,7 @@
 import copy
 import json
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 import sys
@@ -183,6 +184,14 @@ class LocalChatTests(unittest.TestCase):
         a = bridge.signature_headers("x" * 64, "/bridge/chat/claim", body, 1800000000)
         b = bridge.signature_headers("x" * 64, "/bridge/images/claim", body, 1800000000)
         self.assertNotEqual(a["X-Bridge-Signature"], b["X-Bridge-Signature"])
+
+    def test_launchers_import_from_their_own_directory_under_isolated_python(self):
+        for name in ["bridge.py", "local_chat_probe.py"]:
+            source = Path(__file__).resolve().parent / name
+            code = "import runpy,importlib.util; runpy.run_path(" + repr(str(source)) + ", run_name='import_check'); assert importlib.util.find_spec('local_chat') is not None"
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", code], cwd=self.config.state_dir,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

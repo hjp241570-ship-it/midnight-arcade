@@ -1,6 +1,9 @@
 """Fixed authenticated end-to-end check; no Telegram messages or paid API calls."""
 import json
 import time
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bridge import Config, WorkerClient
 from local_chat import IDENTITY, MODEL
 

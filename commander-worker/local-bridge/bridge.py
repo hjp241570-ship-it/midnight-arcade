@@ -22,6 +22,10 @@ from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+# Windows' embedded Python may omit the executing script directory from sys.path.
+# Resolve only the installed bridge's own directory, never an arbitrary cwd.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 AGENT_ID = "home-pc"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
