@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="五轮点球终场挑战：选择射门方向与力度，看看能否突破门将。">
+  <meta name="theme-color" content="#f7f2e8">
+  <title>弧光点球：终场挑战 — 深夜游戏厅</title>
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/football.css">
+</head>
+<body class="football">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="football-eyebrow">ARCLIGHT PENALTY · 五轮终场挑战</p>
+        <h1>弧光点球：终场挑战</h1>
+        <p>冷静选择角度和力度，在终场哨响前攻破门将防线。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="football-layout" aria-label="弧光点球游戏">
+      <div class="stage football-stage">
+        <section id="screen-start" class="football-screen football-intro" aria-labelledby="intro-title">
+          <p class="football-kicker">五次机会 · 一场定胜负</p>
+          <h2 id="intro-title">终场点球，现在上场</h2>
+          <p>每轮选择一个方向和射门力度。观察门将的站位，争取在五次射门中拿下尽可能多的进球。</p>
+          <ul class="football-brief">
+            <li><span aria-hidden="true">01</span> 选择左侧、中央或右侧目标</li>
+            <li><span aria-hidden="true">02</span> 调整力度，找到稳定的射门节奏</li>
+            <li><span aria-hidden="true">03</span> 五轮结束后查看本场成绩</li>
+          </ul>
+          <button class="btn" id="start-game" type="button" aria-controls="screen-play">开始挑战</button>
+        </section>
+
+        <section id="screen-play" class="football-screen" aria-labelledby="play-title" hidden>
+          <h2 class="sr-only" id="play-title">点球进行中</h2>
+          <div class="football-scoreboard" role="group" aria-label="本场进度与比分">
+            <div class="football-stat"><span>进球</span><output id="score" aria-label="进球数">0</output></div>
+            <p class="football-score-divider" aria-hidden="true">:</p>
+            <div class="football-stat"><span>轮次</span><output id="round" aria-label="当前轮次">1 / 5</output></div>
+          </div>
+
+          <p id="game-status" class="football-status" role="status" aria-live="polite" aria-atomic="true">选择目标方向与力度，然后射门。</p>
+
+          <div class="football-pitch" id="pitch" aria-label="点球场景">
+            <div class="football-scene-label football-label-goal">终场球门</div>
+            <div class="football-goal" aria-hidden="true">
+              <div class="football-net"></div>
+              <span class="football-keeper"></span>
+            </div>
+            <div class="football-arc" aria-hidden="true"></div>
+            <span class="football-ball" id="ball" aria-hidden="true"></span>
+            <div class="football-scene-label football-label-player">你的射门点</div>
+          </div>
+
+          <fieldset class="football-choices">
+            <legend>第一步 · 选择射门方向</legend>
+            <div class="football-direction" role="group" aria-label="射门方向">
+              <button class="football-choice" type="button" data-direction="left" aria-pressed="false">左侧</button>
+              <button class="football-choice is-selected" type="button" data-direction="center" aria-pressed="true">中央</button>
+              <button class="football-choice" type="button" data-direction="right" aria-pressed="false">右侧</button>
+            </div>
+          </fieldset>
+
+          <div class="football-power">
+            <label for="shot-power">第二步 · 射门力度 <output id="power-value" for="shot-power">60%</output></label>
+            <input id="shot-power" type="range" min="20" max="100" value="60" step="5" aria-describedby="power-help">
+            <p id="power-help">轻触或拖动调整力度；力度过高也可能射偏。</p>
+          </div>
+
+          <div class="controls football-controls" role="group" aria-label="点球操作">
+            <button class="btn football-shoot" id="shoot" type="button">起脚射门</button>
+          </div>
+        </section>
+
+        <section id="screen-result" class="football-screen football-result" aria-labelledby="result-title" hidden>
+          <p class="football-kicker">终场哨响</p>
+          <h2 id="result-title">本场挑战结束</h2>
+          <p class="football-result-score"><output id="final-score" aria-label="最终进球数">0</output><span> / 5 球</span></p>
+          <p id="result-message" class="football-result-message" role="status" aria-live="polite">每一脚都是新的开始。</p>
+          <button class="btn" id="restart-game" type="button">再踢一场</button>
+        </section>
+
+        <noscript>
+          <p class="football-warning">这场点球挑战需要启用 JavaScript 才能进行。你仍可以返回首页挑选其他游戏。</p>
+        </noscript>
+      </div>
+
+      <aside class="football-instructions" id="instructions" aria-labelledby="instructions-title">
+        <p class="football-kicker">MATCH NOTES</p>
+        <h2 id="instructions-title">终场挑战规则</h2>
+        <section>
+          <h3>怎么射门</h3>
+          <p>每轮先点选左侧、中央或右侧，再用力度滑杆调整射门强度，最后按“起脚射门”。方向按钮和滑杆都支持触屏操作。</p>
+        </section>
+        <section>
+          <h3>如何计分</h3>
+          <p>挑战共五轮。球越过门将进入球门算进球；被门将扑出或射偏则不计分。完成全部轮次后会展示本场结果。</p>
+        </section>
+        <section>
+          <h3>操作提示</h3>
+          <p>使用 Tab 在控件间移动，方向按钮可用键盘激活；力度也可通过键盘调整。射门结果会以文字提示，比分和轮次持续显示。</p>
+        </section>
+        <a class="football-home-link" href="../index.html">← 返回深夜游戏厅</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap"><span>🌙 深夜游戏厅</span><span>弧光点球 · 五轮终场挑战</span></div>
+  </footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/football.js"></script>
+</body>
+</html>
