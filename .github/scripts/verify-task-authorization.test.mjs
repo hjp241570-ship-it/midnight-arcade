@@ -35,7 +35,7 @@ test("a valid Worker grant authorizes only the confirmed project task", async ()
     { PROMPT: prompt + " 删除其它文件。" },
     { MODEL_ID: "deepseek" },
     { TASK_SCOPE: "site_v1" },
-    { GITHUB_RUN_ATTEMPT: "2" },
+    { GITHUB_RUN_ATTEMPT: "4" },
   ]) await assert.rejects(verifyTaskAuthorization({ ...env, ...changed }, () => {
     throw new Error("Invalid confirmation must not reach the Worker");
   }));
@@ -94,4 +94,23 @@ test("signed task claims require a usable run ID and an authenticated HTTPS call
   ]) await assert.rejects(verifyTaskAuthorization({ ...env, ...changed }, fetchImpl));
   assert.equal(calls, 0);
   await assert.rejects(verifyTaskAuthorization(env, async () => new Response(null, { status: 503 })), /one-use/);
+});
+
+test("project recovery claims the same run and next attempt while legacy automation still rejects reruns", async () => {
+  const env = { TASK_RESULT_SECRET: secret, TASK_ID: taskId, MODEL_ID: modelId, PROMPT: prompt,
+    TASK_SCOPE: "project_add_modify_v1", GITHUB_RUN_ATTEMPT: "2", GITHUB_RUN_ID: "123",
+    COMMANDER_WORKER_URL: "https://commander.example/", PROJECT_GRANT: signature("project-confirmation-v1\n" +
+      JSON.stringify([taskId, modelId, prompt, "project_add_modify_v1"])) };
+  let body, endpoint;
+  const fetchImpl = async (url, init) => { endpoint = url.pathname; body = JSON.parse(init.body); return new Response(null, { status: 200 }); };
+  assert.equal(await verifyTaskAuthorization(env, fetchImpl), true);
+  assert.equal(endpoint, "/callbacks/project-authorize");
+  assert.equal(body.run_attempt, 2);
+  assert.equal(body.run_id, 123);
+  const auto = { ...env, PROJECT_GRANT: "", AUTOMATION_ID: automationId,
+    AUTO_GRANT: signature("project-automation-v1\n" + JSON.stringify([taskId, automationId, modelId, prompt, env.TASK_SCOPE])) };
+  assert.equal(await verifyTaskAuthorization(auto, fetchImpl), true);
+  assert.equal(endpoint, "/callbacks/project-authorize");
+  await assert.rejects(verifyTaskAuthorization({ ...auto, TASK_SCOPE: "site_v1" }, fetchImpl), /Incomplete/);
+  await assert.rejects(verifyTaskAuthorization(env, async () => new Response(null, { status: 409 })), /one-use/);
 });

@@ -1595,7 +1595,7 @@ test("an immediate project confirmation is claimed once across duplicate runs an
   assert.equal((await f.authorizeProject({ secret: "fixture-wrong-signature" })).status, 401);
   assert.equal((await f.authorizeProject({ taskId: "invalid" })).status, 400);
   assert.equal((await f.authorizeProject({ workflowRunId: runId + 1 })).status, 409);
-  assert.equal((await f.authorizeProject({ attempt: 2 })).status, 400);
+  assert.equal((await f.authorizeProject({ attempt: 2 })).status, 409);
   assert.equal((await f.authorizeProject()).status, 200);
   assert.equal(f.task().project_authorization_claimed, 1);
   assert.equal((await f.authorizeProject()).status, 409);
@@ -2672,6 +2672,11 @@ test("confirmed project automation persists its scope and signs a project-only o
     .digest("hex");
   assert.equal(inputs.auto_grant, expectedGrant);
   assert.equal((await f.authorizeAutomation({ automationId: created.automationId })).status, 200);
+  assert.equal(f.task().project_authorization_claimed, 1);
+  await f.completed("failure");
+  assert.equal((await f.authorizeProject({ attempt: 2 })).status, 200);
+  assert.equal(f.db.prepare("SELECT state FROM automations WHERE automation_id=?").get(created.automationId).state, "failed",
+    "recovering one occurrence must not reactivate future scheduled runs");
 });
 
 test("Telegram proposal requires one approval and waits until its scheduled time", async (t) => {
@@ -3214,4 +3219,29 @@ test("usage callbacks accept the expanded 48-call project budget but reject larg
   assert.equal((await f.reportUsage(calls)).status, 200);
   assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM model_usage").get().count, 48);
   assert.equal((await f.reportUsage([...calls, { ...calls[0], call_index: 49 }])).status, 400);
+});
+
+test("project recovery binds the next failed attempt to the same run and never grants duplicate or successful reruns", async (t) => {
+  const f = fixture(t);
+  f.store.enqueueTask(21_001, chatId, "新增项目功能", "deepseek", "project_add_modify_v1");
+  await f.store.schedule(); await f.tick();
+  assert.equal((await f.authorizeProject()).status, 200);
+  assert.equal((await f.authorizeProject({ attempt: 2 })).status, 409);
+  await f.completed("failure");
+  f.restart();
+  assert.equal((await f.authorizeProject({ workflowRunId: runId + 1, attempt: 2 })).status, 409);
+  assert.equal((await f.authorizeProject({ attempt: 3 })).status, 409);
+  const claimed = await Promise.all([f.authorizeProject({ attempt: 2 }), f.authorizeProject({ attempt: 2 })]);
+  assert.deepEqual(claimed.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(f.task().project_authorization_claimed, 2);
+  await f.completed("failure", { attempt: 2 });
+  assert.equal((await f.authorizeProject({ attempt: 3 })).status, 200);
+  assert.equal((await f.authorizeProject({ attempt: 4 })).status, 400);
+  assert.equal(f.dispatches.length, 1, "recovery cannot dispatch another task or model selection");
+  const completed = fixture(t);
+  completed.store.enqueueTask(21_002, chatId, "新增功能", "deepseek", "project_add_modify_v1");
+  await completed.store.schedule(); await completed.tick();
+  assert.equal((await completed.authorizeProject()).status, 200);
+  await completed.completed("success");
+  assert.equal((await completed.authorizeProject({ attempt: 2 })).status, 409);
 });

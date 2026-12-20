@@ -63,14 +63,24 @@ test("a project request produces a checked patch with working new backend code a
   })) }, ...groups.map((files) => ({ summary: "完成后端阶段",
     files: Object.fromEntries(files.map((name) => [name, sources[name]])),
   }))];
+  replies.splice(2, 0, new TypeError("fixture-stage-disconnect"));
+  let modelCalls = 0;
   t.mock.method(console, "log", () => {});
   t.mock.method(globalThis, "fetch", async () => {
+    modelCalls++;
     assert.ok(replies.length, "Unexpected model call");
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(replies.shift()) } }],
+    const next = replies.shift();
+    if (next instanceof Error) throw next;
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(next) } }],
       usage: { prompt_tokens: 100, completion_tokens: 200 } });
   });
-  await evolveProject({ projectDir: candidate, prompt: "新增完整后端与测试", modelId: "deepseek",
-    env: { DEEPSEEK_API_KEY: "fixture-model-credential" } });
+  const options = { projectDir: candidate, prompt: "新增完整后端与测试", modelId: "deepseek",
+    checkpointPath: path.join(root, "checkpoint.json"), baseCommit: "fixture-base", runId: "fixture-run",
+    env: { DEEPSEEK_API_KEY: "fixture-model-credential" } };
+  await assert.rejects(evolveProject(options), /fixture-stage-disconnect/);
+  assert.equal(fs.existsSync(path.join(candidate, "api/service.mjs")), false, "prepared stages remain unpublished");
+  await evolveProject({ ...options, runAttempt: 2 });
+  assert.equal(modelCalls, 5, "resume reuses the plan and first completed stage");
   assert.equal(replies.length, 0);
   assert.equal(fs.readFileSync(path.join(baseline, "src/app.mjs"), "utf8"), "export const version = 1;\n");
   assert.equal(fs.existsSync(path.join(baseline, "api/service.mjs")), false);

@@ -731,6 +731,9 @@ export class TaskStore {
       runId, taskId, automationId, runId,
     );
     if (!occurrence) return { status: 409, error: "Automation authorization was already used" };
+    if (task.scope === "project_add_modify_v1") this.sql.exec(
+      "UPDATE tasks SET project_authorization_claimed=1 WHERE task_id=?", taskId,
+    );
     if (!task.run_id) {
       const assigned = this.first(
         "UPDATE tasks SET run_id=?,dispatch_state='dispatched',dispatch_due_at=NULL " +
@@ -743,8 +746,18 @@ export class TaskStore {
   }
 
   authorizeProject({ taskId, runId, attempt }) {
-    if (!validTaskId(taskId) || !Number.isSafeInteger(runId) || runId <= 0 || attempt !== 1) {
+    if (!validTaskId(taskId) || !Number.isSafeInteger(runId) || runId <= 0 || !Number.isSafeInteger(attempt) || attempt < 1 || attempt > 3) {
       return { status: 400, error: "Invalid project run metadata" };
+    }
+    if (attempt > 1) {
+      const recovered = this.first(
+        "UPDATE tasks SET project_authorization_claimed=? WHERE task_id=? AND run_id=? " +
+        "AND scope='project_add_modify_v1' AND project_authorization_claimed=? " +
+        "AND EXISTS (SELECT 1 FROM runs WHERE runs.task_id=tasks.task_id AND runs.attempt=? " +
+        "AND runs.run_id=? AND runs.conclusion IN ('failure','timed_out')) RETURNING task_id",
+        attempt, taskId, runId, attempt - 1, attempt - 1, runId,
+      );
+      return recovered ? { ok: true } : { status: 409, error: "Only the next attempt of a failed project run may recover" };
     }
     // Claim and bind in one SQL statement: neither an overlapping callback nor
     // a Durable Object restart may execute a confirmation a second time.
@@ -1373,7 +1386,9 @@ export class TaskStore {
 
     const descriptions = { failure: "失败", cancelled: "已取消", timed_out: "超时" };
     return modelLine + "GitHub Actions " + (descriptions[run.conclusion] ?? run.conclusion) + "。\n" +
-      (run.summary?.startsWith("模型调用失败：") ? run.summary + "\n" : "") + "运行记录：" + runUrl;
+      (run.summary?.startsWith("模型调用失败：") ? run.summary + "\n" : "") +
+      (run.task_scope === "project_add_modify_v1" && ["failure", "timed_out"].includes(run.conclusion)
+        ? "若本次保存了阶段检查点，可在运行页面选择 Re-run failed jobs 续跑；沿用原模型与总预算，最多 3 次运行尝试。\n" : "") + "运行记录：" + runUrl;
   }
 
   async sendNotification(run) {

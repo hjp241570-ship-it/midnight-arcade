@@ -1,0 +1,47 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+
+export const hardProjectBudget = Object.freeze({ calls: 48, promptTokens: 5_000_000, completionTokens: 800_000 });
+export const planningBudget = Object.freeze({ calls: 2, promptTokens: 300_000, completionTokens: 16_384 });
+
+export function plannedBudget(count) {
+  if (!Number.isSafeInteger(count) || count < 1 || count > 23) throw new Error("Invalid checkpoint plan length.");
+  return {
+    calls: 2 * (count + 1),
+    promptTokens: Math.min(hardProjectBudget.promptTokens, planningBudget.promptTokens + 200_000 * count),
+    completionTokens: Math.min(hardProjectBudget.completionTokens,
+      Math.ceil((4096 + count * 16_384) * 2 / 25_000) * 25_000),
+  };
+}
+
+export function fingerprintProject(root, names) {
+  const hash = createHash("sha256");
+  for (const name of [...names].sort()) {
+    const bytes = fs.readFileSync(path.join(root, name));
+    hash.update(JSON.stringify([name, bytes.length]) + "\n");
+    hash.update(bytes);
+  }
+  return hash.digest("hex");
+}
+
+const maximumBytes = 32 * 1024 * 1024;
+export function readCheckpoint(file) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maximumBytes) throw new Error("Invalid project checkpoint file.");
+  let data;
+  try { data = JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch { throw new Error("Project checkpoint is incomplete or invalid JSON; refusing to restart paid generation."); }
+  if (data?.version !== 1) throw new Error("Unsupported project checkpoint version.");
+  return data;
+}
+
+export function writeCheckpoint(file, data) {
+  if (!file) return;
+  const text = JSON.stringify(data);
+  if (Buffer.byteLength(text) > maximumBytes) throw new Error("Project checkpoint is too large.");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = file + ".tmp";
+  fs.writeFileSync(temp, text, { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(temp, file);
+}

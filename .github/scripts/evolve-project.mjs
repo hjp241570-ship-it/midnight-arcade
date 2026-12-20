@@ -1,3 +1,4 @@
+import { hardProjectBudget, planningBudget, plannedBudget, fingerprintProject, readCheckpoint, writeCheckpoint } from "./project-checkpoint.mjs";
 import { withModelRetry } from "./model-retry.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,7 +7,7 @@ import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "./model-
 import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
 import { isProjectPath, projectFiles, projectTarget, validateProjectText } from "./project-policy.mjs";
 
-const defaultBudget = Object.freeze({ calls: 48, promptTokens: 750_000, completionTokens: 192_000 });
+const defaultBudget = hardProjectBudget;
 const streamLimits = Object.freeze({
   maxBodyBytes: 8 * 1024 * 1024,
   maxOutputTextBytes: 512 * 1024,
@@ -55,10 +56,39 @@ function checkLimit(value, label) {
   return value;
 }
 
-function makeBudget(limits, taskId, githubOutput) {
-  const configured = { ...defaultBudget, ...limits };
-  for (const key of Object.keys(defaultBudget)) checkLimit(configured[key], key);
-  return { limits: configured, taskId, githubOutput, calls: 0, input: 0, output: 0, inputReserve: 0, outputReserve: 0, plannedSteps: 0, completedSteps: 0, usage: [] };
+function configureBudget(budget, defaults) {
+  budget.limits = { ...defaults, ...budget.overrides };
+  for (const key of Object.keys(defaultBudget)) {
+    checkLimit(budget.limits[key], key);
+    if (budget.limits[key] > hardProjectBudget[key]) throw new Error("Project budget exceeds its hard ceiling.");
+  }
+}
+
+function makeBudget(limits, taskId, githubOutput, attempt) {
+  const budget = { overrides: limits ?? {}, taskId, githubOutput, attempt, calls: 0, input: 0, output: 0,
+    inputReserve: 0, outputReserve: 0, plannedSteps: 0, completedSteps: 0, usage: [], persist: () => {} };
+  configureBudget(budget, planningBudget);
+  return budget;
+}
+
+function restoreBudget(budget, saved) {
+  if (!saved || !Array.isArray(saved.usage) || saved.usage.length > 48 ||
+      JSON.stringify(saved.limits) !== JSON.stringify(budget.limits)) throw new Error("Checkpoint budget does not match the authorized plan.");
+  for (const [index, row] of saved.usage.entries()) {
+    if (row?.call_index !== index + 1 || !Number.isSafeInteger(row.attempt) || row.attempt < 1 || row.attempt >= budget.attempt ||
+        ![row.prompt_tokens, row.completion_tokens].every((n) => n === null || tokenCount(n) !== null) ||
+        tokenCount(row.reserved_prompt_tokens) === null || tokenCount(row.reserved_completion_tokens) === null ||
+        row.reserved_prompt_tokens > 300_000 || row.reserved_completion_tokens > 16_384) throw new Error("Invalid checkpoint usage ledger.");
+    budget.calls++;
+    budget.input += row.prompt_tokens ?? row.reserved_prompt_tokens;
+    budget.output += row.completion_tokens ?? row.reserved_completion_tokens;
+    if (row.prompt_tokens === null) budget.inputReserve += row.reserved_prompt_tokens;
+    if (row.completion_tokens === null) budget.outputReserve += row.reserved_completion_tokens;
+  }
+  budget.usage = saved.usage;
+  if (budget.calls > budget.limits.calls || budget.input > budget.limits.promptTokens || budget.output > budget.limits.completionTokens) {
+    throw new Error("Saved project budget has been exhausted; a rerun cannot reset its cost ceiling.");
+  }
 }
 
 function budgetError(budget, kind) {
@@ -87,9 +117,9 @@ function reportUsage(budget, modelId) {
     reserved_unknown_prompt_tokens: budget.inputReserve, reserved_unknown_completion_tokens: budget.outputReserve,
     planned_steps: budget.plannedSteps, completed_steps: budget.completedSteps,
     usage_unknown_calls: budget.usage.filter((row) => row.prompt_tokens === null || row.completion_tokens === null).length,
-    usage_calls: budget.usage,
+    usage_calls: budget.usage, run_attempt: budget.attempt,
   }));
-  if (budget.githubOutput) fs.appendFileSync(budget.githubOutput, "model_usage=" + JSON.stringify(budget.usage) + "\n");
+  if (budget.githubOutput) fs.appendFileSync(budget.githubOutput, "model_usage=" + JSON.stringify(budget.usage.filter((row) => row.attempt === budget.attempt)) + "\n");
 }
 
 async function requestJson(...args) {
@@ -114,6 +144,16 @@ async function requestJsonAttempt(config, budget, instructions, input, requested
     response_format: { type: "json_object" }, thinking: { type: "disabled" }, max_tokens: maxOutput, temperature: 0.2,
   };
   const callIndex = ++budget.calls;
+  const row = { call_index: callIndex, requested_model: config.model, response_model: null, outcome: "unknown",
+    http_status: null, prompt_tokens: null, prompt_cache_hit_tokens: null, prompt_cache_miss_tokens: null,
+    completion_tokens: null, reasoning_tokens: null, attempt: budget.attempt,
+    reserved_prompt_tokens: estimate, reserved_completion_tokens: maxOutput };
+  budget.usage.push(row);
+  budget.input += estimate; budget.inputReserve += estimate;
+  budget.output += maxOutput; budget.outputReserve += maxOutput;
+  // Reserve before sending a paid request. A process kill leaves a conservative
+  // ledger entry, so restoring the checkpoint cannot silently reset spending.
+  budget.persist();
   let received;
   try {
     const call = responses ? fetchResponsesCompletion : fetchModelCompletion;
@@ -127,7 +167,7 @@ async function requestJsonAttempt(config, budget, instructions, input, requested
       taskId: budget.taskId, callIndex, ...(responses ? { responseLimits: streamLimits } : {}),
       onUsage: (event) => {
         received = event;
-        budget.usage.push({
+        Object.assign(row, {
           call_index: event.call_index, requested_model: event.requested_model, response_model: event.response_model,
           outcome: event.outcome, http_status: event.http_status, prompt_tokens: event.prompt_tokens,
           prompt_cache_hit_tokens: event.prompt_cache_hit_tokens, prompt_cache_miss_tokens: event.prompt_cache_miss_tokens,
@@ -147,10 +187,9 @@ async function requestJsonAttempt(config, budget, instructions, input, requested
     return parsed;
   } finally {
     const knownInput = tokenCount(received?.prompt_tokens), knownOutput = tokenCount(received?.completion_tokens);
-    budget.input += knownInput ?? estimate;
-    budget.output += knownOutput ?? maxOutput;
-    if (knownInput === null) budget.inputReserve += estimate;
-    if (knownOutput === null) budget.outputReserve += maxOutput;
+    if (knownInput !== null) { budget.input += knownInput - estimate; budget.inputReserve -= estimate; }
+    if (knownOutput !== null) { budget.output += knownOutput - maxOutput; budget.outputReserve -= maxOutput; }
+    budget.persist();
     if (budget.input > budget.limits.promptTokens) throw budgetError(budget, "input");
     if (budget.output > budget.limits.completionTokens) throw budgetError(budget, "output");
   }
@@ -253,24 +292,20 @@ function applyStep(value, step, sources, projectDir, working, touched) {
 }
 
 export async function evolveProject({ projectDir, prompt, modelId, env = {}, taskId = null, githubOutput = null,
-  budgetLimits } = {}) {
+  budgetLimits, checkpointPath = null, runAttempt = 1, baseCommit = "", runId = "" } = {}) {
   const selected = normalizeChatModel(modelId);
   if (!selected) throw new Error("A supported SITE_MODEL_ID is required for a project task.");
-  const budget = makeBudget(budgetLimits, taskId, githubOutput);
+  if (!Number.isSafeInteger(runAttempt) || runAttempt < 1 || runAttempt > 3) throw new Error("Project recovery allows at most three workflow attempts.");
+  const budget = makeBudget(budgetLimits, taskId, githubOutput, runAttempt);
   const config = chatModelConfig(env, selected);
+  let plan = null, steps = [], results = [];
   try {
     if (!config.apiKey?.trim()) throw new Error("Selected model credentials are missing (" + config.secretName + ").");
     if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Project task prompt is empty.");
-    const names = projectFiles(projectDir);
-    const known = new Set(names);
-    const catalog = names.map((name) => ({ path: name, bytes: fs.statSync(checkedPath(projectDir, name).target).size }));
-    if (Buffer.byteLength(JSON.stringify(catalog)) > manifestLimit) throw new Error("Project manifest exceeded the context budget.");
-    const plan = await requestJson(config, budget, plannerInstructions, { request: prompt, source_files: catalog }, 4096);
-    const steps = validatePlan(plan, projectDir, known);
-    budget.plannedSteps = steps.length;
-    console.log("Project task planned " + steps.length + " sequential step(s).");
+    const names = projectFiles(projectDir), known = new Set(names);
+    const identity = { taskId, modelId: selected, providerModel: config.model, api: config.api, endpoint: String(chatModelEndpoint(config)), prompt, baseCommit, runId, fingerprint: fingerprintProject(projectDir, names) };
     const working = new Map(), originals = new Map(), touched = new Set(), completed = [];
-    for (const [index, step] of steps.entries()) {
+    const loadStep = (step) => {
       const sources = Object.create(null), references = Object.create(null);
       for (const name of step.files) sources[name] = loadSource(projectDir, name, working, originals);
       for (const name of step.read_files) {
@@ -280,17 +315,55 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
           references[name] = source;
         }
       }
+      return { sources, references };
+    };
+    if (checkpointPath && fs.existsSync(checkpointPath)) {
+      const saved = readCheckpoint(checkpointPath);
+      if (JSON.stringify(saved.identity) !== JSON.stringify(identity)) throw new Error("Project checkpoint belongs to another task, model, request, or source revision; start a new task.");
+      if (!Number.isSafeInteger(saved.attempt) || saved.attempt < 1 || saved.attempt !== runAttempt - 1) throw new Error("Checkpoint must come from an earlier attempt of the same run.");
+      if (saved.plan !== null) {
+        plan = saved.plan; steps = validatePlan(plan, projectDir, known);
+        configureBudget(budget, plannedBudget(steps.length));
+      }
+      if (!Array.isArray(saved.results) || saved.results.length > steps.length) throw new Error("Invalid checkpoint stage count.");
+      restoreBudget(budget, saved.budget);
+      for (const [index, result] of saved.results.entries()) {
+        const { sources } = loadStep(steps[index]);
+        applyStep(result, steps[index], sources, projectDir, working, touched);
+        completed.push(safeSummary(result.summary));
+      }
+      results = saved.results;
+      budget.plannedSteps = steps.length; budget.completedSteps = results.length;
+      console.log("Restored " + results.length + "/" + steps.length + " completed stages; retained " + budget.calls + " prior model calls.");
+    } else if (runAttempt > 1) {
+      throw new Error("A recovery checkpoint is required; refusing to restart paid generation from scratch.");
+    }
+    budget.persist = () => writeCheckpoint(checkpointPath, { version: 1, identity, attempt: runAttempt, plan, results,
+      budget: { limits: budget.limits, usage: budget.usage } });
+    budget.persist();
+    if (!plan) {
+      const catalog = names.map((name) => ({ path: name, bytes: fs.statSync(checkedPath(projectDir, name).target).size }));
+      if (Buffer.byteLength(JSON.stringify(catalog)) > manifestLimit) throw new Error("Project manifest exceeded the context budget.");
+      plan = await requestJson(config, budget, plannerInstructions, { request: prompt, source_files: catalog }, 4096);
+      steps = validatePlan(plan, projectDir, known);
+      budget.plannedSteps = steps.length;
+      configureBudget(budget, plannedBudget(steps.length));
+      budget.persist();
+    }
+    console.log("Project task planned " + steps.length + " sequential step(s). Budget: " + JSON.stringify(budget.limits));
+    for (let index = results.length; index < steps.length; index++) {
+      const step = steps[index], { sources, references } = loadStep(step);
       const input = { request: prompt, step: index + 1, total_steps: steps.length, instruction: step.instruction,
         completed_steps: completed, targets: step.files, source: sources, read_only: references };
       if (Buffer.byteLength(JSON.stringify(input)) > stepContextLimit) throw new Error("Project step context exceeded its byte budget.");
       const changes = await requestJson(config, budget, executorInstructions, input, 16384);
       applyStep(changes, step, sources, projectDir, working, touched);
       completed.push(safeSummary(changes.summary));
+      results.push({ summary: completed.at(-1), files: Object.fromEntries(step.files.map((name) => [name, working.get(name)])) });
       budget.completedSteps = completed.length;
+      budget.persist();
       console.log("Project step " + (index + 1) + "/" + steps.length + " prepared: " + step.files.join(", "));
     }
-    // Validate every destination and original before the first write. Model
-    // failures during any milestone leave the isolated snapshot unchanged.
     const writes = [...touched].map((name) => {
       const target = checkedPath(projectDir, name);
       const current = target.exists ? fs.readFileSync(target.target, "utf8") : null;
@@ -314,6 +387,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       projectDir: path.join(process.env.RUNNER_TEMP, "evolve-project"),
       prompt: process.env.SITE_PROMPT, modelId: process.env.SITE_MODEL_ID, env: process.env,
       taskId: process.env.SITE_TASK_ID || null, githubOutput: process.env.GITHUB_OUTPUT || null,
+      checkpointPath: path.join(process.env.RUNNER_TEMP, "project-checkpoint", "project-checkpoint.json"),
+      runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT || 1), runId: process.env.GITHUB_RUN_ID || "",
+      baseCommit: process.env.PROJECT_BASE_COMMIT || "",
     });
     if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "commit_msg=" + summary + "\n");
   } catch (error) {

@@ -22,7 +22,7 @@ async function claimWorkerAuthorization(env, endpoint, metadata, fetchImpl) {
   if (workerUrl.protocol !== "https:" || workerUrl.username || workerUrl.password) {
     throw new Error("COMMANDER_WORKER_URL must be HTTPS");
   }
-  const body = JSON.stringify({ ...metadata, run_id: runId, run_attempt: 1 });
+  const body = JSON.stringify({ ...metadata, run_id: runId, run_attempt: Number(env.GITHUB_RUN_ATTEMPT) });
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", env.TASK_RESULT_SECRET).update(timestamp + ".").update(body).digest("hex");
   const response = await fetchImpl(workerUrl, { method: "POST", headers: {
@@ -39,7 +39,7 @@ export async function verifyTaskAuthorization(env, fetchImpl = fetch) {
 
   if (PROJECT_GRANT) {
     if (TASK_SCOPE !== "project_add_modify_v1" || AUTOMATION_ID || AUTO_GRANT || !TASK_RESULT_SECRET ||
-        !taskIdPattern.test(TASK_ID ?? "") || !PROMPT || !MODEL_ID || GITHUB_RUN_ATTEMPT !== "1") {
+        !taskIdPattern.test(TASK_ID ?? "") || !PROMPT || !MODEL_ID || !/^[1-3]$/.test(GITHUB_RUN_ATTEMPT ?? "")) {
       throw new Error("Incomplete project confirmation authorization");
     }
     const payload = "project-confirmation-v1\n" +
@@ -53,7 +53,7 @@ export async function verifyTaskAuthorization(env, fetchImpl = fetch) {
     return false;
   }
   if (!TASK_RESULT_SECRET || !taskIdPattern.test(TASK_ID ?? "") || !taskIdPattern.test(AUTOMATION_ID ?? "") ||
-      !PROMPT || !MODEL_ID || GITHUB_RUN_ATTEMPT !== "1") {
+      !PROMPT || !MODEL_ID || (TASK_SCOPE === "project_add_modify_v1" ? !/^[1-3]$/.test(GITHUB_RUN_ATTEMPT ?? "") : GITHUB_RUN_ATTEMPT !== "1")) {
     throw new Error("Incomplete automation authorization metadata");
   }
   const grantPayload = TASK_SCOPE === "project_add_modify_v1"
@@ -61,6 +61,9 @@ export async function verifyTaskAuthorization(env, fetchImpl = fetch) {
     : "site-automation-v1\n" + JSON.stringify([TASK_ID, AUTOMATION_ID, MODEL_ID, PROMPT]);
   if (!signed(TASK_RESULT_SECRET, grantPayload, AUTO_GRANT)) throw new Error("Automation authorization signature is invalid");
 
+  if (TASK_SCOPE === "project_add_modify_v1" && GITHUB_RUN_ATTEMPT !== "1") {
+    return claimWorkerAuthorization(env, "/callbacks/project-authorize", { task_id: TASK_ID }, fetchImpl);
+  }
   return claimWorkerAuthorization(env, "/callbacks/automation-authorize", {
     task_id: TASK_ID, automation_id: AUTOMATION_ID,
   }, fetchImpl);
