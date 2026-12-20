@@ -31,3 +31,18 @@ test("failure summaries retain early errors, bound their size, and redact recogn
   assert.doesNotMatch(summary, /ghp_/);
   assert.ok(summary.length <= 12000);
 });
+
+test("hundreds of passing failure-handling tests cannot crowd out a late failing assertion", () => {
+  const passing = Array.from({ length: 600 }, (_, i) =>
+    `# Subtest: failed request ${i} handles Error: fixtures\nok ${i + 1} - failed request ${i} handles Error: fixtures\n  ---\n  type: test\n  ...\n`).join("");
+  const raw = "Tracked Node project tests failed (exit 1).\n" + passing +
+    "# Subtest: football scores only once\nnot ok 601 - football scores only once\n  ---\n" +
+    "  failureType: testCodeFailure\n  error: expected score 1, actual score 2\n  name: AssertionError\n" +
+    "  stack: tests/football-core.test.mjs:42:10\n  ...\n";
+  const summary = safeDiagnostics(raw);
+  assert.match(summary, /not ok 601/);
+  assert.match(summary, /expected score 1, actual score 2/);
+  assert.match(summary, /football-core\.test\.mjs:42/);
+  assert.doesNotMatch(summary, /failed request 0 handles/);
+  assert.ok(summary.length < 2000);
+});

@@ -13,8 +13,20 @@ export function safeDiagnostics(value) {
     .replace(/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|Bearer\s+\S+|https:\/\/api\.telegram\.org\/bot[^\s/]+)/gi, "[REDACTED]")
     .replace(/((?:api[_-]?key|password|secret|access[_-]?token)\s*[:=]\s*)["']?[^\s"',;}]{16,}/gi, "$1[REDACTED]");
   const lines = text.split(/\r?\n/), selected = new Set();
+  const tapFailures = lines.flatMap((line, index) => /^\s*not ok(?:\s|$)/.test(line) ? [index] : []);
+  // Passing TAP descriptions can themselves contain "failed", "Error", etc.
+  // Prefer actual failing records so they retain the diagnostic byte budget.
+  for (const index of tapFailures) {
+    for (let j = Math.max(0, index - 1); j < Math.min(lines.length, index + 100); j++) {
+      if (j > index && /^\s*(?:# Subtest:|(?:not )?ok\s+\d+(?:\s|$))/.test(lines[j])) break;
+      selected.add(j);
+      if (j > index && /^\s*\.\.\.\s*$/.test(lines[j])) break;
+    }
+  }
   for (let i = 0; i < lines.length; i++) {
-    if (/not ok|failureType:|error:|SyntaxError|AssertionError|Traceback|FAILED|Error:|validation failed/i.test(lines[i])) {
+    if (tapFailures.length) break;
+    if (/^\s*(?:# Subtest:|ok\s+\d+(?:\s|$))/.test(lines[i])) continue;
+    if (/failureType:|error:|SyntaxError|AssertionError|Traceback|\bFAILED\b|Error:|validation failed/i.test(lines[i])) {
       for (let j = Math.max(0, i - 2); j < Math.min(lines.length, i + 22); j++) selected.add(j);
     }
   }

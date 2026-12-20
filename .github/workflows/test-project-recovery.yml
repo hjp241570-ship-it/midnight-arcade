@@ -1,0 +1,80 @@
+name: Check project recovery
+run-name: Project recovery canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  recovery-canary:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore the checkpoint on the automatically resumed attempt
+        if: github.run_attempt != '1'
+        uses: actions/download-artifact@v8
+        with:
+          name: evolve-project-checkpoint-${{ github.run_attempt == 2 && '1' || '2' }}
+          path: ${{ runner.temp }}/project-recovery
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare or verify a deterministic recovery fixture without a model
+        env:
+          BASE_COMMIT: ${{ github.sha }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import assert from 'node:assert/strict';
+          import { plannedBudget, readCheckpoint, writeCheckpoint } from './.github/scripts/project-checkpoint.mjs';
+          const env = process.env;
+          const file = path.join(env.RUNNER_TEMP, 'project-recovery', 'project-checkpoint.json');
+          if (env.GITHUB_RUN_ATTEMPT === '1') {
+            writeCheckpoint(file, { version: 1, attempt: 1,
+              identity: { runId: env.GITHUB_RUN_ID, baseCommit: env.BASE_COMMIT },
+              plan: { steps: [{ files: ['js/recovery-fixture.mjs'] }] }, results: [],
+              lastFailure: { retryable: true, code: 'upstream_error' },
+              budget: { limits: plannedBudget(1), usage: [{ call_index: 1, attempt: 1,
+                prompt_tokens: null, completion_tokens: null,
+                reserved_prompt_tokens: 100, reserved_completion_tokens: 16384 }] } });
+            console.log('Prepared a temporary-model-failure checkpoint. No model was called.');
+          } else {
+            assert.ok(['2', '3'].includes(env.GITHUB_RUN_ATTEMPT));
+            const saved = readCheckpoint(file);
+            assert.equal(saved.attempt, Number(env.GITHUB_RUN_ATTEMPT) - 1);
+            assert.equal(saved.identity.runId, env.GITHUB_RUN_ID);
+            assert.equal(saved.identity.baseCommit, env.BASE_COMMIT);
+            assert.equal(saved.budget.usage.length, 1);
+            assert.equal(saved.budget.usage[0].reserved_completion_tokens, 16384);
+            if (env.GITHUB_RUN_ATTEMPT === '2') {
+              saved.attempt = 2;
+              writeCheckpoint(file, saved);
+              console.log('First automatic recovery preserved the checkpoint; injecting a second temporary failure.');
+            } else {
+              console.log('Automatic recovery canary passed: both recoveries resumed the original run, checkpoint and usage preserved; no model calls or publication.');
+            }
+          }
+          NODE
+      - uses: actions/upload-artifact@v7
+        if: github.run_attempt != '3'
+        with:
+          name: evolve-project-checkpoint-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/project-recovery/project-checkpoint.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Inject temporary failures on the first two attempts
+        if: github.run_attempt != '3'
+        run: |
+          echo 'Intentional recovery canary failure; the recovery workflow should resume this exact run.'
+          exit 1

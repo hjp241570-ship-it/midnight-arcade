@@ -34,7 +34,7 @@ function harness(t) {
   });
   const options = { projectDir, checkpointPath, githubOutput, prompt: "Add a route", modelId: "deepseek",
     taskId: "11111111-1111-4111-8111-111111111111", baseCommit: "baseline", runId: "123",
-    env: { DEEPSEEK_API_KEY: "fixture-private-key-never-persisted" } };
+    env: { DEEPSEEK_API_KEY: "fixture-private-key-never-persisted" }, retrySleep: async () => {} };
   return { root, source, calls, logs, checkpointPath, githubOutput, options,
     replies: (values) => { replies = values; },
     run: (attempt = 1, overrides = {}) => evolveProject({ ...options, runAttempt: attempt, ...overrides }) };
@@ -129,9 +129,16 @@ test("recoverable provider failures point to the saved stages instead of restart
   const failed = () => new ResponsesProtocolError("response_failed", providerFailure({ error: { code: "upstream_error" } }));
   f.replies([plan, first, failed(), failed()]);
   await assert.rejects(f.run(), (error) => {
-    assert.match(error.message, /Re-run failed jobs/);
-    assert.match(error.message, /无需重新提交整个任务/);
+    assert.match(error.message, /自动续跑/);
+    assert.match(error.message, /不会从头生成/);
+    assert.equal(error.modelRetryable, true);
     return true;
   });
   assert.equal(JSON.parse(fs.readFileSync(f.checkpointPath, "utf8")).results.length, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.checkpointPath, "utf8")).lastFailure,
+    { retryable: true, code: "upstream_error" });
+  f.replies([second]);
+  await f.run(2);
+  assert.equal(JSON.parse(fs.readFileSync(f.checkpointPath, "utf8")).lastFailure, null,
+    "a previous temporary failure cannot authorize recovery after a later unrelated error");
 });
