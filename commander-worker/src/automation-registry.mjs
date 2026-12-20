@@ -11,6 +11,17 @@ const tools = new Map([
       return prompt && prompt.length <= 1800 ? { prompt } : null;
     },
   })],
+  ["project_edit", Object.freeze({
+    id: "project_edit",
+    version: 1,
+    label: "完整项目修改",
+    executor: "github_workflow",
+    scope: "project_add_modify_v1",
+    normalizeConfig(value) {
+      const prompt = typeof value?.prompt === "string" ? value.prompt.trim() : "";
+      return prompt && prompt.length <= 3000 ? { prompt } : null;
+    },
+  })],
   ["url_health_check", Object.freeze({
     id: "url_health_check",
     version: 1,

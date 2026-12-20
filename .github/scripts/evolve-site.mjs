@@ -1,12 +1,13 @@
+import { withModelRetry } from "./model-retry.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { fetchModelCompletion, fetchResponsesCompletion } from "../../commander-worker/src/model-usage.mjs";
-import { ResponsesProtocolError } from "../../commander-worker/src/responses-client.mjs";
-import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "../../commander-worker/src/chat-models.mjs";
+import { fetchModelCompletion, fetchResponsesCompletion } from "./model-usage.mjs";
+import { ResponsesProtocolError } from "./responses-client.mjs";
+import { chatModelConfig, chatModelEndpoint, normalizeChatModel } from "./model-provider.mjs";
 
 const outputLimits = [8192, 16384];
 const maximumPlanRequests = 5;
@@ -543,7 +544,11 @@ function validateBatchPaths(plan, siteDir, allowedPaths) {
   }
 }
 
-async function requestPlan(modelConfig, instructions, prompt, maxTokens, budget) {
+async function requestPlan(...args) {
+  return withModelRetry(() => requestPlanAttempt(...args));
+}
+
+async function requestPlanAttempt(modelConfig, instructions, prompt, maxTokens, budget) {
   if (budget.calls >= budget.limits.calls) throw new ModelBudgetExceeded("API call");
   const estimatedPromptTokens = Math.ceil(Buffer.byteLength(instructions + "\n" + prompt, "utf8") / 2);
   if (budget.promptTokens + budget.reservedPromptTokens + estimatedPromptTokens > budget.limits.promptTokens) {
@@ -928,6 +933,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     fs.appendFileSync(process.env.GITHUB_OUTPUT, "commit_msg=" + summary + "\n");
   } catch (error) {
     console.error("Website change failed:", error.message);
+    if (process.env.GITHUB_OUTPUT && error.modelFailureCode) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, "failure_reason=" + error.message + "\n");
+    }
     process.exitCode = 1;
   }
 }

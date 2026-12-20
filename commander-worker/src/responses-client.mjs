@@ -19,12 +19,31 @@ const protocolCodes = new Set([
 ]);
 
 export class ResponsesProtocolError extends Error {
-  constructor(code) {
+  constructor(code, failure = null) {
     const safe = protocolCodes.has(code) ? code : "invalid_response";
     super(safe);
     this.name = "ResponsesProtocolError";
     this.code = safe;
+    this.failure = failure;
   }
+}
+
+export function providerFailure(value) {
+  const raw = value?.error ?? value?.response?.error ?? value;
+  const code = typeof raw?.code === "string" ? raw.code : typeof raw?.type === "string" ? raw.type : "";
+  const categories = {
+    server_error: ["模型服务内部错误", true], internal_error: ["模型服务内部错误", true],
+    upstream_error: ["模型网关或上游服务失败", true], overloaded: ["模型服务繁忙", true],
+    rate_limit_exceeded: ["模型请求被限流", true], rate_limit_error: ["模型请求被限流", true],
+    insufficient_quota: ["模型账户额度不足", false], billing_error: ["模型账户计费异常", false],
+    invalid_api_key: ["模型凭据无效", false], authentication_error: ["模型认证失败", false],
+    permission_denied: ["模型访问权限不足", false], model_not_found: ["所选模型不可用", false],
+    context_length_exceeded: ["请求超过模型上下文上限", false],
+    content_policy_violation: ["模型内容策略拒绝请求", false],
+  };
+  const key = Object.hasOwn(categories, code) ? code : "unknown_provider_error";
+  const [hint, retryable] = categories[key] ?? ["模型流返回失败事件（上游未提供可识别错误码）", true];
+  return { code: key, hint, retryable };
 }
 
 function object(value) {
@@ -63,7 +82,7 @@ function outputText(response, fallback, refused, maximumTextBytes) {
 function normalized(response, fallback = "", refused = false, maximumTextBytes = defaultLimits.maxOutputTextBytes) {
   if (!object(response)) throw new ResponsesProtocolError("invalid_response");
   if (response.status === "failed" || response.status === "cancelled" || response.error) {
-    throw new ResponsesProtocolError("response_failed");
+    throw new ResponsesProtocolError("response_failed", providerFailure(response));
   }
   let finishReason;
   let content = "";
@@ -165,7 +184,7 @@ export async function readResponsesCompletion(response, signal, diagnostics) {
       diagnostics.metrics.first_event_ms ??= elapsed(startedAt);
       diagnostics.metrics.last_event_category = eventCategory(type || "");
     }
-    if (type === "error" || type === "response.failed") throw new ResponsesProtocolError("response_failed");
+    if (type === "error" || type === "response.failed") throw new ResponsesProtocolError("response_failed", providerFailure(event));
     if (type === "response.refusal.delta" || type === "response.refusal.done") refused = true;
     if (type === "response.output_text.delta") {
       if (typeof event.delta !== "string") throw new ResponsesProtocolError("invalid_response");

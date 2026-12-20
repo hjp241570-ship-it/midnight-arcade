@@ -161,6 +161,14 @@ function handleAutomationAuthorize(payload, env) {
   return forward(env, "/automation-authorize", { taskId, automationId, runId, attempt });
 }
 
+function handleProjectAuthorize(payload, env) {
+  const { task_id: taskId, run_id: runId, run_attempt: attempt } = payload;
+  if (!validTaskId(taskId) || !isPositiveId(runId) || !isPositiveId(attempt)) {
+    return error(400, "Invalid project authorization");
+  }
+  return forward(env, "/project-authorize", { taskId, runId, attempt });
+}
+
 function isPositiveOrZero(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
@@ -208,7 +216,7 @@ export default {
   async fetch(request, env, ctx) {
     const path = new URL(request.url).pathname;
     const bridge = ["/bridge/images/claim", "/bridge/images/heartbeat", "/bridge/images/result"].includes(path);
-    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/model-usage", "/callbacks/automation-authorize",
+    if (!bridge && !["/telegram", "/callbacks/task-result", "/callbacks/model-usage", "/callbacks/automation-authorize", "/callbacks/project-authorize",
       "/callbacks/review-ready", "/callbacks/github"].includes(path)) {
       return error(404, "Not found");
     }
@@ -232,7 +240,7 @@ export default {
         request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET,
       )) return error(401, "Unauthorized");
     } else if (path === "/callbacks/task-result" || path === "/callbacks/model-usage" ||
-        path === "/callbacks/automation-authorize" ||
+        path === "/callbacks/automation-authorize" || path === "/callbacks/project-authorize" ||
         path === "/callbacks/review-ready") {
       secret = env.TASK_RESULT_SECRET;
       if (!secret) return error(503, "Task callback unavailable");
@@ -272,6 +280,7 @@ export default {
     if (path === "/callbacks/task-result") return handleTaskResult(payload, env);
     if (path === "/callbacks/model-usage") return handleModelUsage(payload, env);
     if (path === "/callbacks/automation-authorize") return handleAutomationAuthorize(payload, env);
+    if (path === "/callbacks/project-authorize") return handleProjectAuthorize(payload, env);
     if (path === "/callbacks/review-ready") return forward(env, "/review-ready", payload);
     return handleGitHub(request, payload, env);
   },

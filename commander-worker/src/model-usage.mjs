@@ -92,6 +92,7 @@ export async function fetchModelCompletion(source, requestedModel, url, init, co
 export async function fetchResponsesCompletion(source, requestedModel, url, init, context = {}) {
   const started = performance.now();
   let response;
+  let failure = null;
   let data;
   let outcome = "network_error";
   const metrics = {
@@ -124,6 +125,7 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
     return { response, data };
   } catch (error) {
     if (error instanceof ResponsesProtocolError) {
+      failure = error.failure;
       outcome = error.code === "stream_idle_timeout" ? "idle_timeout" : "protocol_error";
     }
     if (error?.name === "TimeoutError") outcome = "timeout";
@@ -144,6 +146,7 @@ export async function fetchResponsesCompletion(source, requestedModel, url, init
       reasoning_tokens: count(usage?.completion_tokens_details?.reasoning_tokens),
       finish_reason: finishReason, truncated: finishReason === null ? null : finishReason === "length",
       ...metrics,
+      ...(failure ? { upstream_error_code: failure.code, upstream_retryable: failure.retryable } : {}),
     };
     if (source === "telegram") console.log(event);
     else console.log(JSON.stringify(event));

@@ -175,10 +175,10 @@ test("任务预算耗尽时不发起下一阶段调用且不留下半成品", as
   assert.doesNotMatch(f.read("index.html"), /shadow-tailor/);
 });
 
-test("不完整 SSE 流直接失败且不自动重试", async (t) => {
-  const f = fixture(t, [incompleteStream()]);
+test("不完整 SSE 流最多重试一次，仍失败时不留下半成品", async (t) => {
+  const f = fixture(t, [incompleteStream(), incompleteStream()]);
   await assert.rejects(f.run(newGamePrompt()), /stream_truncated/);
-  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests.length, 2);
   assert.equal(f.exists(target), false);
 });
 
@@ -187,4 +187,15 @@ test("没有路径的新游戏请求必须安全失败，不能让模型随意�
   await assert.rejects(f.run("新增一款大型游戏，不指定文件名。"), /must select a new page/);
   assert.equal(f.requests.length, 1);
   assert.equal(f.exists("games/guessed.html"), false);
+});
+
+test("阶段二临时上游失败只重试当前阶段，保留阶段一成果", async (t) => {
+  const replies = fourStagePlans();
+  replies.splice(1, 0, new Response('data: {"type":"error","error":{"code":"server_error","message":"fixture-private-diagnostic"}}\n\n',
+    { headers: { "Content-Type": "text/event-stream" } }));
+  const f = fixture(t, replies);
+  await f.run(newGamePrompt());
+  assert.equal(f.requests.length, 5);
+  assert.equal(f.requests[1].input[0].content, f.requests[2].input[0].content);
+  assert.match(f.read(target), /STAGE_ONE STAGE_TWO STAGE_THREE/);
 });

@@ -28,12 +28,29 @@ function nextAutomationTime(currentAt, frequency, weekdays) {
   return null;
 }
 
-async function signAutomationGrant(secret, taskId, automationId, modelId, prompt) {
+async function signAutomationGrant(secret, taskId, automationId, modelId, prompt, scope = "site_v1") {
   if (typeof secret !== "string" || !secret || typeof prompt !== "string") return null;
   try {
     const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
       { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const payload = "site-automation-v1\n" + JSON.stringify([taskId, automationId, modelId, prompt]);
+    if (!["site_v1", "project_add_modify_v1"].includes(scope)) return null;
+    const payload = scope === "project_add_modify_v1"
+      ? "project-automation-v1\n" + JSON.stringify([taskId, automationId, modelId, prompt, scope])
+      : "site-automation-v1\n" + JSON.stringify([taskId, automationId, modelId, prompt]);
+    const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload)));
+    return [...signature].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
+  }
+}
+
+async function signProjectConfirmation(secret, taskId, modelId, prompt) {
+  if (typeof secret !== "string" || !secret || typeof prompt !== "string") return null;
+  try {
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const payload = "project-confirmation-v1\n" +
+      JSON.stringify([taskId, modelId, prompt, "project_add_modify_v1"]);
     const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload)));
     return [...signature].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   } catch {
@@ -75,6 +92,13 @@ export class TaskStore {
     }
     if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some(({ name }) => name === "automation_id")) {
       this.sql.exec("ALTER TABLE tasks ADD COLUMN automation_id TEXT");
+    }
+    if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some(({ name }) => name === "scope")) {
+      // Existing confirmations never gain new permissions during a rollout.
+      this.sql.exec("ALTER TABLE tasks ADD COLUMN scope TEXT NOT NULL DEFAULT 'site_v1'");
+    }
+    if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some(({ name }) => name === "project_authorization_claimed")) {
+      this.sql.exec("ALTER TABLE tasks ADD COLUMN project_authorization_claimed INTEGER NOT NULL DEFAULT 0");
     }
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS runs (" +
@@ -236,7 +260,7 @@ export class TaskStore {
 
   taskList(chatId) {
     const tasks = this.sql.exec(
-      "SELECT task_id, '网站' AS kind, " +
+      "SELECT task_id, CASE WHEN tasks.scope='project_add_modify_v1' THEN '项目' ELSE '网站' END AS kind, " +
       "CASE WHEN reviews.task_id IS NOT NULL THEN 'review:' || reviews.state " +
       "ELSE tasks.dispatch_state END AS state, tasks.model_id, tasks.created_at " +
       "FROM tasks LEFT JOIN site_reviews AS reviews USING(task_id) WHERE tasks.chat_id = ? " +
@@ -291,7 +315,8 @@ export class TaskStore {
           : review.state === "cancelled" ? "审核已取消" : review.state === "expired" ? "审核已过期" : "等待发布回执"))
         : (run?.conclusion ?? "等待回执");
       return [
-        "网站任务 " + task.task_id,
+        (task.scope === "project_add_modify_v1" ? "项目任务 " : "网站任务 ") + task.task_id,
+        "权限：" + (task.scope === "project_add_modify_v1" ? "全仓新增/修改，不删除" : "静态站点"),
         "模型：" + model,
         "阶段：" + status,
         "运行结果：" + result,
@@ -423,7 +448,7 @@ export class TaskStore {
       "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active') " +
       "ON CONFLICT DO NOTHING RETURNING automation_id",
       id, chatId, proposal.id, updateId, now, proposal.summary, record.toolId, record.tool.version, JSON.stringify(record.config),
-      record.toolId === "site_edit" ? record.config.prompt : "", modelId, record.input.firstAt, record.input.frequency,
+      ["site_edit", "project_edit"].includes(record.toolId) ? record.config.prompt : "", modelId, record.input.firstAt, record.input.frequency,
       JSON.stringify(record.input.weekdays), record.input.maxRuns, record.input.firstAt,
     );
     if (!inserted) return null;
@@ -436,9 +461,10 @@ export class TaskStore {
   automationRecord(proposal, modelId, now) {
     const input = proposal?.input;
     const toolId = proposal?.toolId === "site_automation" ? "site_edit"
+      : proposal?.toolId === "project_automation" ? "project_edit"
       : proposal?.toolId === "url_monitor_automation" ? "url_health_check" : null;
     const tool = getAutomationTool(toolId);
-    const config = normalizeAutomationConfig(toolId, toolId === "site_edit"
+    const config = normalizeAutomationConfig(toolId, ["site_edit", "project_edit"].includes(toolId)
       ? { prompt: input?.prompt } : { urls: input?.urls });
     const weekdaysValid = input?.frequency === "weekly"
       ? Array.isArray(input.weekdays) && input.weekdays.length >= 1 && input.weekdays.length <= 7 &&
@@ -474,7 +500,7 @@ export class TaskStore {
       const confirmationUpdateId = index === 0 ? updateId
         : -this.first("INSERT INTO automation_sequences DEFAULT VALUES RETURNING sequence_id").sequence_id;
       params.push(ids[index], chatId, crypto.randomUUID(), confirmationUpdateId, now, item.summary,
-        toolId, tool.version, JSON.stringify(config), toolId === "site_edit" ? config.prompt : "", modelId,
+        toolId, tool.version, JSON.stringify(config), ["site_edit", "project_edit"].includes(toolId) ? config.prompt : "", modelId,
         input.firstAt, input.frequency, JSON.stringify(input.weekdays), input.maxRuns, input.firstAt);
     }
     const row = "(" + Array.from({ length: 16 }, () => "?").join(",") + ",'active')";
@@ -579,7 +605,7 @@ export class TaskStore {
     let taskId = null, executionId = null;
     if (tool.executor === "github_workflow") {
       const update = this.first("INSERT INTO automation_sequences DEFAULT VALUES RETURNING sequence_id");
-      const task = this.enqueueTask(-update.sequence_id, automation.chat_id, config.prompt, automation.model_id);
+      const task = this.enqueueTask(-update.sequence_id, automation.chat_id, config.prompt, automation.model_id, tool.scope ?? "site_v1");
       if (!task) return null;
       taskId = task.task_id;
       this.sql.exec("UPDATE tasks SET automation_id=? WHERE task_id=?", automation.automation_id, taskId);
@@ -716,6 +742,25 @@ export class TaskStore {
     return { ok: true };
   }
 
+  authorizeProject({ taskId, runId, attempt }) {
+    if (!validTaskId(taskId) || !Number.isSafeInteger(runId) || runId <= 0 || attempt !== 1) {
+      return { status: 400, error: "Invalid project run metadata" };
+    }
+    // Claim and bind in one SQL statement: neither an overlapping callback nor
+    // a Durable Object restart may execute a confirmation a second time.
+    const claimed = this.first(
+      "UPDATE tasks SET project_authorization_claimed=1,run_id=?,dispatch_state='dispatched',dispatch_due_at=NULL " +
+      "WHERE task_id=? AND scope='project_add_modify_v1' AND automation_id IS NULL " +
+      "AND project_authorization_claimed=0 AND dispatch_state IN ('checking','unknown','dispatched') " +
+      "AND (run_id IS NULL OR run_id=?) " +
+      "AND NOT EXISTS (SELECT 1 FROM tasks other WHERE other.run_id=? AND other.task_id<>?) " +
+      "AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.task_id=tasks.task_id AND conclusion IS NOT NULL) " +
+      "RETURNING task_id",
+      runId, taskId, runId, runId, taskId,
+    );
+    return claimed ? { ok: true } : { status: 409, error: "Project confirmation is not available for this run" };
+  }
+
   async sendReminder(reminder) {
     const claimed = this.first(
       "UPDATE reminders SET state='sending',next_at=NULL,tries=tries+1 " +
@@ -767,6 +812,10 @@ export class TaskStore {
         const result = this.storage.transactionSync(() => this.authorizeAutomation(data));
         return Response.json(result, { status: result.status ?? 200 });
       }
+      case "/project-authorize": {
+        const result = this.storage.transactionSync(() => this.authorizeProject(data));
+        return Response.json(result, { status: result.status ?? 200 });
+      }
       case "/review-ready": {
         const result = this.storage.transactionSync(() => this.recordReviewReady(data));
         if (result.error) return Response.json({ ok: false, error: result.error }, { status: result.status });
@@ -808,13 +857,14 @@ export class TaskStore {
     }
   }
 
-  enqueueTask(updateId, chatId, prompt, modelId) {
+  enqueueTask(updateId, chatId, prompt, modelId, scope = "site_v1") {
     const selectedModel = normalizeChatModel(modelId);
     if (!selectedModel) throw new TypeError("A supported model must be selected for every site task");
+    if (!["site_v1", "project_add_modify_v1"].includes(scope)) throw new TypeError("Unsupported project permissions");
     return this.first(
-      "INSERT INTO tasks (task_id, chat_id, update_id, created_at, prompt, model_id, dispatch_state, dispatch_due_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING RETURNING task_id",
-      crypto.randomUUID(), chatId, updateId, Date.now(), prompt, selectedModel, Date.now(),
+      "INSERT INTO tasks (task_id, chat_id, update_id, created_at, prompt, model_id, scope, dispatch_state, dispatch_due_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?) ON CONFLICT(update_id) DO NOTHING RETURNING task_id",
+      crypto.randomUUID(), chatId, updateId, Date.now(), prompt, selectedModel, scope, Date.now(),
     );
   }
 
@@ -1178,9 +1228,13 @@ export class TaskStore {
     // Reserve the dispatch before any asynchronous crypto work so a second alarm
     // can only reconcile this task; it can never issue another workflow_dispatch.
     const automationGrant = task.automation_id
-      ? await signAutomationGrant(this.env.TASK_RESULT_SECRET, task.task_id, task.automation_id, modelId, task.prompt)
+      ? await signAutomationGrant(this.env.TASK_RESULT_SECRET, task.task_id, task.automation_id, modelId, task.prompt, task.scope)
       : null;
-    if (task.automation_id && !automationGrant) {
+    const projectGrant = task.scope === "project_add_modify_v1" && !task.automation_id
+      ? await signProjectConfirmation(this.env.TASK_RESULT_SECRET, task.task_id, modelId, task.prompt)
+      : null;
+    if ((task.automation_id && !automationGrant) ||
+        (task.scope === "project_add_modify_v1" && !task.automation_id && !projectGrant)) {
       this.storage.transactionSync(() => {
         this.sql.exec(
           "UPDATE tasks SET dispatch_state='failed',prompt=NULL,dispatch_due_at=NULL " +
@@ -1203,6 +1257,8 @@ export class TaskStore {
         method: "POST",
         body: JSON.stringify({ ref: "main", inputs: {
           prompt: task.prompt, task_id: task.task_id, model_id: modelId,
+          ...(task.scope === "project_add_modify_v1" ? { scope: task.scope } : {}),
+          ...(projectGrant ? { project_grant: projectGrant } : {}),
           ...(task.automation_id ? { automation_id: task.automation_id, auto_grant: automationGrant } : {}),
         } }),
       });
@@ -1304,6 +1360,10 @@ export class TaskStore {
     if (run.conclusion === "success") {
       if (run.changed === 0) return modelLine + "本次无改动。\n运行记录：" + runUrl;
       if (run.changed === 1) {
+        if (run.task_scope === "project_add_modify_v1") {
+          return modelLine + "项目代码已通过检查并推送。若本次修改了 Worker，其部署也已通过；静态站点部署可能仍在 Cloudflare Pages 构建中。\n" +
+            (run.summary || "摘要暂不可用") + "\n提交：" + run.commit_sha.slice(0, 12) + "\n运行记录：" + runUrl;
+        }
         return modelLine + "代码已推送，通常约 20–30 秒生效。\n" +
           (run.summary || "摘要暂不可用") + "\n站点：" + this.env.SITE_URL +
           "\n提交：" + run.commit_sha.slice(0, 12) + "\n运行记录：" + runUrl;
@@ -1312,7 +1372,8 @@ export class TaskStore {
     }
 
     const descriptions = { failure: "失败", cancelled: "已取消", timed_out: "超时" };
-    return modelLine + "GitHub Actions " + (descriptions[run.conclusion] ?? run.conclusion) + "。\n运行记录：" + runUrl;
+    return modelLine + "GitHub Actions " + (descriptions[run.conclusion] ?? run.conclusion) + "。\n" +
+      (run.summary?.startsWith("模型调用失败：") ? run.summary + "\n" : "") + "运行记录：" + runUrl;
   }
 
   async sendNotification(run) {
@@ -1373,7 +1434,7 @@ export class TaskStore {
       }
       if (automationOccurrence?.executionId) await this.executeWorkerAutomation(automationOccurrence);
       const run = this.first(
-        "SELECT runs.*, tasks.chat_id, tasks.model_id AS task_model_id, a.automation_id, " +
+        "SELECT runs.*, tasks.chat_id, tasks.model_id AS task_model_id, tasks.scope AS task_scope, a.automation_id, " +
         "a.summary AS automation_summary, ar.run_number AS automation_run_number, a.max_runs AS automation_max_runs, " +
         "a.next_at AS automation_next_at, a.state AS automation_state " +
         "FROM runs JOIN tasks USING(task_id) LEFT JOIN automations a ON a.automation_id=tasks.automation_id " +

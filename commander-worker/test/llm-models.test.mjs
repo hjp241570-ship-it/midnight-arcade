@@ -43,6 +43,16 @@ test("tool proposal validation keeps legacy site drafts and bounds reminder time
   assert.equal(valid("2027-01-18T12:00:01Z"), null);
 });
 
+test("project proposal validation accepts a larger explicit project request without widening legacy tools", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const raw = { tool: "project_edit", summary: "新增后端功能", input: { prompt: "需".repeat(3000) } };
+  assert.equal(normalizeToolProposal(raw, now).toolId, "project_edit");
+  assert.equal(normalizeToolProposal({ ...raw, input: { prompt: "需".repeat(3001) } }, now), null);
+  assert.equal(normalizeToolProposal({ ...raw, input: { ...raw.input, scope: "unreviewed" } }, now), null);
+  assert.equal(normalizeToolProposal({ ...raw, tool: "site_edit" }, now), null,
+    "the legacy website tool retains its original prompt limit");
+});
+
 test("model endpoint selection rejects unsafe bases before any request", () => {
   for (const base of ["http://example.invalid/v1", "https://user:password@example.invalid/v1", "https://example.invalid/v1?key=secret", "https://example.invalid/v1#secret"]) {
     assert.throws(() => chatModelEndpoint(chatModelConfig({ ...env, JARVIS_BASE_URL: base }, "sol")));
@@ -125,24 +135,28 @@ test("a reminder draft is serialized back to the model as timezone-qualified ISO
   assert.doesNotMatch(finalInput, /dueAt/);
 });
 
-test("a site automation draft keeps its Beijing time when serialized for refinement", async (t) => {
+test("site and project automation drafts retain their tool and Beijing schedule during refinement", async (t) => {
   let payload;
   t.mock.method(globalThis, "fetch", async (_url, init) => {
     payload = JSON.parse(init.body);
     return completed();
   });
   t.mock.method(console, "log", () => {});
-  await draftReply(env, "把首次时间改晚一小时", [], {
-    toolId: "site_automation", summary: "每日更新",
-    input: {
-      prompt: "更新活动页文案",
-      firstAt: Date.parse("2026-12-20T09:00:00+08:00"),
-      frequency: "daily", weekdays: [], maxRuns: 7,
-    },
-  }, 102, "sol");
-  const finalInput = payload.input.at(-1).content;
-  assert.match(finalInput, /"first_at":"2026-12-20T09:00:00\.000\+08:00"/);
-  assert.match(finalInput, /"max_runs":7/);
+  for (const toolId of ["site_automation", "project_automation"]) {
+    await draftReply(env, "把首次时间改晚一小时", [], {
+      toolId, summary: "每日更新",
+      input: {
+        prompt: "更新活动页文案",
+        firstAt: Date.parse("2026-12-20T09:00:00+08:00"),
+        frequency: "daily", weekdays: [], maxRuns: 7,
+      },
+    }, 102, "sol");
+    const previous = JSON.parse(payload.input.at(-1).content).previousDraft;
+    assert.equal(previous.tool, toolId);
+    assert.equal(previous.input.prompt, "更新活动页文案");
+    assert.equal(previous.input.first_at, "2026-12-20T09:00:00.000+08:00");
+    assert.equal(previous.input.max_runs, 7);
+  }
 });
 
 test("a URL monitor draft keeps its URLs and Beijing schedule when serialized for refinement", async (t) => {

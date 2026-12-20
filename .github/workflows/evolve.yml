@@ -31,12 +31,24 @@ on:
           - astra
           - astra63
           - deepseek
+      scope:
+        description: Authorized code scope (project allows add/modify, never delete)
+        required: true
+        type: choice
+        default: site_v1
+        options:
+          - site_v1
+          - project_add_modify_v1
       automation_id:
         description: Worker-issued automation authorization ID (optional)
         required: false
         type: string
       auto_grant:
         description: HMAC authorization for bounded automatic publishing
+        required: false
+        type: string
+      project_grant:
+        description: Worker-signed authorization for a confirmed project edit
         required: false
         type: string
 
@@ -60,7 +72,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test .github/scripts/evolve-site.test.mjs .github/scripts/new-game.test.mjs commander-worker/test/task-store.test.mjs commander-worker/test/responses-client.test.mjs
+      - run: node --test .github/scripts/model-retry.test.mjs .github/scripts/evolve-site.test.mjs .github/scripts/new-game.test.mjs .github/scripts/evolve-project.test.mjs .github/scripts/project-policy.test.mjs .github/scripts/project-integration.test.mjs .github/scripts/run-project-tests.test.mjs .github/scripts/verify-task-authorization.test.mjs commander-worker/test/task-store.test.mjs commander-worker/test/url-health.test.mjs
       - run: python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
       - run: python3 .github/scripts/validate-site.py . .
 
@@ -72,6 +84,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      failure_reason: ${{ steps.ai.outputs.failure_reason }}
       base: ${{ steps.snapshot.outputs.base }}
       changed: ${{ steps.patch.outputs.changed }}
       review: ${{ steps.patch.outputs.review }}
@@ -87,6 +100,11 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Verify Worker automation authorization
         id: automation-gate
         if: github.event_name == 'workflow_dispatch'
@@ -97,53 +115,23 @@ jobs:
           TASK_ID: ${{ inputs.task_id }}
           AUTOMATION_ID: ${{ inputs.automation_id }}
           AUTO_GRANT: ${{ inputs.auto_grant }}
+          PROJECT_GRANT: ${{ inputs.project_grant }}
           PROMPT: ${{ inputs.prompt }}
           MODEL_ID: ${{ inputs.model_id }}
-        run: |
-          node --input-type=module - <<'NODE'
-          import { createHmac, timingSafeEqual } from "node:crypto";
-          import { appendFileSync } from "node:fs";
-          const { TASK_RESULT_SECRET, TASK_ID, AUTOMATION_ID, AUTO_GRANT, PROMPT, MODEL_ID } = process.env;
-          if (!AUTOMATION_ID && !AUTO_GRANT) {
-            appendFileSync(process.env.GITHUB_OUTPUT, "authorized=false\n");
-            process.exit(0);
-          }
-          if (!TASK_RESULT_SECRET ||
-              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(TASK_ID) ||
-              !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(AUTOMATION_ID) ||
-              !/^[a-f0-9]{64}$/.test(AUTO_GRANT) || !PROMPT || !MODEL_ID) {
-            throw new Error("Incomplete automation authorization metadata");
-          }
-          process.stdout.write("::add-mask::" + AUTO_GRANT + "\n");
-          if (process.env.GITHUB_RUN_ATTEMPT !== "1") {
-            throw new Error("Automated workflow reruns are not authorized");
-          }
-          const payload = "site-automation-v1\n" + JSON.stringify([TASK_ID, AUTOMATION_ID, MODEL_ID, PROMPT]);
-          const expected = createHmac("sha256", TASK_RESULT_SECRET).update(payload).digest();
-          const supplied = Buffer.from(AUTO_GRANT, "hex");
-          if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-            throw new Error("Automation authorization signature is invalid");
-          }
-          const workerUrl = new URL("/callbacks/automation-authorize", COMMANDER_WORKER_URL);
-          if (workerUrl.protocol !== "https:" || workerUrl.username || workerUrl.password) {
-            throw new Error("COMMANDER_WORKER_URL must be HTTPS");
-          }
-          const body = JSON.stringify({ task_id: TASK_ID, automation_id: AUTOMATION_ID,
-            run_id: Number(process.env.GITHUB_RUN_ID), run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT) });
-          const timestamp = String(Math.floor(Date.now() / 1000));
-          const signature = createHmac("sha256", TASK_RESULT_SECRET).update(timestamp + ".").update(body).digest("hex");
-          const response = await fetch(workerUrl, { method: "POST",
-            headers: { "Content-Type": "application/json", "X-Task-Timestamp": timestamp,
-              "X-Task-Signature": "sha256=" + signature }, body, redirect: "error",
-            signal: AbortSignal.timeout(8000) });
-          if (!response.ok) throw new Error("Worker rejected one-time automation authorization (HTTP " + response.status + ")");
-          appendFileSync(process.env.GITHUB_OUTPUT, "authorized=true\n");
-          NODE
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+        run: node .github/scripts/verify-task-authorization.mjs
 
-      - name: Prepare an isolated site copy
+      - name: Prepare an isolated source copy
         id: snapshot
         shell: bash
+        env:
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
         run: |
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            node .github/scripts/project-policy.mjs snapshot "$GITHUB_WORKSPACE" "$RUNNER_TEMP/evolve-project"
+            printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           site="$RUNNER_TEMP/evolve-site"
           rm -rf "$site"
           mkdir -p "$site"
@@ -154,11 +142,6 @@ jobs:
           done
           printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
       - name: Run the selected model to evolve site
         id: ai
         shell: bash
@@ -166,6 +149,7 @@ jobs:
           SITE_MODEL_ID: ${{ inputs.model_id }}
           SITE_TASK_ID: ${{ inputs.task_id }}
           SITE_AUTOMATION_ID: ${{ inputs.automation_id }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
           DEEPSEEK_API_KEY: ${{ inputs.model_id == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
           JARVIS_API_KEY: ${{ inputs.model_id != 'deepseek' && secrets.JARVIS_API_KEY || '' }}
           JARVIS_BASE_URL: ${{ vars.JARVIS_BASE_URL }}
@@ -179,14 +163,38 @@ jobs:
             exit 1
           fi
 
-          node .github/scripts/evolve-site.mjs
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            node .github/scripts/evolve-project.mjs
+          else
+            node .github/scripts/evolve-site.mjs
+          fi
 
       - name: Validate links, syntax, and create patch
         id: patch
         shell: bash
         env:
           AUTO_AUTHORIZED: ${{ steps.automation-gate.outputs.authorized }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
         run: |
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            export GIT_INDEX_FILE="$RUNNER_TEMP/evolve-index"
+            node .github/scripts/project-policy.mjs stage "$GITHUB_WORKSPACE" "$RUNNER_TEMP/evolve-project"
+            node .github/scripts/project-policy.mjs check-syntax
+            git diff --cached --binary --no-renames > "$RUNNER_TEMP/site.patch"
+            [[ -s "$RUNNER_TEMP/site.patch" ]] && changed=true || changed=false
+            echo "changed=$changed" >> "$GITHUB_OUTPUT"
+            # Project tasks were explicitly confirmed in Telegram. They use
+            # their own secretless validation job, never the site-only review flow.
+            echo 'review=false' >> "$GITHUB_OUTPUT"
+            marker="PROJECT_FILES_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+            {
+              printf 'files<<%s\n' "$marker"
+              git diff --cached --name-only
+              printf '%s\n' "$marker"
+            } >> "$GITHUB_OUTPUT"
+            echo 'preview=Full project add/modify patch; inspect the checked artifact for details.' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           site="$RUNNER_TEMP/evolve-site"
 
           python3 .github/scripts/validate-site.py "$GITHUB_WORKSPACE" "$site"
@@ -276,10 +284,40 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  validate-project:
+    name: Test project changes without model or deployment secrets
+    needs: generate
+    if: inputs.scope == 'project_add_modify_v1' && needs.generate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.generate.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.generate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/project-patch
+      - name: Apply project patch and run existing project checks
+        shell: bash
+        run: |
+          git apply --index --whitespace=nowarn "$RUNNER_TEMP/project-patch/site.patch"
+          node .github/scripts/project-policy.mjs check-index
+          node .github/scripts/project-policy.mjs check-syntax
+          node .github/scripts/run-project-tests.mjs
+          python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
+          python3 .github/scripts/validate-site.py . .
+
   review:
     name: Request Telegram patch review
-    needs: generate
-    if: needs.generate.outputs.changed == 'true' && needs.generate.outputs.review == 'true'
+    needs: [generate, validate-project]
+    if: ${{ !cancelled() && needs.generate.result == 'success' && (needs.validate-project.result == 'success' || needs.validate-project.result == 'skipped') && needs.generate.outputs.changed == 'true' && needs.generate.outputs.review == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -337,14 +375,16 @@ jobs:
 
   publish:
     name: Commit and push site changes
-    needs: [generate, review]
+    needs: [generate, review, validate-project]
     if: >-
       ${{ !cancelled() && needs.generate.result == 'success' &&
-        needs.generate.outputs.changed == 'true' && needs.generate.outputs.review != 'true' }}
+        needs.generate.outputs.changed == 'true' && needs.generate.outputs.review != 'true' &&
+        (needs.validate-project.result == 'success' || needs.validate-project.result == 'skipped') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       contents: write
+      actions: write
     outputs:
       commit_sha: ${{ steps.push.outputs.commit_sha }}
     steps:
@@ -362,7 +402,17 @@ jobs:
         shell: bash
         env:
           BASE_COMMIT: ${{ needs.generate.outputs.base }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
         run: |
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            if [[ "$(git rev-parse HEAD)" != "$BASE_COMMIT" ]]; then
+              echo 'main changed while the project was being edited; regenerate against the new revision.' >&2
+              exit 1
+            fi
+            git apply --index --whitespace=nowarn "$RUNNER_TEMP/evolve-patch/site.patch"
+            node .github/scripts/project-policy.mjs check-index
+            exit 0
+          fi
           if ! git diff --quiet "$BASE_COMMIT" HEAD -- index.html games css js; then
             echo 'The site changed while AI was editing. Submit the request again on the updated site.' >&2
             exit 1
@@ -375,12 +425,17 @@ jobs:
         shell: bash
         env:
           COMMIT_MSG: ${{ needs.generate.outputs.commit_msg }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
         run: |
           msg="${COMMIT_MSG:-Auto evolve site}"
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m "$msg"
           if ! git push origin HEAD:refs/heads/main; then
+            if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+              echo 'main changed; project tasks do not rebase or publish untested combinations.' >&2
+              exit 1
+            fi
             git fetch origin main
             if ! git merge-base --is-ancestor HEAD origin/main; then
               parent="$(git rev-parse HEAD^)"
@@ -396,6 +451,33 @@ jobs:
             fi
           fi
           printf 'commit_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Worker after a project code push
+        if: inputs.scope == 'project_add_modify_v1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --name-only HEAD^ HEAD -- commander-worker | grep -q .; then
+            commit_sha="$(git rev-parse HEAD)"
+            previous_run="$(gh run list --workflow deploy-commander.yml --branch main --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+            gh workflow run deploy-commander.yml --ref main
+            deploy_run=''
+            for attempt in {1..30}; do
+              runs="$(gh run list --workflow deploy-commander.yml --branch main --limit 10 --json databaseId,event,headSha)"
+              candidate="$(node -e 'const rows=JSON.parse(process.argv[1]); const sha=process.argv[2]; const row=rows.find(x=>x.event==="workflow_dispatch"&&x.headSha===sha); if(row) process.stdout.write(String(row.databaseId));' "$runs" "$commit_sha")"
+              if [[ -n "$candidate" && "$candidate" != "$previous_run" ]]; then
+                deploy_run="$candidate"
+                break
+              fi
+              sleep 2
+            done
+            if [[ -z "$deploy_run" ]]; then
+              echo 'Worker deployment run was not created.' >&2
+              exit 1
+            fi
+            gh run watch "$deploy_run" --interval 5 --exit-status
+          fi
 
   report-usage:
     name: Report model token usage to the Worker
@@ -526,4 +608,35 @@ jobs:
             console.warn("Task result delivery was transiently unavailable; retrying once.");
             await setTimeout(Math.max(0, delay));
           }
+          NODE
+
+  report-model-failure:
+    name: Report a safe model failure reason
+    needs: generate
+    if: ${{ always() && inputs.task_id != '' && needs.generate.result == 'failure' && needs.generate.outputs.failure_reason != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send signed failure details to Worker
+        env:
+          COMMANDER_WORKER_URL: ${{ vars.COMMANDER_WORKER_URL }}
+          TASK_RESULT_SECRET: ${{ secrets.TASK_RESULT_SECRET }}
+          TASK_ID: ${{ inputs.task_id }}
+          FAILURE_REASON: ${{ needs.generate.outputs.failure_reason }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { createHmac } from "node:crypto";
+          const { TASK_ID, FAILURE_REASON, TASK_RESULT_SECRET, COMMANDER_WORKER_URL,
+            GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
+          if (!TASK_RESULT_SECRET || !FAILURE_REASON.startsWith("模型调用失败：")) throw new Error("Invalid failure report");
+          const url = new URL("/callbacks/task-result", COMMANDER_WORKER_URL);
+          if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid callback URL");
+          const body = JSON.stringify({ task_id: TASK_ID, run_id: Number(GITHUB_RUN_ID),
+            run_attempt: Number(GITHUB_RUN_ATTEMPT), changed: false, commit_sha: null, summary: FAILURE_REASON.slice(0, 500) });
+          const timestamp = String(Math.floor(Date.now() / 1000));
+          const signature = createHmac("sha256", TASK_RESULT_SECRET).update(timestamp + ".").update(body).digest("hex");
+          const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json",
+            "X-Task-Timestamp": timestamp, "X-Task-Signature": "sha256=" + signature },
+            body, redirect: "error", signal: AbortSignal.timeout(8000) });
+          if (!response.ok) throw new Error("Worker rejected failure report (HTTP " + response.status + ")");
           NODE

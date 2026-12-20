@@ -5,11 +5,15 @@ on:
     paths:
       - 'commander-worker/**'
       - '.github/workflows/deploy-commander.yml'
+      - '.github/scripts/run-project-tests*.mjs'
+      - '.github/scripts/project-policy*.mjs'
   push:
     branches: [main]
     paths:
       - 'commander-worker/**'
       - '.github/workflows/deploy-commander.yml'
+      - '.github/scripts/run-project-tests*.mjs'
+      - '.github/scripts/project-policy*.mjs'
   workflow_dispatch:
 
 permissions:
@@ -20,24 +24,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  commander:
-    name: Test and deploy Commander Worker
+  test:
+    name: Test Commander Worker without deployment credentials
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref == 'refs/heads/main' && 'main' || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test commander-worker/test/task-store.test.mjs commander-worker/test/url-health.test.mjs
-      - name: Deploy with Wrangler
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: cloudflare/wrangler-action@v4
+      - run: node .github/scripts/run-project-tests.mjs
+
+  deploy:
+    name: Deploy Commander Worker
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: '4.169.0'
-          command: deploy --config commander-worker/wrangler.jsonc --keep-vars
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate protected Wrangler deployment settings
+        run: node .github/scripts/project-policy.mjs check-wrangler HEAD^ HEAD
+      - name: Install Worker dependencies without lifecycle scripts
+        shell: bash
+        run: |
+          if [[ -f commander-worker/package.json ]]; then
+            if [[ ! -f commander-worker/package-lock.json ]]; then
+              echo 'A Worker package-lock.json is required before dependency installation.' >&2
+              exit 1
+            fi
+            npm ci --ignore-scripts --prefix commander-worker
+          fi
+      - name: Install pinned Wrangler CLI
+        run: npm install --global wrangler@4.169.0
+      - name: Deploy with Wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy --config commander-worker/wrangler.jsonc --keep-vars

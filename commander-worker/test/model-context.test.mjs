@@ -14,7 +14,7 @@ function fixture(t, env = {}) {
     "CREATE TABLE automations (automation_id TEXT,chat_id INTEGER,summary TEXT,tool_id TEXT,state TEXT,model_id TEXT," +
       "first_at INTEGER,next_at INTEGER,frequency TEXT,weekdays TEXT,run_count INTEGER,max_runs INTEGER,last_error TEXT,last_result TEXT,created_at INTEGER)",
     "CREATE TABLE reminders (reminder_id TEXT,chat_id INTEGER,message TEXT,remind_at INTEGER,state TEXT)",
-    "CREATE TABLE tasks (task_id TEXT,chat_id INTEGER,created_at INTEGER,dispatch_state TEXT,model_id TEXT)",
+    "CREATE TABLE tasks (task_id TEXT,chat_id INTEGER,created_at INTEGER,dispatch_state TEXT,model_id TEXT,scope TEXT DEFAULT 'site_v1')",
     "CREATE TABLE runs (task_id TEXT,attempt INTEGER,conclusion TEXT,changed INTEGER,summary TEXT,notify_state TEXT)",
     "CREATE TABLE site_reviews (task_id TEXT,chat_id INTEGER,state TEXT,publish_conclusion TEXT,changed INTEGER,summary TEXT,publish_summary TEXT,notify_state TEXT)",
     "CREATE TABLE image_tasks (task_id TEXT,chat_id INTEGER,created_at INTEGER,state TEXT,phase TEXT,mode TEXT)",
@@ -91,9 +91,9 @@ test("model context selects latest website outcome and keeps review and delivery
 });
 
 test("model context exposes configuration booleans without credentials or stored remote errors", (t) => {
-  const env = { GITHUB_OWNER: "owner", GITHUB_REPO: "repo", GITHUB_DISPATCH_TOKEN: "gh-super-secret-value",
-    TASK_RESULT_SECRET: "result-super-secret-value", TELEGRAM_BOT_TOKEN: "telegram-super-secret-value",
-    LOCAL_IMAGE_SECRET: "image-super-secret-value", JARVIS_API_KEY: "model-super-secret-value",
+  const env = { GITHUB_OWNER: "owner", GITHUB_REPO: "repo", GITHUB_DISPATCH_TOKEN: "fixture-model-context-placeholder",
+    TASK_RESULT_SECRET: "fixture-model-context-placeholder", TELEGRAM_BOT_TOKEN: "fixture-model-context-placeholder",
+    LOCAL_IMAGE_SECRET: "fixture-model-context-placeholder", JARVIS_API_KEY: "fixture-model-context-placeholder",
     SITE_URL: "https://site.example.org/private-path" };
   const f = fixture(t, env);
   f.automation(1, 1, { summary: "检查 " + env.GITHUB_DISPATCH_TOKEN, last_error: "RAW PRIVATE EXCEPTION",
@@ -103,7 +103,8 @@ test("model context exposes configuration booleans without credentials or stored
   f.insert("tasks", { task_id: uuid(3), chat_id: 1, created_at: now, dispatch_state: "failed", model_id: "sol" });
   f.insert("runs", { task_id: uuid(3), attempt: 1, conclusion: "failure", summary: "RAW PRIVATE EXCEPTION", notify_state: "sent" });
   const context = buildModelContext(f.store, 1, "sol");
-  assert.deepEqual(context.configured, { siteEdit: true, siteAutomation: true, urlMonitor: true, localImage: true });
+  assert.deepEqual(context.configured, { siteEdit: true, siteAutomation: true, projectEdit: true,
+    projectAutomation: true, urlMonitor: true, localImage: true });
   assert.equal(context.siteUrl, "https://site.example.org/");
   assert.equal(context.automations.active[0].hasError, true);
   const serialized = JSON.stringify(context);
@@ -175,7 +176,8 @@ test("model context rejects private or credential-bearing site URLs and does not
     assert.equal(buildModelContext(f.store, 1, "sol").siteUrl, null);
   }
   const context = buildModelContext(f.store, 1, "astra63");
-  assert.deepEqual(context.configured, { siteEdit: false, siteAutomation: false, urlMonitor: false, localImage: false });
+  assert.deepEqual(context.configured, { siteEdit: false, siteAutomation: false, projectEdit: false,
+    projectAutomation: false, urlMonitor: false, localImage: false });
   assert.deepEqual(context.selectedModel, { id: "astra63", label: "gpt-6.3-astra" });
   assert.equal(context.timeZone, "Asia/Shanghai");
   assert.ok(Number.isFinite(Date.parse(context.capturedAt)));

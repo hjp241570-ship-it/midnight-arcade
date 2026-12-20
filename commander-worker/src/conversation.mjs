@@ -482,9 +482,14 @@ export class Conversation {
     if (!claimed || chat.epoch !== job.epoch) return;
 
     const proposal = chat.proposal?.id === job.proposal_id && chat.revision === job.revision ? chat.proposal : null;
-    const visibleReply = proposal?.toolId === "automation_batch" && job.reply.length > 500
-      ? job.reply.slice(0, 499) + "…" : job.reply;
-    const text = proposal ? visibleReply + "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : job.reply;
+    // Preserve the entire confirmed instruction and scope. Only shorten the
+    // conversational preface when a large project draft approaches Telegram's limit.
+    const proposalBody = proposal ? "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : "";
+    const replyBudget = Math.max(0, 4096 - proposalBody.length);
+    const visibleReply = job.reply.length > replyBudget
+      ? job.reply.slice(0, Math.max(0, replyBudget - 1)).replace(/[\uD800-\uDBFF]$/, "") + (replyBudget ? "…" : "")
+      : job.reply;
+    const text = visibleReply + proposalBody;
     const delivery = await sendTelegram(this.store.env, job.chat_id, text, proposal?.id, proposal?.toolId);
     if (delivery.status === 429 && job.state === "ready" && delivery.retryAfterMs <= 60_000 &&
         this.chat(job.chat_id).epoch === job.epoch) {

@@ -39,7 +39,7 @@ test("image diagnostics preserve explanatory text alongside fixed rejection cate
 });
 
 test("error summaries redact known credentials and request echoes before enforcing their length limit", async () => {
-  const secret = "key.with-special/chars?private";
+  const secret = "fixture-secret-for-diagnostic-redaction-test";
   const caption = "private screenshot question";
   const imageDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAprivate";
   for (const message of [

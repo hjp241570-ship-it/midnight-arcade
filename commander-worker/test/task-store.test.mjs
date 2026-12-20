@@ -254,6 +254,16 @@ function fixture(t, options = {}) {
       "X-Task-Timestamp": timestamp, "X-Task-Signature": "sha256=" + signature,
     });
   }
+  function authorizeProject({ taskId = task().task_id, workflowRunId = runId,
+    attempt = 1, secret = env.TASK_RESULT_SECRET } = {}) {
+    const payload = { task_id: taskId, run_id: workflowRunId, run_attempt: attempt };
+    const timestamp = String(Math.floor(now / 1000));
+    const signature = createHmac("sha256", secret).update(timestamp + ".")
+      .update(JSON.stringify(payload)).digest("hex");
+    return request("/callbacks/project-authorize", payload, {
+      "X-Task-Timestamp": timestamp, "X-Task-Signature": "sha256=" + signature,
+    });
+  }
   function completed(conclusion, { attempt = 1, secret = env.GITHUB_WEBHOOK_SECRET, repo,
     workflowPath = ".github/workflows/evolve.yml", resultRunId = runId, title } = {}) {
     const payload = {
@@ -335,7 +345,7 @@ function fixture(t, options = {}) {
   }
 
   return {
-    db, task, run, chat, seedTask, sendText, sendMedia, callback, report, reportUsage, authorizeAutomation, completed, reviewReady, tick,
+    db, task, run, chat, seedTask, sendText, sendMedia, callback, report, reportUsage, authorizeAutomation, authorizeProject, completed, reviewReady, tick,
     get store() { return store; },
     dispatches, dispatchPaths, lookups, messages, modelRequests, healthRequests, mediaRequests, mediaDownloads,
     edits, photos, progressEdits, bridge, imageResult,
@@ -1501,6 +1511,126 @@ test("confirm consumes a presented proposal once across duplicate updates and re
   assert.equal(f.db.prepare("SELECT COUNT(*) AS total FROM tasks").get().total, 1);
 });
 
+test("full-project changes remain unqueued until explicit confirmation and dispatch with project scope", async (t) => {
+  const projectPrompt = "为 Worker 新增任务查询接口和配套测试，保留现有功能。";
+  const proposal = { tool: "project_edit", summary: "新增 Worker 查询接口", input: { prompt: projectPrompt } };
+  const f = fixture(t, { model: () => modelReply("项目修改草案已整理，确认后执行。", proposal) });
+  await f.sendText("在 Worker 里新增一个任务查询接口和测试", 20_001);
+  await f.tick();
+  await f.tick();
+  const draft = JSON.parse(f.chat().proposal);
+  assert.equal(draft.toolId, "project_edit");
+  assert.equal(f.task(), undefined);
+  assert.equal(f.dispatches.length, 0);
+  assert.equal(f.messages.at(-1).reply_markup.inline_keyboard[0][0].text, "✅ 确认修改整个项目");
+
+  await f.callback("confirm", draft, 20_002);
+  await f.finishEffects();
+  assert.equal(f.chat().proposal, null);
+  assert.equal(f.task().scope, "project_add_modify_v1");
+  assert.equal(f.dispatches.length, 0, "the project task waits for the Durable Object alarm");
+  await f.tick();
+  assert.equal(f.dispatches.length, 1);
+  const inputs = f.dispatches[0].inputs;
+  assert.deepEqual({ prompt: inputs.prompt, task_id: inputs.task_id, model_id: inputs.model_id, scope: inputs.scope }, {
+    prompt: projectPrompt, task_id: f.task().task_id, model_id: "deepseek", scope: "project_add_modify_v1",
+  });
+  assert.match(inputs.project_grant, /^[a-f0-9]{64}$/);
+  const expectedProjectGrant = createHmac("sha256", "fixture-result-signature")
+    .update("project-confirmation-v1\n")
+    .update(JSON.stringify([f.task().task_id, "deepseek", projectPrompt, "project_add_modify_v1"]))
+    .digest("hex");
+  assert.equal(inputs.project_grant, expectedProjectGrant);
+  assert.equal(inputs.auto_grant, undefined);
+  await f.report(true);
+  await f.completed("success");
+  await f.tick();
+  assert.match(f.messages.at(-1).text, /项目代码已通过检查并推送/);
+  assert.match(f.messages.at(-1).text, /若本次修改了 Worker，其部署也已通过/);
+});
+
+test("maximum-length project proposals fit Telegram without truncating the confirmed instruction or scope", async (t) => {
+  for (const tool of ["project_edit", "project_automation"]) {
+    await t.test(tool, async (t) => {
+      const prompt = "项目需求".repeat(749) + "完整尾部";
+      assert.equal(prompt.length, 3000);
+      const raw = tool === "project_edit"
+        ? { tool, summary: "项目".repeat(80), input: { prompt } }
+        : { ...automationProposal(1_800_000_000_000), tool, summary: "项目".repeat(80),
+          input: { ...automationProposal(1_800_000_000_000).input, prompt } };
+      const f = fixture(t, {
+        model: () => modelReply("说明".repeat(750), raw),
+        telegram: () => f.messages.at(-1).text.length > 4096
+          ? Response.json({ ok: false }, { status: 400 })
+          : Response.json({ ok: true, result: { message_id: f.messages.length } }),
+      });
+      await f.sendText("按完整项目需求安排", 20_011);
+      await f.tick();
+      await f.tick();
+      const pending = JSON.parse(f.chat().proposal);
+      assert.ok(pending.messageId);
+      const visible = f.messages.at(-1).text;
+      assert.ok(visible.length <= 4096);
+      assert.ok(visible.includes(prompt), "the entire instruction must remain visible before confirmation");
+      assert.match(visible, /禁止删除文件[\s\S]*AGENTS\.md 保持只读/);
+      await f.callback("confirm", pending, 20_012);
+      if (tool === "project_edit") {
+        assert.equal(f.task().scope, "project_add_modify_v1");
+        assert.equal(f.task().prompt, prompt);
+      } else {
+        const plan = f.db.prepare("SELECT tool_id,tool_config FROM automations").get();
+        assert.equal(plan.tool_id, "project_edit");
+        assert.equal(JSON.parse(plan.tool_config).prompt, prompt);
+      }
+    });
+  }
+});
+
+test("an immediate project confirmation is claimed once across duplicate runs and restarts", async (t) => {
+  const f = fixture(t);
+  f.store.enqueueTask(20_021, chatId, "新增项目功能", "deepseek", "project_add_modify_v1");
+  await f.store.schedule();
+  assert.equal((await f.authorizeProject()).status, 409, "a task must be dispatched before a run may claim it");
+  await f.tick();
+  assert.equal((await f.authorizeProject({ secret: "fixture-wrong-signature" })).status, 401);
+  assert.equal((await f.authorizeProject({ taskId: "invalid" })).status, 400);
+  assert.equal((await f.authorizeProject({ workflowRunId: runId + 1 })).status, 409);
+  assert.equal((await f.authorizeProject({ attempt: 2 })).status, 400);
+  assert.equal((await f.authorizeProject()).status, 200);
+  assert.equal(f.task().project_authorization_claimed, 1);
+  assert.equal((await f.authorizeProject()).status, 409);
+  f.restart();
+  assert.equal((await f.authorizeProject({ workflowRunId: runId + 1 })).status, 409);
+  assert.equal((await f.authorizeProject()).status, 409);
+  assert.equal(f.dispatches.length, 1);
+});
+
+test("project authorization can bind the run before the workflow dispatch response arrives", async (t) => {
+  const f = fixture(t, { dispatch: async () => {
+    assert.equal(f.task().dispatch_state, "checking");
+    assert.equal((await f.authorizeProject()).status, 200);
+    return Response.json({ workflow_run_id: runId });
+  } });
+  f.store.enqueueTask(20_031, chatId, "新增项目功能", "deepseek", "project_add_modify_v1");
+  await f.store.schedule();
+  await f.tick();
+  assert.equal(f.task().dispatch_state, "dispatched");
+  assert.equal(f.task().run_id, runId);
+  assert.equal(f.task().project_authorization_claimed, 1);
+  assert.equal((await f.authorizeProject()).status, 409);
+});
+
+test("project authorization never claims legacy site tasks or scheduled project tasks", async (t) => {
+  const f = fixture(t);
+  await f.seedTask();
+  await f.tick();
+  assert.equal((await f.authorizeProject()).status, 409);
+  f.db.prepare("UPDATE tasks SET scope='project_add_modify_v1',automation_id=? WHERE task_id=?")
+    .run(crypto.randomUUID(), f.task().task_id);
+  assert.equal((await f.authorizeProject()).status, 409);
+  assert.equal(f.task().project_authorization_claimed, 0);
+});
+
 test("cancel clears the proposal and a later push cannot execute it", async (t) => {
   const f = fixture(t, { model: () => modelReply("这里是草案。", racingDraft) });
   await f.sendText("赛车暗黑风");
@@ -2434,6 +2564,9 @@ test("automation schema upgrades existing task rows without dropping them", (t) 
   const columns = f.db.prepare("PRAGMA table_info(tasks)").all().map(({ name }) => name);
   assert.ok(columns.includes("model_id"));
   assert.ok(columns.includes("automation_id"));
+  assert.ok(columns.includes("scope"));
+  assert.ok(columns.includes("project_authorization_claimed"));
+  assert.equal(f.db.prepare("SELECT scope FROM tasks WHERE task_id=?").get(legacyTaskId).scope, "site_v1");
   assert.equal(f.db.prepare("SELECT task_id,prompt FROM tasks WHERE task_id=?").get(legacyTaskId).prompt, "旧任务");
 });
 
@@ -2507,6 +2640,38 @@ test("confirmed site automation dispatches once, consumes a one-use grant, and r
   assert.equal(f.db.prepare("SELECT state FROM automations").get().state, "completed");
   assert.match(f.messages.at(-1).text, /定时自动化：每日维护活动文案 · 第 1\/1 次/);
   assert.match(f.messages.at(-1).text, /代码已推送/);
+});
+
+test("confirmed project automation persists its scope and signs a project-only one-use grant", async (t) => {
+  const now = 1_800_000_000_000;
+  const firstAt = new Date(now + 10 * 60_000 + 8 * 60 * 60 * 1000).toISOString().slice(0, 19) + "+08:00";
+  const raw = {
+    tool: "project_automation", summary: "每周扩展 Worker", input: {
+      prompt: "每次给 commander-worker 新增一项查询能力并补测试，不删除文件。",
+      first_at: firstAt, frequency: "once", weekdays: [], max_runs: 1,
+    },
+  };
+  const normalized = normalizeToolProposal(raw, now);
+  assert.equal(normalized.toolId, "project_automation");
+  const f = fixture(t);
+  const proposal = { ...normalized, id: crypto.randomUUID(), toolVersion: 1, modelId: "astra" };
+  const created = f.store.createAutomation(20_101, chatId, proposal);
+  assert.ok(created);
+  assert.throws(() => f.store.enqueueTask(20_102, chatId, "invalid scope", "astra", "unreviewed"), /Unsupported project permissions/);
+  await f.store.schedule();
+  await f.tick();
+  const task = f.task();
+  assert.equal(task.scope, "project_add_modify_v1");
+  const inputs = f.dispatches[0].inputs;
+  assert.equal(inputs.scope, "project_add_modify_v1");
+  assert.equal(inputs.model_id, "astra");
+  assert.equal(inputs.automation_id, created.automationId);
+  const expectedGrant = createHmac("sha256", "fixture-result-signature")
+    .update("project-automation-v1\n")
+    .update(JSON.stringify([task.task_id, created.automationId, "astra", raw.input.prompt, "project_add_modify_v1"]))
+    .digest("hex");
+  assert.equal(inputs.auto_grant, expectedGrant);
+  assert.equal((await f.authorizeAutomation({ automationId: created.automationId })).status, 200);
 });
 
 test("Telegram proposal requires one approval and waits until its scheduled time", async (t) => {
@@ -2925,6 +3090,77 @@ test("automation batch presents all plans and saves them atomically with one con
     "one proposal cannot be consumed twice");
 });
 
+test("one batch confirmation preserves project, legacy site, and URL monitor scopes across restart", async (t) => {
+  const now = 1_800_000_000_000;
+  const batch = automationBatchProposal(now);
+  const monitor = batch.items[0];
+  batch.items[0] = { tool: "project_automation", summary: "扩展 Worker 接口", input: {
+    ...batch.items[1].input, prompt: "新增 Worker 查询接口和测试，不删除文件。", first_at: monitor.input.first_at,
+  } };
+  batch.items.push({ ...monitor, input: { ...monitor.input,
+    first_at: new Date(now + 30 * 60_000 + 8 * 60 * 60 * 1000).toISOString().slice(0, 19) + "+08:00" } });
+  let assignedRunId = runId;
+  const f = fixture(t, { model: () => modelReply("请核对三种任务的范围与时间。", batch),
+    dispatch: () => Response.json({ workflow_run_id: assignedRunId++ }) });
+  await f.sendText("把这三项任务按计划保存", 4_311);
+  await f.tick();
+  await f.tick();
+  const pending = JSON.parse(f.chat().proposal);
+  assert.equal(pending.toolId, "automation_batch");
+  assert.match(f.messages.at(-1).text, /完整项目修改[\s\S]*网站修改[\s\S]*只读网址巡检/);
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 0);
+  await f.callback("confirm", pending, 4_312);
+  await f.finishEffects();
+  const plans = f.db.prepare("SELECT tool_id,model_id FROM automations ORDER BY first_at").all();
+  assert.deepEqual(plans.map(({ tool_id }) => tool_id), ["project_edit", "site_edit", "url_health_check"]);
+  assert.ok(plans.every(({ model_id }) => model_id === "deepseek"));
+  assert.equal(f.dispatches.length, 0);
+  f.restart();
+  await f.tick();
+  const projectTask = f.task();
+  assert.equal(projectTask.scope, "project_add_modify_v1");
+  assert.equal(f.dispatches[0].inputs.scope, "project_add_modify_v1");
+  assert.equal(f.dispatches[0].inputs.project_grant, undefined,
+    "scheduled project tasks retain their separate automation grant");
+  assert.match(f.dispatches[0].inputs.auto_grant, /^[a-f0-9]{64}$/);
+  assert.equal((await f.authorizeAutomation({ automationId: projectTask.automation_id })).status, 200);
+  await f.report();
+  await f.completed("success");
+  await f.tick();
+  await f.tick();
+  const legacyTask = f.db.prepare("SELECT * FROM tasks WHERE task_id<>?").get(projectTask.task_id);
+  assert.equal(legacyTask.scope, "site_v1");
+  assert.equal(f.dispatches[1].inputs.scope, undefined);
+  assert.equal(f.dispatches[1].inputs.project_grant, undefined);
+  assert.equal(f.dispatches[1].inputs.model_id, "deepseek");
+  assert.match(f.dispatches[1].inputs.auto_grant, /^[a-f0-9]{64}$/);
+  assert.equal(f.healthRequests.length, 0);
+  f.advance(Date.parse(batch.items[2].input.first_at) - Date.now());
+  await f.store.alarm();
+  assert.equal(f.healthRequests.length, 1);
+  assert.equal(f.dispatches.length, 2);
+});
+
+test("a mixed project batch keeps every plan unsaved while dispatch configuration is unavailable", async (t) => {
+  for (const env of [{ TASK_RESULT_SECRET: undefined }, { GITHUB_OWNER: "invalid/owner" }, { GITHUB_DISPATCH_TOKEN: "" }]) {
+    await t.test(Object.keys(env)[0], async (t) => {
+      const batch = automationBatchProposal(1_800_000_000_000);
+      batch.items[1] = { ...batch.items[1], tool: "project_automation" };
+      const f = fixture(t, { env, model: () => modelReply("请确认完整清单。", batch) });
+      await f.sendText("保存这两项计划", 4_321);
+      await f.tick();
+      await f.tick();
+      const pending = JSON.parse(f.chat().proposal);
+      await f.callback("confirm", pending, 4_322);
+      await f.finishEffects();
+      assert.equal(f.db.prepare("SELECT COUNT(*) AS count FROM automations").get().count, 0);
+      assert.equal(JSON.parse(f.chat().proposal).id, pending.id);
+      assert.match(f.messages.at(-1).text, /整组计划没有保存/);
+      assert.equal(f.dispatches.length, 0);
+    });
+  }
+});
+
 test("automation batch rejects empty, oversized, or partially invalid lists", () => {
   const now = 1_800_000_000_000;
   const batch = automationBatchProposal(now);
@@ -2958,4 +3194,13 @@ test("automation batch exceeding active-plan capacity saves no partial entries",
   assert.equal(JSON.parse(f2.chat().proposal).id, pending.id, "failed batch confirmation keeps the proposal available");
   assert.match(f2.messages.at(-1).text, /整组计划没有保存/);
   assert.equal(f2.dispatches.length, 0);
+});
+
+test("model failure notifications preserve the safe reason and retry result", () => {
+  const summary = "模型调用失败：模型服务内部错误（server_error；已重试 1 次）。本次未发布，请检查模型服务后重新提交任务。";
+  const text = TaskStore.prototype.notification.call({ env: {}, repo: "owner/repo" }, {
+    task_model_id: "sol", conclusion: "failure", summary, run_id: 123,
+  });
+  assert.ok(text.includes(summary));
+  assert.match(text, /GitHub Actions 失败/);
 });

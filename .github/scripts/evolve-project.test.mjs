@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { evolveProject } from "./evolve-project.mjs";
+
+const taskId = "11111111-1111-4111-8111-111111111111";
+
+function reply(value, usage = { prompt_tokens: 20, completion_tokens: 30 }) {
+  return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(value) } }], usage });
+}
+
+function responsesReply(value, model = "gpt-6-astra") {
+  return Response.json({ status: "completed", model,
+    output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(value) }] }],
+    usage: { input_tokens: 20, output_tokens: 30 },
+  });
+}
+
+function requestInput(request) {
+  return JSON.parse(request.payload.input?.at(-1)?.content ?? request.payload.messages.at(-1).content);
+}
+
+function setup(t, outputs, { modelId = "deepseek", env = {}, request, githubOutput } = {}) {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "evolve-project-test-"));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  const requests = [];
+  const logs = [];
+  t.mock.method(console, "log", (value) => logs.push(value));
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const payload = JSON.parse(init.body);
+    requests.push({ url: String(url), init, payload });
+    if (request) return request({ url, init, payload, index: requests.length - 1 });
+    assert.ok(outputs.length, "Unexpected model request");
+    const next = outputs.shift();
+    return next instanceof Response ? next : reply(next);
+  });
+  return {
+    projectDir,
+    requests,
+    logs,
+    file: (name) => path.join(projectDir, name),
+    read: (name) => fs.readFileSync(path.join(projectDir, name), "utf8"),
+    run: (prompt = "Build a project feature", budgetLimits, model = modelId) => evolveProject({
+      projectDir, prompt, modelId: model, taskId, budgetLimits, githubOutput,
+      env: { DEEPSEEK_API_KEY: "fixture-deepseek", JARVIS_API_KEY: "fixture-jarvis", ...env },
+    }),
+  };
+}
+
+function plan(steps, summary = "项目功能升级") { return { summary, steps }; }
+function step(summary, files, instruction = "完成实际实现。", read_files = []) {
+  return { summary, files, instruction, read_files };
+}
+
+test("large project tasks create and modify more than five files and 250 lines", async (t) => {
+  const files = [
+    "api/server.mjs", "api/routes.mjs", "api/store.mjs", "api/schema.sql", "api/service.test.mjs", "docs/api.md",
+  ];
+  const outputs = [plan([
+    step("服务端入口", files.slice(0, 2)),
+    step("数据层和路由", files.slice(2, 4)),
+    step("测试和文档", files.slice(4)),
+  ])];
+  for (let index = 0; index < files.length; index += 2) {
+    const changes = {};
+    for (const name of files.slice(index, index + 2)) {
+      changes[name] = Array.from({ length: 65 }, (_, line) => `// ${path.basename(name)} implementation line ${line + 1}`)
+        .join("\n") + "\n";
+    }
+    outputs.push({ summary: "完成 " + files[index], files: changes });
+  }
+  const f = setup(t, outputs);
+  assert.equal(await f.run(), "项目功能升级");
+  assert.equal(f.requests.length, 4);
+  assert.equal(new Set(files.map((name) => f.read(name))).size, 6);
+  const addedLines = files.reduce((total, name) => total + f.read(name).split("\n").length - 1, 0);
+  assert.ok(addedLines > 250);
+  assert.ok(files.every((name) => fs.existsSync(f.file(name))));
+});
+
+test("backend tests, application config, and server code can be new or modified project targets", async (t) => {
+  const f = setup(t, [plan([
+    step("后端测试和配置", ["commander-worker/test/new-feature.test.mjs", "backend/package.json"]),
+  ]), {
+    summary: "新增后端验收流程",
+    files: {
+      "commander-worker/test/new-feature.test.mjs": "test('feature', () => {});\n",
+      "backend/package.json": '{"name":"new-backend","type":"module"}\n',
+    },
+  }]);
+  fs.mkdirSync(path.dirname(f.file("commander-worker/src/service.mjs")), { recursive: true });
+  fs.writeFileSync(f.file("commander-worker/src/service.mjs"), "export const version = 1;\n");
+  await f.run();
+  assert.equal(f.read("commander-worker/test/new-feature.test.mjs"), "test('feature', () => {});\n");
+  assert.match(f.read("backend/package.json"), /new-backend/);
+  // Existing backend implementation can be selected by the planner and edited.
+  const g = setup(t, [plan([step("调整后端服务", ["commander-worker/src/service.mjs"])]), {
+    summary: "更新后端服务", files: { "commander-worker/src/service.mjs": "export const version = 2;\n" },
+  }]);
+  fs.mkdirSync(path.dirname(g.file("commander-worker/src/service.mjs")), { recursive: true });
+  fs.writeFileSync(g.file("commander-worker/src/service.mjs"), "export const version = 1;\n");
+  await g.run();
+  assert.equal(g.read("commander-worker/src/service.mjs"), "export const version = 2;\n");
+});
+
+test("a later milestone receives the prior milestone's saved source before it writes", async (t) => {
+  const f = setup(t, [plan([
+    step("建立服务", ["backend/service.mjs"]),
+    step("补齐路由", ["backend/routes.mjs"], "复用服务导出的 API。", ["backend/service.mjs"]),
+  ]), {
+    summary: "建立服务", files: { "backend/service.mjs": "export function getStatus() { return 'ok'; }\n" },
+  }, {
+    summary: "连接路由", files: { "backend/routes.mjs": "import { getStatus } from './service.mjs';\nexport const route = getStatus;\n" },
+  }]);
+  await f.run();
+  const second = requestInput(f.requests[2]);
+  assert.equal(second.read_only["backend/service.mjs"], "export function getStatus() { return 'ok'; }\n");
+  assert.equal(f.read("backend/routes.mjs"), "import { getStatus } from './service.mjs';\nexport const route = getStatus;\n");
+});
+
+test("a step cannot modify an unplanned file even if it names a valid repository path", async (t) => {
+  const f = setup(t, [plan([step("只改服务", ["backend/service.mjs"])]), {
+    summary: "绕过计划", files: {
+      "backend/service.mjs": "export const value = 1;\n",
+      "backend/other.mjs": "export const unsafe = true;\n",
+    },
+  }]);
+  await assert.rejects(f.run(), /unread or unplanned file/);
+  assert.equal(fs.existsSync(f.file("backend/service.mjs")), false, "model failure must not partially write the snapshot");
+  assert.equal(fs.existsSync(f.file("backend/other.mjs")), false);
+});
+
+test("a step cannot silently skip a planned implementation file", async (t) => {
+  const f = setup(t, [plan([step("服务和集成入口", ["backend/service.mjs", "backend/index.mjs"])]), {
+    summary: "仅完成服务", files: { "backend/service.mjs": "export const ready = true;\n" },
+  }]);
+  await assert.rejects(f.run(), /omitted a planned target/);
+  assert.equal(fs.existsSync(f.file("backend/service.mjs")), false);
+  assert.equal(fs.existsSync(f.file("backend/index.mjs")), false);
+});
+
+test("plans reject new file-directory conflicts and case aliases before execution", async (t) => {
+  for (const files of [
+    ["backend/service.mjs", "backend/service.mjs/route.mjs"],
+    ["backend/Service.mjs", "backend/service.mjs"],
+  ]) {
+    const f = setup(t, [plan([step("无效路径组合", files)])]);
+    await assert.rejects(f.run(), /conflicting file paths/);
+    assert.equal(f.requests.length, 1);
+    assert.equal(fs.existsSync(f.file(files[0])), false);
+  }
+});
+
+test("invalid plans, path traversal, deletion, and forbidden paths fail closed", async (t) => {
+  const invalidPlans = [
+    plan([step("越界", ["../outside.mjs"])]),
+    plan([step("密钥", [".env.production"])]),
+    plan([step("路径", ["backend/../outside.mjs"])]),
+    plan([step("控制面", [".github/workflows/new-check.yml"])]),
+    plan([step("规则", ["AGENTS.md"])]),
+  ];
+  for (const invalid of invalidPlans) {
+    const f = setup(t, [invalid]);
+    await assert.rejects(f.run(), /Project path/);
+    assert.equal(f.requests.length, 1);
+  }
+  const deletion = setup(t, [plan([step("删除", ["backend/service.mjs"])]), {
+    summary: "删除服务", files: { "backend/service.mjs": null },
+  }]);
+  fs.mkdirSync(path.dirname(deletion.file("backend/service.mjs")), { recursive: true });
+  fs.writeFileSync(deletion.file("backend/service.mjs"), "export const keep = true;\n");
+  await assert.rejects(deletion.run(), /cannot delete/);
+  assert.equal(deletion.read("backend/service.mjs"), "export const keep = true;\n");
+});
+
+test("project outputs containing credential material are rejected before any write", async (t) => {
+  const f = setup(t, [plan([step("泄露密钥", ["backend/config.mjs"])]), {
+    summary: "bad", files: { "backend/config.mjs": 'export const key = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";\n' },
+  }]);
+  await assert.rejects(f.run(), /credential material/);
+  assert.equal(fs.existsSync(f.file("backend/config.mjs")), false);
+});
+
+test("model selection is pinned to its provider and a missing chosen key cannot fall back", async (t) => {
+  const f = setup(t, [responsesReply(plan([step("新增服务", ["backend/service.mjs"])])),
+    responsesReply({ summary: "新增服务", files: { "backend/service.mjs": "export const ready = true;\n" } }),
+  ], { modelId: "astra" });
+  await f.run();
+  assert.ok(f.requests.every(({ url, init, payload }) => url === "https://jarvisai.to/v1/responses" &&
+    init.headers.Authorization === "Bearer fixture-jarvis" && payload.model === "gpt-6-astra"));
+
+  const noKey = setup(t, [], { env: { JARVIS_API_KEY: "" } });
+  await assert.rejects(noKey.run("新增服务", undefined, "astra"), /JARVIS_API_KEY/);
+  assert.equal(noKey.requests.length, 0);
+});
+
+test("model-call budget stops before writing any planned project change", async (t) => {
+  const f = setup(t, [plan([step("入口", ["backend/service.mjs"])]), {
+    summary: "服务", files: { "backend/service.mjs": "export const ready = true;\n" },
+  }]);
+  await assert.rejects(f.run("新增服务", { calls: 1, promptTokens: 10_000, completionTokens: 1_000 }), /model call budget/);
+  assert.equal(fs.existsSync(f.file("backend/service.mjs")), false);
+});
+
+test("later updates to the same file see its latest content and preserve earlier milestones", async (t) => {
+  const f = setup(t, [plan([
+    step("新建计数器", ["backend/counter.mjs"]),
+    step("添加重置", ["backend/counter.mjs"]),
+  ]), { summary: "计数器", files: { "backend/counter.mjs": "export let counter = 0;\n" } }, {
+    summary: "重置", files: { "backend/counter.mjs": [{
+      before: "export let counter = 0;", after: "export let counter = 0;\nexport function reset() { counter = 0; }",
+    }] },
+  }]);
+  await f.run();
+  assert.equal(requestInput(f.requests[2]).source["backend/counter.mjs"], "export let counter = 0;\n");
+  assert.equal(f.read("backend/counter.mjs"), "export let counter = 0;\nexport function reset() { counter = 0; }\n");
+});
+
+test("a late invalid JSON result leaves all earlier prepared milestones unpublished", async (t) => {
+  const f = setup(t, [plan([
+    step("新建服务", ["backend/service.mjs"]),
+    step("新增测试", ["backend/service.test.mjs"]),
+  ]), { summary: "服务", files: { "backend/service.mjs": "export const ready = true;\n" } },
+  Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"summary":"incomplete"' } }] }),
+  ]);
+  await assert.rejects(f.run(), /invalid JSON/);
+  assert.equal(fs.existsSync(f.file("backend/service.mjs")), false);
+  assert.equal(fs.existsSync(f.file("backend/service.test.mjs")), false);
+});
+
+test("read-only sources cannot be modified through the output files map", async (t) => {
+  const f = setup(t, [plan([step("服务", ["backend/service.mjs"], "参考现有配置。", ["backend/config.json"])]), {
+    summary: "改配置", files: { "backend/config.json": '{"mustStay":false}\n' },
+  }]);
+  fs.mkdirSync(path.dirname(f.file("backend/config.json")), { recursive: true });
+  fs.writeFileSync(f.file("backend/config.json"), '{"mustStay":true}\n');
+  await assert.rejects(f.run(), /unread or unplanned file/);
+  assert.equal(f.read("backend/config.json"), '{"mustStay":true}\n');
+});
+
+test("project manifests reject symbolic links before any model request", async (t) => {
+  const f = setup(t, []);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "evolve-project-outside-"));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outside, "keep.mjs"), "export const keep = true;\n");
+  fs.symlinkSync(outside, f.file("linked"), process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(f.run(), /link/);
+  assert.equal(f.requests.length, 0);
+  assert.equal(fs.readFileSync(path.join(outside, "keep.mjs"), "utf8"), "export const keep = true;\n");
+});
+
+test("network failures preserve unknown usage and do not retry another model or expose secrets", async (t) => {
+  const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "evolve-project-output-"));
+  t.after(() => fs.rmSync(outputDir, { recursive: true, force: true }));
+  const githubOutput = path.join(outputDir, "output.txt");
+  const f = setup(t, [], {
+    modelId: "sol", githubOutput,
+    request: async () => { throw new TypeError("fixture-network-error"); },
+  });
+  await assert.rejects(f.run(), /fixture-network-error/);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].url, "https://jarvisai.to/v1/responses");
+  const usage = JSON.parse(fs.readFileSync(githubOutput, "utf8").trim().replace(/^model_usage=/, ""));
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].outcome, "network_error");
+  assert.equal(usage[0].prompt_tokens, null);
+  assert.equal(usage[0].completion_tokens, null);
+  assert.equal(usage[0].requested_model, "gpt-6.1-sol");
+  assert.doesNotMatch(JSON.stringify(usage), /fixture-jarvis|fixture-deepseek|Build a project feature/);
+});
+
+test("nonunique and overlapping anchors fail instead of guessing a target", async (t) => {
+  const f = setup(t, [plan([step("调整服务", ["backend/service.mjs"])]), {
+    summary: "局部调整", files: { "backend/service.mjs": [{ before: "same", after: "changed" }] },
+  }]);
+  fs.mkdirSync(path.dirname(f.file("backend/service.mjs")), { recursive: true });
+  fs.writeFileSync(f.file("backend/service.mjs"), "// same\n// same\n");
+  await assert.rejects(f.run(), /must match exactly once/);
+  assert.equal(f.read("backend/service.mjs"), "// same\n// same\n");
+});
+
+test("project planning retries a transient provider event once and counts every attempt", async (t) => {
+  const f = setup(t, [new Response('data: {"type":"response.failed","response":{"error":{"code":"server_error"}}}\n\n',
+    { headers: { "Content-Type": "text/event-stream" } }),
+    responsesReply(plan([step("新增服务", ["backend/service.mjs"])])),
+    responsesReply({ summary: "完成服务", files: { "backend/service.mjs": "export const ready = true;\n" } }),
+  ], { modelId: "sol" });
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.requests[0].payload.model, f.requests[1].payload.model);
+  assert.equal(f.read("backend/service.mjs"), "export const ready = true;\n");
+  const usage = f.logs.map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .find((entry) => entry?.event === "evolve_task_usage");
+  assert.equal(usage.calls, 3);
+  assert.equal(usage.usage_unknown_calls, 1);
+});
