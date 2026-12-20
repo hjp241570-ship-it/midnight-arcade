@@ -48,8 +48,8 @@ const first = { summary: "Service ready", files: { "src/app.mjs": "export const 
 const second = { summary: "Route ready", files: { "src/route.mjs": "export { version } from './app.mjs';\n" } };
 
 test("dynamic budgets cover planning and one retry per stage within finite hard ceilings", () => {
-  assert.deepEqual(plannedBudget(7), { calls: 16, promptTokens: 1_700_000, completionTokens: 250_000 });
-  assert.deepEqual(plannedBudget(23), { calls: 48, promptTokens: 4_900_000, completionTokens: 775_000 });
+  assert.deepEqual(plannedBudget(7), { calls: 24, promptTokens: 2_500_000, completionTokens: 325_000 });
+  assert.deepEqual(plannedBudget(23), { calls: 48, promptTokens: 5_000_000, completionTokens: 800_000 });
   for (let count = 1; count <= 23; count++) {
     const limits = plannedBudget(count);
     assert.ok(limits.completionTokens >= 2 * (4096 + count * 16384));

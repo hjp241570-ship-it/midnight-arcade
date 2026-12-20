@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/scripts/**'
       - '.github/workflows/evolve.yml'
+      - '.github/workflows/test-project.yml'
       - '.github/workflows/publish-evolve.yml'
       - 'commander-worker/src/**'
       - 'commander-worker/test/**'
@@ -63,27 +64,74 @@ jobs:
     name: Verify site automation without model calls
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test .github/scripts/project-checkpoint.test.mjs .github/scripts/model-retry.test.mjs .github/scripts/evolve-site.test.mjs .github/scripts/new-game.test.mjs .github/scripts/evolve-project.test.mjs .github/scripts/project-policy.test.mjs .github/scripts/project-integration.test.mjs .github/scripts/run-project-tests.test.mjs .github/scripts/verify-task-authorization.test.mjs commander-worker/test/task-store.test.mjs commander-worker/test/url-health.test.mjs
+      - run: node --test .github/scripts/project-functional.test.mjs .github/scripts/project-test-client.test.mjs .github/scripts/project-validation.test.mjs .github/scripts/project-checkpoint.test.mjs .github/scripts/model-retry.test.mjs .github/scripts/evolve-site.test.mjs .github/scripts/new-game.test.mjs .github/scripts/evolve-project.test.mjs .github/scripts/project-policy.test.mjs .github/scripts/project-integration.test.mjs .github/scripts/run-project-tests.test.mjs .github/scripts/verify-task-authorization.test.mjs commander-worker/test/task-store.test.mjs commander-worker/test/url-health.test.mjs
       - run: python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
       - run: python3 .github/scripts/validate-site.py . .
+
+  verify-project-service:
+    name: Check independent project test service without a model
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Detect project test service changes
+        id: service
+        shell: bash
+        run: |
+          if git diff --name-only HEAD^ HEAD | grep -Eq '^.github/(scripts/(project-(test-client|validation|service-smoke)|evolve-project)|workflows/(test-project|evolve))'; then
+            echo 'smoke=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install pinned artifact SDK outside the repository
+        if: steps.service.outputs.smoke == 'true'
+        run: npm install --prefix "$RUNNER_TEMP/project-artifact-sdk" --ignore-scripts --no-audit --no-fund @actions/artifact@2.3.2
+      - name: Prepare artifact runtime for trusted tooling
+        if: steps.service.outputs.smoke == 'true'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            for (const key of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL']) {
+              if (!process.env[key]) throw new Error('Missing artifact runtime: ' + key);
+              if (key.endsWith('TOKEN')) core.setSecret(process.env[key]);
+              core.exportVariable(key, process.env[key]);
+            }
+      - name: Exercise remote failure, repair and revalidation without a model
+        if: steps.service.outputs.smoke == 'true'
+        env:
+          PROJECT_TEST_TOKEN: ${{ github.token }}
+          PROJECT_ARTIFACT_SDK: ${{ runner.temp }}/project-artifact-sdk
+        run: node .github/scripts/project-service-smoke.mjs
+
 
   generate:
     name: Generate and check site changes
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
-      actions: read
+      actions: write
     outputs:
       failure_reason: ${{ steps.ai.outputs.failure_reason }}
       base: ${{ steps.snapshot.outputs.base }}
@@ -160,6 +208,20 @@ jobs:
           done
           printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Install pinned artifact SDK outside the repository
+        if: inputs.scope == 'project_add_modify_v1'
+        run: npm install --prefix "$RUNNER_TEMP/project-artifact-sdk" --ignore-scripts --no-audit --no-fund @actions/artifact@2.3.2
+      - name: Prepare artifact runtime for trusted project tooling
+        if: inputs.scope == 'project_add_modify_v1'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            for (const key of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL']) {
+              if (!process.env[key]) throw new Error('Missing artifact runtime: ' + key);
+              if (key.endsWith('TOKEN')) core.setSecret(process.env[key]);
+              core.exportVariable(key, process.env[key]);
+            }
+
       - name: Run the selected model to evolve site
         id: ai
         shell: bash
@@ -169,6 +231,9 @@ jobs:
           SITE_AUTOMATION_ID: ${{ inputs.automation_id }}
           TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
           PROJECT_BASE_COMMIT: ${{ steps.snapshot.outputs.base }}
+          PROJECT_AUTO_REPAIR: ${{ inputs.scope == 'project_add_modify_v1' && 'true' || 'false' }}
+          PROJECT_TEST_TOKEN: ${{ inputs.scope == 'project_add_modify_v1' && github.token || '' }}
+          PROJECT_ARTIFACT_SDK: ${{ runner.temp }}/project-artifact-sdk
           DEEPSEEK_API_KEY: ${{ inputs.model_id == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
           JARVIS_API_KEY: ${{ inputs.model_id != 'deepseek' && secrets.JARVIS_API_KEY || '' }}
           JARVIS_BASE_URL: ${{ vars.JARVIS_BASE_URL }}

@@ -229,10 +229,19 @@ export function stageProject(baseline, candidate) {
   command("git", ["read-tree", "--empty"], { cwd: baseline });
   command("git", ["read-tree", "HEAD"], { cwd: baseline });
   const gitDirectory = command("git", ["rev-parse", "--absolute-git-dir"], { cwd: baseline }).trim();
-  if (files.length) command("git", ["--literal-pathspecs", "--git-dir=" + gitDirectory,
-    "--work-tree=" + path.resolve(candidate), "add", "--pathspec-from-file=-", "--pathspec-file-nul"], {
-    cwd: candidate, input: files.join("\0") + "\0",
-  });
+  if (files.length) {
+    const gitOptions = ["--literal-pathspecs", "--git-dir=" + gitDirectory, "--work-tree=" + path.resolve(candidate)];
+    const entries = command("git", ["ls-files", "--stage", "-z"], { cwd: baseline }).split("\0").filter(Boolean);
+    const modes = new Map(entries.map((entry) => [entry.slice(entry.indexOf("\t") + 1), entry.slice(0, 6)]));
+    // Stage blobs explicitly: stat caches and fsmonitor belong to the original
+    // work tree and cannot determine whether an isolated candidate has changed.
+    const hashes = command("git", [...gitOptions, "hash-object", "-w", "--stdin-paths"], {
+      cwd: candidate, input: files.join("\n") + "\n",
+    }).trim().split(/\r?\n/);
+    if (hashes.length !== files.length || hashes.some((hash) => !/^[a-f0-9]{40,64}$/.test(hash))) throw new Error("Cannot hash candidate project files.");
+    const index = files.map((rel, i) => (modes.get(rel) ?? "100644") + " " + hashes[i] + "\t" + rel + "\0").join("");
+    command("git", ["update-index", "-z", "--index-info"], { cwd: baseline, input: index });
+  }
   return checkProjectIndex(baseline);
 }
 
@@ -259,7 +268,7 @@ export function validateProjectSource(rel, content) {
     args = ["--check", "--input-type=" + (rel.endsWith(".cjs") ? "commonjs" : "module")];
   } else if (/\.py$/.test(rel)) {
     binary = process.platform === "win32" ? "python" : "python3";
-    args = ["-c", "import ast,sys; ast.parse(sys.stdin.read())"];
+    args = ["-I", "-X", "utf8", "-c", "import ast,sys; ast.parse(sys.stdin.read())"];
   } else return;
   const result = spawnSync(binary, args, { input: content, encoding: "utf8", maxBuffer: 64 * 1024, timeout: 15_000 });
   if (!result.error && result.status === 0) return;

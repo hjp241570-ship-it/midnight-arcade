@@ -8,10 +8,10 @@ export const planningBudget = Object.freeze({ calls: 2, promptTokens: 300_000, c
 export function plannedBudget(count) {
   if (!Number.isSafeInteger(count) || count < 1 || count > 23) throw new Error("Invalid checkpoint plan length.");
   return {
-    calls: 2 * (count + 1),
-    promptTokens: Math.min(hardProjectBudget.promptTokens, planningBudget.promptTokens + 200_000 * count),
+    calls: Math.min(hardProjectBudget.calls, 2 * (count + 1) + 8),
+    promptTokens: Math.min(hardProjectBudget.promptTokens, planningBudget.promptTokens + 200_000 * count + 800_000),
     completionTokens: Math.min(hardProjectBudget.completionTokens,
-      Math.ceil((4096 + count * 16_384) * 2 / 25_000) * 25_000),
+      Math.ceil(((4096 + count * 16_384) * 2 + 81_920) / 25_000) * 25_000),
   };
 }
 

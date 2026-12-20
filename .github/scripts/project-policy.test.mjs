@@ -187,3 +187,14 @@ test("syntax diagnostics identify the file and line without printing source text
   });
   assert.doesNotThrow(() => validateProjectSource("src/good.mjs", "export const ready = true;"));
 });
+
+test("trusted Python syntax checks never import project modules from the working directory", (t) => {
+  const dir = temporary(t, "project-python-shadow-");
+  fs.writeFileSync(path.join(dir, "ast.py"), "from pathlib import Path\nPath('unexpected-import').write_text('bad')\n");
+  const original = process.cwd();
+  try {
+    process.chdir(dir);
+    assert.doesNotThrow(() => validateProjectSource("backend/app.py", "value = 1\n"));
+    assert.equal(fs.existsSync(path.join(dir, "unexpected-import")), false);
+  } finally { process.chdir(original); }
+});

@@ -1,0 +1,78 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { checkProjectIndex, checkProjectSyntax, isProjectPath } from "./project-policy.mjs";
+import { runProjectTests } from "./run-project-tests.mjs";
+
+export function patchDigest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+
+export function safeDiagnostics(value) {
+  const text = String(value).replace(/\x1b\[[0-9;]*m/g, "")
+    .replace(/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|Bearer\s+\S+|https:\/\/api\.telegram\.org\/bot[^\s/]+)/gi, "[REDACTED]")
+    .replace(/((?:api[_-]?key|password|secret|access[_-]?token)\s*[:=]\s*)["']?[^\s"',;}]{16,}/gi, "$1[REDACTED]");
+  const lines = text.split(/\r?\n/), selected = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (/not ok|failureType:|error:|SyntaxError|AssertionError|Traceback|FAILED|Error:|validation failed/i.test(lines[i])) {
+      for (let j = Math.max(0, i - 2); j < Math.min(lines.length, i + 22); j++) selected.add(j);
+    }
+  }
+  const summary = selected.size ? [...selected].sort((a, b) => a - b).map((i) => lines[i]).join("\n") : lines.slice(-70).join("\n");
+  return summary.slice(0, 12_000);
+}
+
+function run(cwd, binary, args) {
+  const result = spawnSync(binary, args, { cwd, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 180_000 });
+  if (result.error || result.status !== 0) throw new Error((result.stderr ?? "") + (result.stdout ?? "") +
+    (result.error ? "\n" + result.error.name : ""));
+}
+
+export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tests = runProjectTests } = {}) {
+  const report = { version: 1, ...metadata, patch_sha: patchDigest(fs.readFileSync(patchPath)),
+    passed: false, repairable: false, phase: "apply", diagnostics: "", test_files: [] };
+  try {
+    run(cwd, "git", ["apply", "--index", "--whitespace=nowarn", patchPath]);
+    report.phase = "policy";
+    checkProjectIndex(cwd);
+    report.phase = "syntax";
+    checkProjectSyntax(cwd);
+    report.phase = "node_tests";
+    report.test_files = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8" }).stdout?.split("\0")
+      .filter((name) => isProjectPath(name) && /(?:^|\/)(?:tests?\/|test[-_.])|\.test\./i.test(name)).slice(0, 100) ?? [];
+    try { report.test_files = tests(cwd).testFiles.filter(isProjectPath); }
+    catch (error) {
+      report.repairable = /^Tracked Node project tests failed/.test(error.message);
+      throw error;
+    }
+    const python = process.platform === "win32" ? "python" : "python3";
+    if (fs.existsSync(path.join(cwd, ".github/scripts/test_validate_site.py"))) {
+      report.phase = "python_tests";
+      run(cwd, python, ["-B", "-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_validate_site.py"]);
+    }
+    if (fs.existsSync(path.join(cwd, ".github/scripts/validate-site.py"))) {
+      report.phase = "site";
+      run(cwd, python, ["-B", ".github/scripts/validate-site.py", ".", "."]);
+    }
+    report.passed = true;
+    report.phase = "complete";
+  } catch (error) {
+    report.diagnostics = safeDiagnostics(error.message);
+    if (["syntax", "python_tests", "site"].includes(report.phase)) report.repairable = true;
+  }
+  fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+  fs.writeFileSync(reportPath, JSON.stringify(report));
+  return report;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const env = process.env;
+  const report = validateProject({ cwd: process.cwd(), patchPath: path.join(env.RUNNER_TEMP, "project-patch/site.patch"),
+    reportPath: path.join(env.RUNNER_TEMP, "project-report/validation.json"), metadata: {
+      source_run_id: env.SOURCE_RUN_ID, source_attempt: env.SOURCE_ATTEMPT, round: Number(env.VALIDATION_ROUND),
+      base_commit: env.BASE_COMMIT,
+    } });
+  if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, "passed=" + report.passed + "\n");
+  console.log(JSON.stringify({ passed: report.passed, phase: report.phase, repairable: report.repairable }));
+  if (!report.passed) console.error(report.diagnostics);
+}
