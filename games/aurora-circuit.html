@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>轨道折光 — 深夜游戏厅</title>
+  <meta name="description" content="旋转镜片改变光路，让光束抵达接收器。体验三关轨道折光解谜游戏。">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/aurora-circuit.css">
+</head>
+<body class="aurora-circuit">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="ac-eyebrow">AURORA CIRCUIT · 光路解谜</p>
+        <h1>轨道折光</h1>
+        <p>转动镜片，规划反射路线，让光束点亮接收器。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="ac-layout" aria-label="轨道折光游戏">
+      <div class="stage ac-stage">
+        <div class="ac-hud" aria-label="当前游戏进度">
+          <span>关卡 <output id="aurora-level" data-aurora-level>1 / 3</output></span>
+          <span>操作次数 <output id="aurora-moves" data-aurora-moves>0</output></span>
+        </div>
+        <p id="aurora-status" class="ac-status" data-aurora-status role="status" aria-live="polite" aria-atomic="true">点击镜片旋转方向，再发射光束，让光线抵达接收器。</p>
+
+        <div class="ac-board-wrap">
+          <div id="aurora-board" data-aurora-board class="ac-board" aria-label="轨道折光游戏棋盘">
+            <p class="ac-loading">正在准备棋盘…</p>
+          </div>
+        </div>
+
+        <div class="controls ac-controls" role="group" aria-label="游戏控制">
+          <button class="btn" type="button" id="aurora-fire" data-aurora-fire aria-controls="aurora-board">发射光束</button>
+          <button class="btn ghost" type="button" id="aurora-reset" data-aurora-reset aria-controls="aurora-board">重置本关</button>
+          <button class="btn ghost" type="button" id="aurora-next" data-aurora-next aria-controls="aurora-board" disabled>进入下一关</button>
+        </div>
+        <p id="aurora-result" class="ac-result" data-aurora-result aria-live="polite" aria-atomic="true"></p>
+        <noscript><p class="ac-warning">此游戏需要启用 JavaScript。你仍可通过“回首页”选择其他游戏。</p></noscript>
+      </div>
+
+      <aside class="ac-instructions" id="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">如何折射光线</h2>
+        <section>
+          <h3>操作方式</h3>
+          <p>点击任意镜片即可旋转方向，每次点击都会计入操作次数。调整好路线后，按“发射光束”查看光路。</p>
+          <p>镜片按钮可用 Tab 聚焦，再按 Enter 或空格旋转；触屏可直接点按。</p>
+        </section>
+        <section>
+          <h3>游戏目标</h3>
+          <p><span class="ac-key ac-source-key" aria-hidden="true">◉</span> 是光源，<span class="ac-key ac-receiver-key" aria-hidden="true">◎</span> 是接收器。旋转镜片改变反射方向，让光束沿棋盘路线抵达接收器。</p>
+          <p>每关都可反复发射并继续调整。成功点亮接收器后即可进入下一关；重置会恢复本关镜片并清零操作次数。</p>
+        </section>
+        <a class="ac-home-link" href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>旋转镜片，点亮光路</span></div></footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/aurora-circuit.js"></script>
+</body>
+</html>
