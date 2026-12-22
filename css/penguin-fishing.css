@@ -1,0 +1,166 @@
+/* 企鹅钓鱼专属样式。页面使用 body.penguin-fishing，组件统一使用 pf- 前缀。
+   场景支持响应式 canvas；DOM 场景中的目标坐标由游戏渲染器设置。
+   不在 CSS 中移动鱼群，以免视觉位置与核心命中判定不一致。 */
+body.penguin-fishing {
+  --pf-ink: #173f54;
+  --pf-muted: #416777;
+  --pf-line: #9dcbd7;
+  --pf-paper: #f8feff;
+  --pf-blue: #126682;
+  --pf-coral: #a53750;
+  --pf-gold: #ffdb7c;
+  background: radial-gradient(ellipse at top, #fffbed, #e3f7fb 65%, #d2edf6);
+  color: var(--pf-ink);
+  color-scheme: light;
+  line-height: 1.65;
+}
+.penguin-fishing *,
+.penguin-fishing *::before,
+.penguin-fishing *::after { box-sizing: border-box; }
+.penguin-fishing [hidden] { display: none !important; }
+.penguin-fishing .wrap { width: 100%; max-width: 1200px; margin-inline: auto; }
+.penguin-fishing .topbar,
+.penguin-fishing .footer { background: #f5fcff; border-color: var(--pf-line); color: var(--pf-muted); }
+.penguin-fishing .topbar .wrap,
+.penguin-fishing .footer .wrap { flex-wrap: wrap; gap: 12px; }
+.penguin-fishing .logo,
+.penguin-fishing .game-head h1 { color: var(--pf-ink); }
+.penguin-fishing .logo b { color: var(--pf-blue); }
+.penguin-fishing .nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--pf-muted); }
+.penguin-fishing .nav a:hover { background: #d8f0f5; color: var(--pf-ink); }
+.penguin-fishing .game-head { align-items: center; padding-block: 26px 20px; gap: 16px; }
+.penguin-fishing .game-head h1 { margin: 0 0 8px; font-size: clamp(26px, 4vw, 40px); line-height: 1.25; }
+.penguin-fishing .game-head p { margin: 0; color: var(--pf-muted); }
+.penguin-fishing .game-head .pf-eyebrow { margin-bottom: 8px; color: var(--pf-blue); font-size: 12px; font-weight: 800; letter-spacing: .12em; }
+.penguin-fishing .pf-layout { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); gap: 24px; align-items: start; margin-bottom: 32px; }
+.penguin-fishing .pf-stage { position: relative; min-width: 0; margin: 0; padding: 20px; overflow: visible; border: 1px solid var(--pf-line); border-radius: 24px; background: var(--pf-paper); color: var(--pf-ink); box-shadow: 0 12px 32px #1e64771a; }
+.penguin-fishing .pf-hud { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; font-family: inherit; }
+.penguin-fishing .pf-hud > * { min-width: 0; margin: 0; padding: 10px 8px; border: 1px solid var(--pf-line); border-radius: 14px; background: #eaf8fc; color: var(--pf-muted); font-size: 13px; text-align: center; white-space: normal; overflow-wrap: anywhere; }
+.penguin-fishing .pf-hud output,
+.penguin-fishing .pf-hud b { display: block; color: var(--pf-blue); font-size: 22px; font-weight: 800; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.penguin-fishing .pf-hud [data-penguin-fishing-time] { color: var(--pf-coral); }
+.penguin-fishing .pf-status { display: flex; align-items: center; justify-content: center; min-height: 3.5em; margin: 0 0 14px; padding: 10px 14px; border: 1px solid #9dcabc; border-left: 5px solid #337665; border-radius: 12px; background: #eaf8ef; color: #255647; font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+/* 场景：天空 / 冰面 / 水层 / 目标 / 钓具。画布自身保留渲染器的宽高比。 */
+.penguin-fishing .pf-scene { position: relative; isolation: isolate; width: 100%; min-width: 0; overflow: hidden; border: 2px solid #70afc5; border-radius: 20px; background: linear-gradient(#d5f5ff 0 25%, #f7fdff 25% 30%, #6cdae9 30%, #237caf 100%); color: var(--pf-ink); }
+.penguin-fishing .pf-scene canvas,
+.penguin-fishing #penguin-fishing-canvas { display: block; width: 100%; max-width: 100%; height: auto; margin: 0; border: 0; border-radius: 0; background: transparent; touch-action: manipulation; }
+.penguin-fishing #penguin-fishing-canvas { border: 2px solid #70afc5; border-radius: 18px; background: linear-gradient(#d5f5ff, #4aafcf); }
+.penguin-fishing .pf-scene #penguin-fishing-canvas { border: 0; border-radius: 0; background: transparent; }
+/* 纯 DOM 场景采用 4:3 坐标空间，canvas 场景不强制比例。 */
+.penguin-fishing .pf-scene--dom { aspect-ratio: 4 / 3; }
+.penguin-fishing .pf-sky { position: absolute; inset: 0 0 70%; z-index: 0; pointer-events: none; background: radial-gradient(circle at 82% 28%, #fff4b0 0 7%, transparent 7.5%), linear-gradient(#bdefff, #ecfbff); }
+.penguin-fishing .pf-ice { position: absolute; z-index: 3; top: 24%; left: -3%; width: 106%; height: 8%; border-top: 5px solid #fff; border-bottom: 5px solid #78c5df; border-radius: 45% 40% 35% 30%; background: linear-gradient(#fff, #d2f3ff); box-shadow: 0 8px 0 #ffffff38; pointer-events: none; }
+.penguin-fishing .pf-water { position: absolute; z-index: 1; inset: 30% 0 0; overflow: hidden; background: repeating-linear-gradient(112deg, transparent 0 14%, #ffffff0c 15% 20%, transparent 21% 33%), linear-gradient(#72dcea, #2687b5 80%, #216e9c); border-top: 3px solid #cefbff; pointer-events: none; }
+.penguin-fishing .pf-water::after { content: ''; position: absolute; inset: auto -5% -6%; height: 15%; border-radius: 50% 50% 0 0; background: #145b7e55; }
+/* 小企鹅由身体、白肚皮、眼睛和橙色喙组成，无外部图片依赖。 */
+.penguin-fishing .pf-penguin { position: absolute; z-index: 4; left: 23%; bottom: 73%; width: 14%; aspect-ratio: .76; border: 2px solid #173f54; border-radius: 48% 48% 40% 40%; background: radial-gradient(ellipse at 50% 68%, #fffdf5 0 44%, transparent 45%), #24465b; box-shadow: -8px 8px 0 -5px #173f54, 8px 8px 0 -5px #173f54, 0 8px 0 -3px #f3ae4e; pointer-events: none; }
+.penguin-fishing .pf-penguin::before { content: ''; position: absolute; inset: 19% 16% 40%; border-radius: 50%; background: radial-gradient(circle at 29% 35%, #173f54 0 6%, transparent 7%), radial-gradient(circle at 71% 35%, #173f54 0 6%, transparent 7%), radial-gradient(ellipse at 18% 67%, #ffb8ba 0 11%, transparent 12%), radial-gradient(ellipse at 82% 67%, #ffb8ba 0 11%, transparent 12%), #fffdf5; }
+.penguin-fishing .pf-penguin::after { content: ''; position: absolute; left: 40%; top: 42%; width: 20%; height: 10%; border-radius: 25% 25% 60% 60%; background: #f5aa38; }
+.penguin-fishing .pf-rod { position: absolute; z-index: 5; left: 34%; top: 15%; width: 21%; height: 5px; border: 1px solid #79503b; border-radius: 99px; background: #d99457; transform: rotate(-24deg); transform-origin: left center; pointer-events: none; }
+.penguin-fishing .pf-targets { position: absolute; z-index: 2; inset: 30% 0 0; pointer-events: none; }
+.penguin-fishing .pf-fish { --pf-fish-color: #ffd070; position: absolute; width: 10%; aspect-ratio: 1.8; border: 2px solid #785025; border-radius: 50%; background: var(--pf-fish-color); box-shadow: inset 0 -5px 0 #00000012; pointer-events: none; }
+.penguin-fishing .pf-fish::before { content: ''; position: absolute; right: 88%; top: 12%; width: 42%; height: 76%; background: var(--pf-fish-color); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.penguin-fishing .pf-fish::after { content: ''; position: absolute; right: 15%; top: 25%; width: 12%; aspect-ratio: 1; border-radius: 50%; background: #173f54; box-shadow: -8px 9px 0 2px #ffffff55; }
+.penguin-fishing .pf-fish--pink { --pf-fish-color: #ffb5c6; border-color: #a14965; }
+.penguin-fishing .pf-fish--blue { --pf-fish-color: #b2edff; border-color: #236383; }
+.penguin-fishing .pf-fish--gold { --pf-fish-color: #ffe285; border-color: #876321; }
+.penguin-fishing .pf-fish--left { transform: scaleX(-1); }
+.penguin-fishing .pf-trash { position: absolute; width: 7%; aspect-ratio: .8; border: 2px solid #405968; border-radius: 15% 15% 25% 25%; background: repeating-linear-gradient(90deg, #a5b9c4 0 25%, #7f9ba9 25% 40%); box-shadow: inset 0 4px 0 #d7e2e8; pointer-events: none; }
+.penguin-fishing .pf-trash::before { content: ''; position: absolute; top: -10%; left: -8%; width: 116%; height: 12%; border-radius: 4px; background: #405968; }
+.penguin-fishing .pf-line { position: absolute; z-index: 5; top: 9%; left: 53%; width: 2px; height: 52%; background: #234957; box-shadow: 1px 0 0 #ffffff99; pointer-events: none; }
+.penguin-fishing .pf-hook { position: absolute; z-index: 5; left: calc(53% - 13px); top: 61%; width: 15px; height: 21px; border: 3px solid #234957; border-top: 0; border-radius: 0 0 12px 12px; background: transparent; pointer-events: none; }
+.penguin-fishing .pf-hook::after { content: ''; position: absolute; left: -3px; top: -3px; width: 6px; height: 8px; background: #234957; clip-path: polygon(0 100%, 100% 100%, 0 0); }
+/* 命中范围仅作指示，尺寸由渲染器按核心规则设置，不扩大实际命中区域。 */
+.penguin-fishing .pf-hook-range { position: absolute; z-index: 4; border: 2px dashed #f9f5bc; border-radius: 50%; background: #fffbd21a; pointer-events: none; }
+.penguin-fishing .pf-scene-overlay { position: absolute; z-index: 10; inset: 0; display: grid; place-content: center; gap: 12px; padding: 24px; background: #eafaffed; color: var(--pf-ink); text-align: center; overflow-y: auto; }
+.penguin-fishing .pf-scene-overlay h2 { margin: 0; font-size: clamp(22px, 4vw, 32px); }
+.penguin-fishing .pf-scene-overlay p { margin: 0; }
+/* 所有操作保留至少 48px 触控高度；收竿为主要大按钮。 */
+.penguin-fishing .btn,
+.penguin-fishing .pf-reel { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; min-width: 48px; padding: 12px 18px; border: 2px solid #10556e; border-radius: 14px; background: var(--pf-blue); color: #fff; font: inherit; font-weight: 800; line-height: 1.4; text-align: center; text-decoration: none; white-space: normal; overflow-wrap: anywhere; box-shadow: 0 3px 0 #104b61; cursor: pointer; touch-action: manipulation; transition: background-color .15s ease, transform .15s ease; }
+.penguin-fishing .btn.ghost { border-color: #77a9bb; background: #eefaff; color: var(--pf-ink); box-shadow: 0 3px 0 #bedee9; }
+.penguin-fishing .pf-reel { width: 100%; min-height: 60px; margin-top: 16px; border-color: #963249; background: var(--pf-coral); color: #fff; font-size: 20px; box-shadow: 0 4px 0 #84293f; user-select: none; -webkit-user-select: none; }
+.penguin-fishing .pf-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+.penguin-fishing .pf-controls .btn { width: 100%; min-width: 0; padding-inline: 8px; }
+.penguin-fishing button,
+.penguin-fishing a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.penguin-fishing :is(.btn, .pf-reel):active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(2px); box-shadow: none; }
+.penguin-fishing :is(.btn, .pf-reel):is(:disabled, [aria-disabled="true"]) { opacity: .6; cursor: not-allowed; transform: none; filter: none; box-shadow: none; border-style: dashed; }
+.penguin-fishing .pf-controls [aria-pressed="true"] { border-style: dashed; border-color: #835d1c; background: #fff0c7; color: #624518; }
+.penguin-fishing .pf-stage[data-state="paused"] .pf-status { border-style: dashed; border-color: #947030; background: #fff3d4; color: #624518; }
+.penguin-fishing .pf-stage[data-state="paused"] .pf-scene { border-style: dashed; }
+.penguin-fishing .pf-stage .note,
+.penguin-fishing .pf-record { margin: 14px 0 0; color: var(--pf-muted); font-size: 14px; text-align: center; overflow-wrap: anywhere; }
+.penguin-fishing .pf-record output { color: var(--pf-blue); font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.penguin-fishing kbd { display: inline-block; min-width: 1.8em; padding: 1px 6px; border: 1px solid #86b2c2; border-bottom-width: 3px; border-radius: 6px; background: #fff; color: var(--pf-ink); font-size: .9em; }
+.penguin-fishing .pf-result { margin-top: 20px; padding: 24px; border: 2px solid #ba8b34; border-radius: 20px; background: radial-gradient(ellipse at top, #fffef5, #fff0c9); color: var(--pf-ink); text-align: center; overflow-wrap: anywhere; scroll-margin-top: 90px; }
+.penguin-fishing .pf-result h2 { margin: 0 0 14px; color: #784a13; font-size: clamp(24px, 4vw, 32px); }
+.penguin-fishing .pf-result p { margin: 8px 0; }
+.penguin-fishing .pf-result strong,
+.penguin-fishing .pf-result output { color: #85364a; font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.penguin-fishing .pf-result dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+.penguin-fishing .pf-result dl > div { min-width: 0; padding: 12px 8px; border: 1px solid #d5b980; border-radius: 12px; background: #fffdf2; }
+.penguin-fishing .pf-result dt { color: var(--pf-muted); font-size: 14px; }
+.penguin-fishing .pf-result dd { margin: 4px 0 0; color: #85364a; font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.penguin-fishing .pf-result .btn { margin-top: 14px; }
+.penguin-fishing .pf-instructions { min-width: 0; padding: 24px; border: 1px solid var(--pf-line); border-radius: 22px; background: var(--pf-paper); color: var(--pf-ink); box-shadow: 0 6px 20px #1e647710; text-align: left; overflow-wrap: anywhere; scroll-margin-top: 90px; }
+.penguin-fishing .pf-instructions h2 { margin: 0 0 16px; font-size: 22px; }
+.penguin-fishing .pf-instructions h3 { margin: 0 0 8px; color: var(--pf-blue); font-size: 17px; }
+.penguin-fishing .pf-instructions section + section { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--pf-line); }
+.penguin-fishing .pf-instructions p,
+.penguin-fishing .pf-instructions ul,
+.penguin-fishing .pf-instructions ol { margin: 8px 0; color: var(--pf-muted); font-size: 14px; }
+.penguin-fishing .pf-instructions :is(ul, ol) { padding-left: 22px; }
+.penguin-fishing .pf-instructions li { margin-bottom: 10px; }
+.penguin-fishing .pf-instructions strong { color: var(--pf-ink); }
+.penguin-fishing .pf-legend { display: grid; gap: 10px; padding: 0; list-style: none; }
+.penguin-fishing .pf-legend li { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px; border: 1px solid var(--pf-line); border-radius: 12px; background: #edf9fc; }
+.penguin-fishing .pf-legend-icon { flex: 0 0 40px; font-size: 30px; text-align: center; }
+.penguin-fishing .pf-home-link { display: inline-flex; align-items: center; min-height: 48px; margin-top: 12px; color: var(--pf-blue); text-decoration: underline; text-underline-offset: 4px; }
+.penguin-fishing .pf-warning { padding: 14px; border: 2px solid #a53750; border-radius: 12px; background: #fff1ef; color: #812b40; overflow-wrap: anywhere; }
+.penguin-fishing :is(a, button, canvas, [tabindex]):focus-visible { outline: 3px solid #633d91; outline-offset: 4px; box-shadow: 0 0 0 2px #fff; }
+.penguin-fishing .pf-scene:focus-visible,
+.penguin-fishing #penguin-fishing-canvas:focus-visible { outline-offset: 4px; }
+.penguin-fishing .skip { background: #173f54; color: #fff; }
+@media (hover: hover) {
+  .penguin-fishing :is(.btn, .pf-reel):hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(1.08); }
+  .penguin-fishing .btn.ghost:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--pf-blue); background: #dbf1f8; color: var(--pf-ink); }
+}
+@media (max-width: 900px) {
+  .penguin-fishing .pf-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+}
+@media (max-width: 540px) {
+  .penguin-fishing .wrap { padding-inline: 12px; }
+  .penguin-fishing .game-head { align-items: flex-start; flex-direction: column; padding-block: 20px 16px; }
+  .penguin-fishing .game-head p { font-size: 14px; }
+  .penguin-fishing .game-head .back { margin-left: 0; }
+  .penguin-fishing .pf-stage { padding: 12px; border-radius: 18px; }
+  .penguin-fishing .pf-hud { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .penguin-fishing .pf-hud > * { padding: 8px; }
+  .penguin-fishing .pf-hud output,
+  .penguin-fishing .pf-hud b { display: inline; margin-left: 4px; font-size: 20px; }
+  .penguin-fishing .pf-status { padding: 10px; font-size: 14px; }
+  .penguin-fishing .pf-scene { border-radius: 14px; }
+  .penguin-fishing .pf-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .penguin-fishing .pf-controls .btn:first-child { grid-column: 1 / -1; }
+  .penguin-fishing .pf-instructions { padding: 18px; border-radius: 18px; }
+  .penguin-fishing .pf-result { padding: 18px 12px; }
+  .penguin-fishing .pf-result dl { grid-template-columns: minmax(0, 1fr); }
+  .penguin-fishing .pf-result dl > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .penguin-fishing .pf-result dd { margin: 0; }
+  .penguin-fishing .pf-scene-overlay { padding: 14px; font-size: 14px; }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .penguin-fishing .topbar { position: static; }
+  .penguin-fishing .pf-scene { max-width: 640px; margin-inline: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .penguin-fishing *,
+  .penguin-fishing *::before,
+  .penguin-fishing *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .penguin-fishing :is(.btn, .pf-reel):active:not(:disabled) { transform: none; }
+}
+@media (forced-colors: active) {
+  .penguin-fishing :is(.btn, .pf-reel, .pf-status, .pf-result, .pf-instructions, .pf-scene) { border: 2px solid CanvasText; }
+  .penguin-fishing :is(a, button, canvas, [tabindex]):focus-visible { outline-color: Highlight; }
+}

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>企鹅钓鱼 — 深夜游戏厅</title>
+  <meta name="description" content="和可爱企鹅一起在极地冰面钓鱼！看准钓钩范围收竿，避开垃圾，挑战60秒鱼获与最高分。支持鼠标、手机点击和空格操作。">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/penguin-fishing.css">
+</head>
+<body class="penguin-fishing">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="pf-eyebrow">PENGUIN FISHING · 极地钓鱼时光</p>
+        <h1><span aria-hidden="true">🐧</span> 企鹅钓鱼</h1>
+        <p>冰面上的小企鹅准备好啦！看准水下鱼群，收竿钓起一份快乐。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="pf-layout" aria-label="企鹅钓鱼游戏">
+      <div class="stage pf-stage" data-penguin-fishing-stage data-state="ready">
+        <div class="pf-hud" role="group" aria-label="本局成绩、剩余时间与最高纪录" aria-live="off">
+          <div>分数 <output id="penguin-fishing-score" data-penguin-fishing-score aria-label="当前分数">0</output></div>
+          <div>鱼获 <output id="penguin-fishing-catches" data-penguin-fishing-catches aria-label="钓到的鱼数量">0</output></div>
+          <div>剩余秒数 <output id="penguin-fishing-time" data-penguin-fishing-time aria-label="剩余时间，单位秒">60</output></div>
+          <div>最高纪录 <output id="penguin-fishing-best" data-penguin-fishing-best aria-label="本地最高分">0</output></div>
+        </div>
+
+        <p id="penguin-fishing-status" class="pf-status" data-penguin-fishing-status role="status" aria-live="polite" aria-atomic="true">准备就绪，点击“开始游戏”，和企鹅一起钓鱼吧！</p>
+
+        <div class="pf-scene">
+          <canvas id="penguin-fishing-canvas" data-penguin-fishing-canvas width="800" height="600" tabindex="0" role="img" aria-label="极地钓鱼场景：冰面上的企鹅、水下鱼群和钓钩" aria-describedby="penguin-fishing-input-help penguin-fishing-rules penguin-fishing-status">
+            你的浏览器不支持 Canvas，无法显示企鹅、冰面、水下鱼群与钓钩。请使用支持 Canvas 的现代浏览器，或返回首页选择其他游戏。
+          </canvas>
+        </div>
+
+        <button class="pf-reel" type="button" id="penguin-fishing-reel" data-penguin-fishing-reel aria-label="收竿，尝试钓起钓钩范围内的目标" aria-controls="penguin-fishing-canvas" aria-describedby="penguin-fishing-input-help" disabled><span aria-hidden="true">🎣</span> 收竿 · 空格</button>
+        <div class="controls pf-controls" role="group" aria-label="游戏控制">
+          <button class="btn" type="button" id="penguin-fishing-start" data-penguin-fishing-start aria-label="开始企鹅钓鱼游戏" aria-controls="penguin-fishing-canvas">开始游戏</button>
+          <button class="btn ghost" type="button" id="penguin-fishing-pause" data-penguin-fishing-pause aria-label="暂停或继续游戏" aria-controls="penguin-fishing-canvas" aria-pressed="false" disabled>暂停</button>
+          <button class="btn ghost" type="button" id="penguin-fishing-restart" data-penguin-fishing-restart aria-label="清空本局成绩并重新开始" aria-controls="penguin-fishing-canvas">重新开始</button>
+        </div>
+        <p class="note">每局60秒 · 钓鱼得分 · 垃圾扣分 · 暂停时倒计时冻结</p>
+
+        <section id="penguin-fishing-result" class="pf-result" data-penguin-fishing-result hidden tabindex="-1" aria-labelledby="penguin-fishing-result-title" aria-live="polite" aria-atomic="true">
+          <h2 id="penguin-fishing-result-title">本次极地钓鱼结束！</h2>
+          <p>小企鹅收好鱼竿，来看看这一局的收获。</p>
+          <dl>
+            <div><dt>总分</dt><dd data-penguin-fishing-final-score>0</dd></div>
+            <div><dt>鱼获数量</dt><dd data-penguin-fishing-final-catches>0</dd></div>
+            <div><dt>最高纪录</dt><dd data-penguin-fishing-final-best>0</dd></div>
+          </dl>
+          <p>想再挑战一次？使用上方“重新开始”开启新的一局。</p>
+        </section>
+        <noscript><p class="pf-warning">此游戏需要启用 JavaScript 才能开始、收竿和计时。你仍可阅读玩法说明，或返回首页选择其他游戏。</p></noscript>
+      </div>
+
+      <aside class="pf-instructions" id="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">企鹅的钓鱼小课堂</h2>
+        <section>
+          <h3>如何收竿</h3>
+          <p id="penguin-fishing-input-help">点击“开始游戏”后，观察鱼群与钓钩。鱼游进钓钩范围时，用鼠标点击游戏画布或“收竿”按钮；手机上直接点按即可。键盘玩家可先用 Tab 聚焦画布，再按空格收竿。</p>
+          <p>所有操作按钮都可用 Tab 聚焦，再按 Enter 或空格激活。留意目标与钓钩的位置，把握收竿时机！</p>
+        </section>
+        <section>
+          <h3>鱼获与计分</h3>
+          <p id="penguin-fishing-rules">每局60秒。只有进入钓钩范围的目标才能被钓起；不同鱼有不同分值，成功钓鱼会增加分数和鱼获数量。钓到垃圾会扣分，且不计入鱼获。不要见到东西就收竿！</p>
+          <ul class="pf-legend" aria-label="目标类型说明">
+            <li><span class="pf-legend-icon" aria-hidden="true">🐟</span><span><strong>水下鱼群</strong><br>看准时机钓起，不同鱼的分值不同。</span></li>
+            <li><span class="pf-legend-icon" aria-hidden="true">🥫</span><span><strong>漂浮垃圾</strong><br>钓到会扣分，小心避开。</span></li>
+          </ul>
+        </section>
+        <section>
+          <h3>暂停、重开与纪录</h3>
+          <p>需要休息时点击“暂停”，鱼群和倒计时都会冻结；使用同一按钮继续。点击“重新开始”会清空本局分数和鱼获，重新进行60秒挑战。</p>
+          <p>时间结束后显示总分、鱼获数量和最高纪录。最高纪录保存在当前浏览器本地；清除网站数据或更换浏览器后，纪录不会随之保留。</p>
+        </section>
+        <a class="pf-home-link" href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>和小企鹅一起享受极地钓鱼时光 · 纪录仅保存在本地浏览器</span></div></footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/penguin-fishing.js"></script>
+</body>
+</html>
