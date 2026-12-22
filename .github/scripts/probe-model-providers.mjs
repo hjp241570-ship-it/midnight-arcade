@@ -16,8 +16,8 @@ for (const id of ["sol62", "fangzhou62"]) {
         ...(kind === "image" ? [{ type: "input_image", image_url: image }] : [])];
       const { response, data } = await fetchResponsesCompletion("evolve", config.model, chatModelEndpoint(config), {
         method: "POST", headers: { ...config.headers, Authorization: "Bearer " + config.apiKey,
-          "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({ model: config.model, input: [{role: "user", content}],
+          "Content-Type": "application/json", "User-Agent": "midnight-arcade-project-evolver/1.0", Accept: "text/event-stream" },
+        body: JSON.stringify({ model: config.model, instructions: "Follow the user request precisely. Return only the requested answer.", input: [{role: "user", content}],
           stream: true, store: false, max_output_tokens: 512 }),
         redirect: "error", signal: AbortSignal.timeout(120_000),
       });
