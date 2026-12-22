@@ -54,7 +54,8 @@ for (const id of ["sol62", "fangzhou62"]) {
       }
       console.log(JSON.stringify({event:"provider_probe",provider:id,model:config.model,kind,ok:true}));
     } catch {
-      failed = true;
+      // Only verified, enabled providers gate deployment. Jarvis 6.2 stays disabled until validated.
+      if (id !== "sol62" || process.env.JARVIS_SOL62_ENABLED === "true") failed = true;
       console.error(JSON.stringify({event:"provider_probe",provider:id,model:config.model,kind,ok:false}));
     }
   }

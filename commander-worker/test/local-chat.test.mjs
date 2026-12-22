@@ -46,7 +46,7 @@ function fixture(t) {
 test("local selection persists, shows online status and cannot become a paid provider request", async (t) => {
   const f = fixture(t);
   const menu = f.receive("/model");
-  assert.equal(menu.reply_markup.inline_keyboard.length, 8);
+  assert.equal(menu.reply_markup.inline_keyboard.length, 7);
   assert.match(f.receive("/model local").reply, /本地|qwen/i);
   assert.match(f.receive("你好").reply, /离线/);
   assert.equal(f.store.conversation.selectedModel(chatId), "local");

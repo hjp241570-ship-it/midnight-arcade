@@ -214,6 +214,7 @@ export class Conversation {
     }
     if (!modelId) return { reply: "未知聊天模型。请发送 /model 查看选项。" };
     const config = chatModelConfig(this.store.env, modelId);
+    if (config.available === false) return { reply: "当前贾维斯凭据尚未验证可用 6.2 Sol，请选择 /model fangzhou62；当前模型保持原选择。" };
     if (typeof config.apiKey !== "string" || !config.apiKey.trim()) {
       return { reply: "该聊天模型尚未配置 " + config.secretName + "，当前模型保持原选择。" };
     }

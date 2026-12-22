@@ -47,6 +47,9 @@ jobs:
         env:
           JARVIS_API_KEY: ${{ secrets.JARVIS_API_KEY }}
           ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
+          JARVIS_BASE_URL: ${{ vars.JARVIS_BASE_URL }}
+          ARCABOX_BASE_URL: ${{ vars.ARCABOX_BASE_URL }}
+          JARVIS_SOL62_ENABLED: ${{ vars.JARVIS_SOL62_ENABLED }}
         run: node .github/scripts/probe-model-providers.mjs
 
   deploy:

@@ -31,6 +31,7 @@ export function chatModelConfig(env, value = defaultChatModel) {
   const external = id !== "deepseek";
   return {
     id,
+    available: id !== "sol62" || env.JARVIS_SOL62_ENABLED === "true",
     model: external ? jarvisModels[id] : env.LLM_MODEL?.trim() || "deepseek-flash",
     api: external ? "responses" : "chat_completions",
     // This identifies our request adapter; upstream image acceptance is checked by each response.
@@ -46,8 +47,9 @@ export function chatModelConfig(env, value = defaultChatModel) {
 export function chatModelOptions(env) {
   return ["deepseek", "sol", "astra", "astra63", "fangzhou", "sol62", "fangzhou62", "local"].map((id) => {
     const config = chatModelConfig(env, id);
+    if (config.available === false) return null;
     return { id, model: config.model, label: chatModelLabel(env, id), configured: typeof config.apiKey === "string" && !!config.apiKey.trim() };
-  });
+  }).filter(Boolean);
 }
 
 export function chatModelLabel(env, value) {

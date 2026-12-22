@@ -25,7 +25,7 @@ test("chat model registry resolves only approved aliases without exposing creden
   assert.equal(normalizeChatModel("arbitrary-model"), null);
   assert.throws(() => chatModelConfig(env, "arbitrary-model"));
   const options = chatModelOptions(env);
-  assert.equal(options.length, 8);
+  assert.equal(options.length, 7);
   assert.ok(options.filter((entry) => !["local", "fangzhou", "fangzhou62"].includes(entry.id)).every((entry) => entry.configured));
   assert.equal(options.find((entry) => entry.id === "local").configured, false);
   assert.doesNotMatch(JSON.stringify(options), /fixture-|apiKey|secretName/);
@@ -440,4 +440,11 @@ test("image network, timeout and protocol failures have bounded visible messages
       globalThis.fetch = originalFetch;
     }
   }
+});
+
+
+test("unverified Jarvis 6.2 is hidden until explicitly enabled after a live check", () => {
+  assert.equal(chatModelOptions(env).some((m) => m.id === "sol62"), false);
+  assert.equal(chatModelConfig(env, "sol62").available, false);
+  assert.equal(chatModelOptions({...env,JARVIS_SOL62_ENABLED:"true"}).some((m) => m.id === "sol62"), true);
 });
