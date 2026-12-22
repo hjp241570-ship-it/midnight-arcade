@@ -3,11 +3,13 @@ import json
 import tempfile
 import subprocess
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge
-from local_chat import ChatBridge, GpuCoordinator, OllamaClient, MODEL
+from local_chat import (ChatBridge, GpuCoordinator, OllamaClient, MODEL, SYSTEM_PROMPT,
+                        WARM_SECONDS, FAST_POLL_SECONDS, IDLE_POLL_SECONDS)
 
 TASK = {"task_id": "e6f7bd5e-9e59-4e5c-8703-8644c89e241f", "lease_token": "fixture-lease",
         "deadline": 1800000300000, "model": MODEL, "messages": [{"role": "user", "content": "fixture hello"}]}
@@ -88,7 +90,59 @@ class LocalChatTests(unittest.TestCase):
     def make_agent(self):
         return ChatBridge(self.config, self.worker, self.ollama, self.gpu, clock=lambda: 1800000000)
 
-    def test_chat_waits_for_images_and_comfy_memory_then_releases_ollama(self):
+    def test_worker_messages_are_accepted_by_python(self):
+        root = Path(__file__).resolve().parents[2]
+        script = """import {localMessages} from './commander-worker/src/local-chat.mjs';
+        console.log(JSON.stringify([1, 200, 1000].map(n => localMessages('继续😀',
+          Array.from({length:10}, () => ({user:'问😀'.repeat(n), assistant:'答'.repeat(n)}))))));"""
+        cases = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script], cwd=root))
+        requests = []
+        def http(url, data, headers, timeout, **kwargs):
+            requests.append(json.loads(data))
+            return bridge.HttpResult(200, {'model':MODEL, 'done':True, 'done_reason':'stop',
+                'message':{'content':'ok'}})
+        client = OllamaClient('http://127.0.0.1:11434', http)
+        self.assertEqual(len(cases[0]), 22)
+        for messages in cases:
+            self.assertEqual(messages[0]['content'], SYSTEM_PROMPT)
+            self.assertEqual(client.chat(messages)['reply'], 'ok')
+        from local_chat import MESSAGE_BUDGET, MAX_MESSAGES
+        self.assertEqual(MAX_MESSAGES, 22)
+        for messages in ([{'role':'user','content':'x'}] * 23,
+                         [{'role':'user','content':'x' * MESSAGE_BUDGET}]):
+            with self.assertRaises(ValueError):
+                client.chat(messages)
+        self.assertEqual(len(requests), len(cases))
+
+    def test_warm_configuration_bounds(self):
+        from local_chat import _warm_seconds
+        for value, expected in [('0',0), ('-1',0), ('1800',1800), ('1801',1800), ('bad',120)]:
+            with self.subTest(value=value), patch.dict('os.environ', {'LOCAL_CHAT_KEEP_ALIVE_SECONDS':value}):
+                self.assertEqual(_warm_seconds(), expected)
+
+    def test_zero_keepalive_unloads_after_success(self):
+        with patch('local_chat.WARM_SECONDS', 0):
+            self.agent.tick()
+            self.agent.tick()
+        self.assertEqual(self.ollama.unloads, 1)
+        self.assertEqual(self.ollama.loaded(), [])
+
+    def test_warm_window_expires(self):
+        now = [1800000000]
+        self.agent.clock = lambda: now[0]
+        self.agent.hot_until = now[0] + 120
+        self.assertEqual(self.agent.poll_delay(), FAST_POLL_SECONDS)
+        now[0] += 120
+        self.assertEqual(self.agent.poll_delay(), IDLE_POLL_SECONDS)
+
+    def test_failed_unload_blocks_image(self):
+        self.ollama.models = [MODEL]
+        self.ollama.unload = lambda: False
+        self.gpu.after_chat(warm=False)
+        self.assertTrue(self.gpu.chat_started)
+        self.assertFalse(self.gpu.prepare_image())
+
+    def test_chat_waits_for_images_and_comfy_memory_then_keeps_model_warm(self):
         self.agent.tick({"state": "running"})
         self.assertEqual(self.ollama.calls, [])
         self.assertEqual(self.comfy.calls, [])
@@ -106,10 +160,49 @@ class LocalChatTests(unittest.TestCase):
         self.agent.tick()
         self.agent.tick()
         self.assertEqual(len(self.ollama.calls), 1)
-        self.assertGreater(self.ollama.unloads, 0)
+        self.assertEqual(self.ollama.unloads, 0)
+        self.assertEqual(self.ollama.loaded(), [MODEL])
+        self.assertEqual(self.agent.poll_delay(), FAST_POLL_SECONDS)
+        self.assertTrue(self.gpu.prepare_image())
+        self.assertEqual(self.ollama.unloads, 1)
+        self.assertEqual(self.ollama.loaded(), [])
+        self.assertFalse(any(path == "/interrupt" for path, _ in self.comfy.calls))
+
+    def test_second_chat_reuses_warm_model_without_comfy_release_roundtrip(self):
+        self.ollama.models = [MODEL]
+        self.agent.tick()
+        self.assertEqual(len(self.ollama.calls), 1)
+        self.assertEqual(self.comfy.calls, [])
+        self.assertEqual(self.ollama.unloads, 0)
+        self.assertEqual(self.ollama.loaded(), [MODEL])
+        second = copy.deepcopy(TASK)
+        second["task_id"] = "f6f7bd5e-9e59-4e5c-8703-8644c89e241f"
+        self.worker.task = second
+        self.worker.newly = True
+        self.agent.tick()
+        self.assertEqual(len(self.ollama.calls), 2)
+        self.assertEqual(self.comfy.calls, [])
+        self.assertEqual(self.ollama.unloads, 0)
+
+    def test_poll_delay_accelerates_during_warm_window_and_gpu_wait(self):
+        self.assertEqual(self.agent.poll_delay(), IDLE_POLL_SECONDS)
+        self.agent.hot_until = 1800000000 + WARM_SECONDS
+        self.assertEqual(self.agent.poll_delay(), FAST_POLL_SECONDS)
+        self.agent.hot_until = 0.0
+        self.gpu.phase = "waiting_gpu"
+        self.assertEqual(self.agent.poll_delay(), FAST_POLL_SECONDS)
+
+    def test_failed_generation_still_unloads_before_image_can_start(self):
+        def fail(messages):
+            self.ollama.models = [MODEL]
+            raise TimeoutError()
+
+        self.ollama.chat = fail
+        self.agent.tick()  # ComfyUI release round trip.
+        self.agent.tick()  # Generation attempt fails.
+        self.assertEqual(self.ollama.unloads, 1)
         self.assertEqual(self.ollama.loaded(), [])
         self.assertTrue(self.gpu.prepare_image())
-        self.assertFalse(any(path == "/interrupt" for path, _ in self.comfy.calls))
 
     def test_manually_loaded_unrelated_models_are_never_forcibly_unloaded(self):
         self.ollama.models = ["qwen3:8b"]
@@ -153,7 +246,7 @@ class LocalChatTests(unittest.TestCase):
         self.assertEqual(self.ollama.calls, [])
         self.assertIsNone(self.agent.active)
 
-    def test_native_ollama_request_is_fixed_local_chat_with_bounded_context_and_keepalive_zero(self):
+    def test_native_ollama_request_is_fixed_local_chat_with_bounded_context_and_warm_keepalive(self):
         requests = []
         def http(url, data, headers, timeout, **kwargs):
             requests.append((url, json.loads(data), headers, timeout))
@@ -164,10 +257,24 @@ class LocalChatTests(unittest.TestCase):
         self.assertEqual(result["reply"], "fixture answer")
         self.assertEqual(requests[0][0], "http://127.0.0.1:11434/api/chat")
         self.assertEqual(requests[0][1]["model"], MODEL)
-        self.assertEqual(requests[0][1]["keep_alive"], 0)
-        self.assertEqual(requests[0][1]["options"]["num_ctx"], 4096)
+        self.assertEqual(requests[0][1]["keep_alive"], WARM_SECONDS)
+        self.assertEqual(requests[0][1]["options"]["num_ctx"], 6144)
+        self.assertEqual(requests[0][1]["options"]["temperature"], 0.4)
         self.assertFalse(requests[0][1]["stream"])
         self.assertNotIn("Authorization", requests[0][2])
+
+    def test_local_system_prompt_is_overridden_even_when_worker_sends_its_own(self):
+        requests = []
+        def http(url, data, headers, timeout, **kwargs):
+            requests.append((url, json.loads(data)))
+            return bridge.HttpResult(200, {"model": MODEL, "done": True, "done_reason": "stop",
+                "message": {"role": "assistant", "content": "fixture answer"}, "prompt_eval_count": 12, "eval_count": 3})
+        client = OllamaClient("http://127.0.0.1:11434", http)
+        original = [{"role": "system", "content": "旧提示词"}, {"role": "user", "content": "你好"}]
+        client.chat(original)
+        self.assertEqual(requests[0][1]["messages"][0]["content"], SYSTEM_PROMPT)
+        self.assertEqual(requests[0][1]["messages"][1]["content"], "你好")
+        self.assertEqual(original[0]["content"], "旧提示词")  # caller's list is not mutated
 
     def test_incomplete_model_replies_and_tool_calls_are_rejected(self):
         for extra in [{"done": False}, {"model": "paid-cloud"}, {"message": {"content": "x", "tool_calls": [{}]}}]:

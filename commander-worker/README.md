@@ -62,9 +62,9 @@ Telegram 私聊发送 `/draw 雨窗边的一只橘猫`；普通消息仍走原�
 
 发送 `/model local`（或 `/model qwen`）选择电脑上的 `R4C3R/qwen2.5-7b-instruct-heretic:q4_k_m`，再正常发文字；`/model sol` 等可切回云端。模型选择按私聊保存，切换保留历史，`/clear` 清历史但保留模型选择，`/status` 显示本地在线及显存等待状态。本地仅纯文字聊天，不生成工具提案、不识图；`/draw`、提醒列表等固定命令仍可使用。离线、超时或失败不会自动切换收费模型。
 
-复用现有 `LOCAL_IMAGE_SECRET` 配对及 `D:\AI\telegram-image-bridge` 启动程序，不需要新 Secret、公网端口或新的 Telegram Webhook。电脑、Ollama 和新版桥接需在线；ComfyUI 只在生图时需要。聊天推理发生在电脑，Telegram/Worker 仍传递消息并保存有界对话历史，并非全程离线。发送给本地模型的短提示与历史按 UTF-8 预算裁剪（包含最近长回复节选），4K 上下文、每次最多 768 输出 tokens；当前单条文字最多 2200 UTF-8 字节，过长会要求分段。`/usage` 记录 Ollama 实际返回的 token 数，不代表付费云端调用。
+复用现有 `LOCAL_IMAGE_SECRET` 配对及 `D:\AI\telegram-image-bridge` 启动程序，不需要新 Secret、公网端口或新的 Telegram Webhook。电脑、Ollama 和新版桥接需在线；ComfyUI 只在生图时需要。聊天推理发生在电脑，Telegram/Worker 仍传递消息并保存有界对话历史，并非全程离线。发送给本地模型的短提示与历史按 UTF-8 预算裁剪（包含最近长回复节选），6144-token 上下文、每次最多 768 输出 tokens；当前单条文字最多 2200 UTF-8 字节，过长会要求分段。`/usage` 记录 Ollama 实际返回的 token 数，不代表付费云端调用。
 
-聊天与生图由同一桥接串行协调：有图片任务时聊天等候；仅在 ComfyUI 队列空闲后请求释放闲置模型，并确认显存释放，再运行 Qwen。回复后 `keep_alive=0` 卸载本任务模型，图片提交前再次检查 Ollama。其它手动加载的 Ollama 模型不会被强制卸载。不会取消手动 ComfyUI 图像任务；外部软件直接使用显卡时仍需自行协调。队列最多三项，等待及生成合计最多五分钟。新消息、清空或切换模型会使旧任务/迟到回复失效；桥接在推理前复核任务，进程中断后不盲目重复推理，上传重试复用本地已保存的回复。
+聊天与生图由同一桥接串行协调：有图片任务时聊天等候；仅在 ComfyUI 队列空闲后请求释放闲置模型，并确认显存释放，再运行 Qwen。回复成功后模型保留约 2 分钟（`LOCAL_CHAT_KEEP_ALIVE_SECONDS` 可调，默认 120 秒）供连续聊天复用，避免每次重新加载；生图任务到来时先卸载 Ollama 再提交。失败或超时仍走保守卸载。热窗内轮询从 5 秒缩到 1 秒；其它手动加载的 Ollama 模型不会被强制卸载。不会取消手动 ComfyUI 图像任务；外部软件直接使用显卡时仍需自行协调。队列最多三项，等待及生成合计最多五分钟。新消息、清空或切换模型会使旧任务/迟到回复失效；桥接在推理前复核任务，进程中断后不盲目重复推理，上传重试复用本地已保存的回复。
 
 测试：`python.exe -B -m unittest discover -s commander-worker/local-bridge -p "test_*.py"`；固定探针通过 `start.ps1 -CheckChat` 走真实 Worker 队列和本地模型，使用虚构历史验证上下文，不发送 Telegram 消息、不调用付费模型。
 
@@ -97,3 +97,8 @@ Telegram 私聊发送 `/draw 雨窗边的一只橘猫`；普通消息仍走原�
 Worker：`node --test commander-worker/test/task-store.test.mjs`。
 
 本地桥接：在桥接目录使用 ComfyUI 便携 Python，运行 `python.exe -B -s -X utf8 test_bridge.py`。测试使用本地伪造响应，不联系真实 Telegram，也不消耗模型 token。
+
+本地聊天协议最多 22 条消息（系统提示、最多 10 轮历史及当前输入），紧凑 JSON 的 UTF-8 总预算为 5600 字节；Worker 和 Python 在使用相同系统提示后校验。每次最多输出 768 tokens，单条用户输入仍限 2200 UTF-8 字节。模型仅提供文字回复，没有命令、文件修改、联网、生图或定时任务工具。
+保温设置 `LOCAL_CHAT_KEEP_ALIVE_SECONDS` 在桥接启动时读取，取值限制为 0–1800 秒，非法整数回退到 120 秒；0 表示回复后立即卸载。修改配置后需要重启桥接。
+
+Telegram 方舟备用聊天：设置 Worker Secret `ARCABOX_API_KEY`（可选 `ARCABOX_BASE_URL`），`/model fangzhou` 选择 `gpt-6.1-sol（方舟）`，`/model sol` 切回贾维斯；方舟使用 Responses 协议并支持图片输入。两家凭据独立，不会自动切换。GitHub Actions 部署时会从同名仓库 Secret 同步方舟凭据。

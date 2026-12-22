@@ -25,8 +25,8 @@ test("chat model registry resolves only approved aliases without exposing creden
   assert.equal(normalizeChatModel("arbitrary-model"), null);
   assert.throws(() => chatModelConfig(env, "arbitrary-model"));
   const options = chatModelOptions(env);
-  assert.equal(options.length, 5);
-  assert.ok(options.filter((entry) => entry.id !== "local").every((entry) => entry.configured));
+  assert.equal(options.length, 6);
+  assert.ok(options.filter((entry) => !["local", "fangzhou"].includes(entry.id)).every((entry) => entry.configured));
   assert.equal(options.find((entry) => entry.id === "local").configured, false);
   assert.doesNotMatch(JSON.stringify(options), /fixture-|apiKey|secretName/);
   assert.equal(chatModelOptions({})[1].configured, false);

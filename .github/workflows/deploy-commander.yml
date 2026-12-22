@@ -72,6 +72,16 @@ jobs:
           fi
       - name: Install pinned Wrangler CLI
         run: npm install --global wrangler@4.169.0
+      - name: Configure optional Arcabox Worker credential
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
+        shell: bash
+        run: |
+          if [[ -n "$ARCABOX_API_KEY" ]]; then
+            printf '%s' "$ARCABOX_API_KEY" | wrangler secret put ARCABOX_API_KEY --config commander-worker/wrangler.jsonc
+          fi
       - name: Deploy with Wrangler
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

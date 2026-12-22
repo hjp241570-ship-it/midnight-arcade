@@ -1,5 +1,7 @@
 export const localChatModel = "R4C3R/qwen2.5-7b-instruct-heretic:q4_k_m";
 const lifetime = 5 * 60_000, onlineWindow = 90_000;
+export const localChatMaxMessages = 22, localChatMessageBudget = 5600;
+const historyTurns = (localChatMaxMessages - 2) / 2, messageBudget = localChatMessageBudget;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const phases = new Set(["idle", "waiting_gpu", "generating", "returning", "image", "offline", "waiting_other_model"]);
 const failures = new Set(["generation_failed", "generation_timeout", "generation_interrupted", "invalid_response", "model_unavailable"]);
@@ -18,23 +20,23 @@ export const localOfflineReply = "本地 Qwen 电脑当前离线，或 Ollama/�
 
 export function localMessages(text, history = []) {
   if (typeof text !== "string" || !text.trim() || bytes(text) > 2200) throw new RangeError("本地聊天单条消息请控制在约 700 个汉字以内，较长内容请分段发送。");
-  const system = { role: "system", content: "你是用户的中文聊天助手。自然回答当前问题，结合已提供的聊天历史。只输出回复正文，不输出 JSON。你没有执行命令、修改文件、联网、生图或安排任务的工具，不得声称已经执行这些操作。" };
-  const turns = history.slice(-6).filter((turn) => typeof turn?.user === "string" && (turn.assistant === null || typeof turn.assistant === "string"))
+  const system = { role: "system", content: "你是用户的中文聊天伙伴，聪明、自然、有主见。结合聊天历史准确理解用户的问题和上下文，给出具体、有用的回答；先说结论，再按需简要解释，避免空泛客套。不知道就说不知道，不要编造事实。只输出回复正文，不要输出 JSON 或任何内部思考。你没有执行命令、修改文件、联网、生图或安排任务的工具，不得声称已经执行这些操作。" };
+  const turns = history.slice(-historyTurns).filter((turn) => typeof turn?.user === "string" && (turn.assistant === null || typeof turn.assistant === "string"))
     .map((turn) => [{ role: "user", content: turn.user }, ...(turn.assistant === null ? [] : [{ role: "assistant", content: turn.assistant }])]);
   const current = { role: "user", content: text };
   let messages = [system, ...turns.flat(), current];
-  while (turns.length > 1 && bytes(JSON.stringify(messages)) > 2800) {
+  while (turns.length > 1 && bytes(JSON.stringify(messages)) > messageBudget) {
     turns.shift(); messages = [system, ...turns.flat(), current];
   }
-  if (turns.length && bytes(JSON.stringify(messages)) > 2800) {
-    const remaining = 2800 - bytes(JSON.stringify([system, current])) - 120;
+  if (turns.length && bytes(JSON.stringify(messages)) > messageBudget) {
+    const remaining = messageBudget - bytes(JSON.stringify([system, current])) - 120;
     if (remaining >= 240) {
-      const previous = turns[0], user = excerpt(previous[0].content, Math.min(500, Math.floor(remaining / 3)));
+      const previous = turns[0], user = excerpt(previous[0].content, Math.min(800, Math.floor(remaining / 3)));
       const assistant = previous[1] ? excerpt(previous[1].content, remaining - bytes(user), true) : null;
       messages = [system, { role: "user", content: user }, ...(assistant === null ? [] : [{ role: "assistant", content: assistant }]), current];
     } else messages = [system, current];
   }
-  if (bytes(JSON.stringify(messages)) > 2800) throw new RangeError("本地聊天消息过长，请分段发送。");
+  if (bytes(JSON.stringify(messages)) > messageBudget) throw new RangeError("本地聊天消息过长，请分段发送。");
   return messages;
 }
 

@@ -937,7 +937,7 @@ def main(argv=None) -> int:
                     raise
                 except Exception as exc:
                     log("bridge_retry_pending", reason=type(exc).__name__)
-                stop.wait(bridge.poll_delay())
+                stop.wait(min(bridge.poll_delay(), chat.poll_delay()))
     except KeyboardInterrupt:
         print("\n桥接程序已停止。未完成任务保留，下次启动会恢复，不会盲目重新生成。")
         return 0

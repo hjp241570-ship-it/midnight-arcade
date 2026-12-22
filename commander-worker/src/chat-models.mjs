@@ -2,6 +2,7 @@ import { localChatModel } from "./local-chat.mjs";
 
 const aliases = new Map([
   ["deepseek", "deepseek"],
+  ["fangzhou", "fangzhou"], ["arcabox", "fangzhou"], ["方舟", "fangzhou"],
   ["sol", "sol"], ["gpt-6.1-sol", "sol"],
   ["astra", "astra"], ["gpt-6-astra", "astra"],
   ["astra63", "astra63"], ["gpt-6.3-astra", "astra63"],
@@ -22,6 +23,9 @@ export function chatModelConfig(env, value = defaultChatModel) {
   if (!id) throw new RangeError("Unknown chat model");
   if (id === "local") return { id, model: localChatModel, api: "local_bridge", imageInput: null,
     apiKey: env.LOCAL_IMAGE_SECRET, secretName: "LOCAL_IMAGE_SECRET", timeoutMs: 300_000 };
+  if (id === "fangzhou") return { id, model: "gpt-6.1-sol", api: "responses", imageInput: "responses",
+    baseUrl: env.ARCABOX_BASE_URL?.trim() || "https://arcabox.org/v1",
+    apiKey: env.ARCABOX_API_KEY, secretName: "ARCABOX_API_KEY", headers: {"x-openai-actor-authorization":"local-image-extension"}, timeoutMs: 60_000 };
   const external = id !== "deepseek";
   return {
     id,
@@ -38,14 +42,15 @@ export function chatModelConfig(env, value = defaultChatModel) {
 }
 
 export function chatModelOptions(env) {
-  return ["deepseek", "sol", "astra", "astra63", "local"].map((id) => {
+  return ["deepseek", "sol", "astra", "astra63", "fangzhou", "local"].map((id) => {
     const config = chatModelConfig(env, id);
-    return { id, model: config.model, configured: typeof config.apiKey === "string" && !!config.apiKey.trim() };
+    return { id, model: config.model, label: chatModelLabel(env, id), configured: typeof config.apiKey === "string" && !!config.apiKey.trim() };
   });
 }
 
 export function chatModelLabel(env, value) {
-  return chatModelConfig(env, value || defaultChatModel).model;
+  const config = chatModelConfig(env, value || defaultChatModel);
+  return config.model + (config.id === "fangzhou" ? "（方舟）" : ["sol", "astra", "astra63"].includes(config.id) ? "（贾维斯）" : "");
 }
 
 export function chatModelEndpoint(config) {

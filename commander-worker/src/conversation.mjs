@@ -195,10 +195,10 @@ export class Conversation {
     const options = chatModelOptions(this.store.env);
     return {
       reply: "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)) +
-        "\n选择下方模型，或发送 /model sol、/model astra、/model astra63、/model deepseek、/model local。\n" + this.store.localChat.status() +
+        "\n选择下方模型，或发送 /model sol、/model astra、/model astra63、/model fangzhou、/model deepseek、/model local。\n" + this.store.localChat.status() +
         (options.some(({ configured }) => !configured) ? "\n标为未配置的模型需要先配置对应服务或本地配对。" : ""),
       reply_markup: { inline_keyboard: options.map(({ id, model, configured }) => [{
-        text: (id === "local" ? "本地 Qwen 7B" : model) + (configured ? "" : "（未配置）"), callback_data: "model:" + id + ":" + menuId,
+        text: (id === "local" ? "本地 Qwen 7B" : chatModelLabel(this.store.env, id)) + (configured ? "" : "（未配置）"), callback_data: "model:" + id + ":" + menuId,
       }]) },
     };
   }

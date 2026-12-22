@@ -178,7 +178,7 @@ test("model context rejects private or credential-bearing site URLs and does not
   const context = buildModelContext(f.store, 1, "astra63");
   assert.deepEqual(context.configured, { siteEdit: false, siteAutomation: false, projectEdit: false,
     projectAutomation: false, urlMonitor: false, localImage: false });
-  assert.deepEqual(context.selectedModel, { id: "astra63", label: "gpt-6.3-astra" });
+  assert.deepEqual(context.selectedModel, { id: "astra63", label: "gpt-6.3-astra（贾维斯）" });
   assert.equal(context.timeZone, "Asia/Shanghai");
   assert.ok(Number.isFinite(Date.parse(context.capturedAt)));
 });

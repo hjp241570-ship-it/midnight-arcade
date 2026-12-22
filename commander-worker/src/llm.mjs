@@ -192,6 +192,7 @@ export async function draftReply(env, text, history, previous, updateId, modelId
       ({ response, data } = await call("telegram", model, url, {
       method: "POST",
       headers: {
+        ...config.headers,
         Authorization: "Bearer " + config.apiKey,
         "Content-Type": "application/json",
         "User-Agent": "midnight-arcade-commander/1.0",

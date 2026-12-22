@@ -2,12 +2,29 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
 
 MODEL = "R4C3R/qwen2.5-7b-instruct-heretic:q4_k_m"
 IDENTITY = {"agent_id": "home-pc", "protocol_version": 1, "model": MODEL}
+SYSTEM_PROMPT = "你是用户的中文聊天伙伴，聪明、自然、有主见。结合聊天历史准确理解用户的问题和上下文，给出具体、有用的回答；先说结论，再按需简要解释，避免空泛客套。不知道就说不知道，不要编造事实。只输出回复正文，不要输出 JSON 或任何内部思考。你没有执行命令、修改文件、联网、生图或安排任务的工具，不得声称已经执行这些操作。"
+
+
+def _warm_seconds() -> int:
+    try:
+        value = int(os.environ.get("LOCAL_CHAT_KEEP_ALIVE_SECONDS", "120"))
+    except ValueError:
+        value = 120
+    return max(0, min(1800, value))
+
+
+WARM_SECONDS = _warm_seconds()
+MAX_MESSAGES = 22
+MESSAGE_BUDGET = 5600
+FAST_POLL_SECONDS = 1.0
+IDLE_POLL_SECONDS = 5.0
 
 
 class OllamaClient:
@@ -37,16 +54,23 @@ class OllamaClient:
         return MODEL.lower() not in [name.lower() for name in self.loaded()]
 
     def chat(self, messages):
-        if not isinstance(messages, list) or not messages or len(messages) > 14:
+        if not isinstance(messages, list) or not messages or len(messages) > MAX_MESSAGES:
             raise ValueError("Invalid local chat context")
-        if len(json.dumps(messages, ensure_ascii=False).encode()) > 3200:
-            raise ValueError("Local chat context too large")
         for message in messages:
             if (not isinstance(message, dict) or set(message) != {"role", "content"}
                     or message["role"] not in {"system", "user", "assistant"} or not isinstance(message["content"], str)):
                 raise ValueError("Invalid chat message")
+        # Override the Worker-side system prompt locally so tuning takes effect
+        # without waiting for a Worker deploy; the Worker copy is kept in sync.
+        messages = [dict(message) for message in messages]
+        for message in messages:
+            if message["role"] == "system":
+                message["content"] = SYSTEM_PROMPT
+        # Match Worker JSON.stringify: UTF-8, compact separators, after prompt replacement.
+        if len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MESSAGE_BUDGET:
+            raise ValueError("Local chat context too large")
         data = self.request("/api/chat", {"model": MODEL, "messages": messages, "stream": False,
-                           "keep_alive": 0, "options": {"num_ctx": 4096, "num_predict": 768, "temperature": 0.7}}, timeout=180)
+                           "keep_alive": WARM_SECONDS, "options": {"num_ctx": 6144, "num_predict": 768, "temperature": 0.4}}, timeout=180)
         message = data.get("message", {})
         text = message.get("content")
         if (data.get("model", "").lower() != MODEL.lower() or data.get("done") is not True
@@ -73,9 +97,17 @@ class GpuCoordinator:
     def prepare_chat(self):
         self.phase = "waiting_gpu"
         try:
-            if any(name.lower() != MODEL.lower() for name in self.ollama.loaded()):
+            loaded = self.ollama.loaded()
+            if any(name.lower() != MODEL.lower() for name in loaded):
                 self.phase = "waiting_other_model"
                 return False
+            if MODEL.lower() in [name.lower() for name in loaded]:
+                # A warm chat model already owns the VRAM; skip the ComfyUI release round trip.
+                if self.comfy.online() and not self.comfy.idle():
+                    self.release_requested = False
+                    return False
+                self.release_requested = False
+                return True
             if not self.comfy.online():
                 return True
             if not self.comfy.idle():
@@ -96,8 +128,16 @@ class GpuCoordinator:
         except Exception:
             return False
 
-    def after_chat(self):
+    def after_chat(self, *, warm: bool):
         self.release_requested = False
+        if warm:
+            # Inference completed cleanly. Keep the model resident so the next
+            # chat avoids a multi-second reload; image tasks unload it explicitly.
+            self.chat_started = False
+            self.phase = "idle"
+            return
+        # A timeout or failed response leaves inference state uncertain: fall back
+        # to the conservative unload before any image work may share the GPU.
         try:
             self.chat_started = not self.ollama.unload()
         except Exception:
@@ -134,7 +174,14 @@ class ChatBridge:
         self.active = None
         self.phase = "idle"
         self.last_pulse = float("-inf")
+        self.hot_until = 0.0
         self.pulse_lock = threading.Lock()
+
+    def poll_delay(self) -> float:
+        if (self.active is not None or self.clock() < self.hot_until
+                or self.gpu.phase in {"waiting_gpu", "waiting_other_model"}):
+            return FAST_POLL_SECONDS
+        return IDLE_POLL_SECONDS
 
     def pulse(self):
         with self.pulse_lock:
@@ -152,6 +199,8 @@ class ChatBridge:
         self.db.commit()
 
     def tick(self, image_active=None):
+        if image_active:
+            self.hot_until = 0.0
         self.phase = "image" if image_active else self.phase
         try:
             self.pulse()
@@ -178,6 +227,7 @@ class ChatBridge:
             if row is None:
                 if response.payload.get("newly_claimed") is True:
                     self.save(task, "queued")
+                    self.hot_until = self.clock() + WARM_SECONDS
                 else:
                     self.save(task, "result", {"error": "generation_interrupted"})
             elif row["state"] == "generating":
@@ -206,16 +256,19 @@ class ChatBridge:
                 self.phase = "generating"
                 self.save(task, "generating")  # Persist before the only inference call.
                 self.gpu.chat_started = True
+                success = False
                 try:
                     result = self.ollama.chat(task["messages"])
+                    success = True
                 except TimeoutError:
                     result = {"error": "generation_timeout"}
                 except Exception as exc:
                     self.log("local_chat_generation_failed", task_id=task["task_id"], reason=type(exc).__name__)
                     result = {"error": "generation_failed"}
                 finally:
-                    self.gpu.after_chat()
+                    self.gpu.after_chat(warm=success and WARM_SECONDS > 0)
                 self.save(task, "result", result)
+                self.hot_until = self.clock() + WARM_SECONDS
         row = self.db.execute("SELECT * FROM replies WHERE task_id=?", (task["task_id"],)).fetchone()
         if row["state"] == "result":
             self.phase = "returning"

@@ -46,7 +46,7 @@ function fixture(t) {
 test("local selection persists, shows online status and cannot become a paid provider request", async (t) => {
   const f = fixture(t);
   const menu = f.receive("/model");
-  assert.equal(menu.reply_markup.inline_keyboard.length, 5);
+  assert.equal(menu.reply_markup.inline_keyboard.length, 6);
   assert.match(f.receive("/model local").reply, /本地|qwen/i);
   assert.match(f.receive("你好").reply, /离线/);
   assert.equal(f.store.conversation.selectedModel(chatId), "local");
@@ -148,11 +148,31 @@ test("authenticated deployment probes use fixed history and never send Telegram 
 test("local history stays bounded, keeps recent turns and rejects oversized current input", () => {
   const history = Array.from({ length: 12 }, (_, i) => ({ user: "问".repeat(300) + i, assistant: "答".repeat(300) + i }));
   const messages = localMessages("现在的问题", history);
-  assert.ok(new TextEncoder().encode(JSON.stringify(messages)).length <= 2800);
+  assert.ok(new TextEncoder().encode(JSON.stringify(messages)).length <= 5600);
+  assert.ok(messages[0].content.includes("聪明、自然、有主见"));
   assert.equal(messages.at(-1).content, "现在的问题");
   assert.throws(() => localMessages("长".repeat(800)), /分段/);
   assert.equal(history.length, 12);
   const continuation = localMessages("继续", [{ user: "此前问题".repeat(200), assistant: "长回复".repeat(900) + "last-detail" }]);
   assert.ok(continuation.some((m) => m.role === "assistant" && m.content.endsWith("last-detail")));
-  assert.ok(new TextEncoder().encode(JSON.stringify(continuation)).length <= 2800);
+  assert.ok(new TextEncoder().encode(JSON.stringify(continuation)).length <= 5600);
+});
+
+
+test("local chat preserves ten short turns and states its actual capabilities", () => {
+  const messages = localMessages("continue", Array.from({length: 10}, () => ({user:"hi", assistant:"hello"})));
+  assert.equal(messages.length, 22);
+  assert.match(messages[0].content, /没有执行命令、修改文件、联网、生图或安排任务的工具/);
+});
+
+
+test("Telegram Arcabox model keeps provider routing and image capability separate from Jarvis", () => {
+  const env = {ARCABOX_API_KEY:"fixture-arcabox", JARVIS_API_KEY:"fixture-jarvis"};
+  const arc = chatModelConfig(env, "fangzhou"), jarvis = chatModelConfig(env, "sol");
+  assert.equal(arc.model, jarvis.model);
+  assert.equal(arc.imageInput, "responses");
+  assert.equal(chatModelEndpoint(arc).href, "https://arcabox.org/v1/responses");
+  assert.equal(arc.apiKey, env.ARCABOX_API_KEY);
+  assert.equal(jarvis.apiKey, env.JARVIS_API_KEY);
+  assert.equal(chatModelConfig({JARVIS_API_KEY:"fixture"}, "fangzhou").apiKey, undefined);
 });
