@@ -1,0 +1,364 @@
+/* 恐龙快递员专用样式；仅作用于本页。
+ * 页面已加载本文件。角色、滑板、包裹和三类障碍由控制器绘制到 Canvas；
+ * CSS 不遮盖游戏图形，也不使用文字按钮替代场景。
+ * body 前缀用于覆盖页面内的基础布局样式，无需修改公共样式。
+ */
+body.dinosaur-delivery {
+  --dd-bg: #f3f5e8;
+  --dd-panel: #fffef7;
+  --dd-ink: #203d35;
+  --dd-muted: #52665a;
+  --dd-line: #b7cbb0;
+  --dd-green: #236449;
+  --dd-mint: #e6f2dc;
+  --dd-gold: #ffda7c;
+  background: radial-gradient(ellipse at top left, #e1efda, transparent 65%), var(--dd-bg);
+  color: var(--dd-ink);
+  color-scheme: light;
+}
+body.dinosaur-delivery .wrap { min-width: 0; }
+body.dinosaur-delivery .topbar,
+body.dinosaur-delivery .footer {
+  background: #fffef7;
+  border-color: var(--dd-line);
+}
+body.dinosaur-delivery .logo,
+body.dinosaur-delivery .game-head h1 { color: var(--dd-ink); }
+body.dinosaur-delivery .logo b { color: var(--dd-green); }
+body.dinosaur-delivery .nav a,
+body.dinosaur-delivery .game-head p,
+body.dinosaur-delivery .footer { color: var(--dd-muted); }
+body.dinosaur-delivery .nav a:hover {
+  color: var(--dd-ink);
+  background: var(--dd-mint);
+}
+body.dinosaur-delivery .game-head {
+  align-items: center;
+  padding-bottom: 22px;
+}
+body.dinosaur-delivery .game-head > div { min-width: 0; }
+body.dinosaur-delivery .game-head h1 {
+  font-size: clamp(28px, 5vw, 38px);
+  line-height: 1.3;
+}
+body.dinosaur-delivery .game-head .dd-eyebrow {
+  margin: 0 0 8px;
+  color: var(--dd-green);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+body.dinosaur-delivery .dd-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 24px;
+  margin-bottom: 36px;
+}
+body.dinosaur-delivery .dd-stage {
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 20px;
+  overflow: visible;
+  border: 1px solid var(--dd-line);
+  border-radius: 22px;
+  background: linear-gradient(160deg, #fffef7, #edf5e6);
+  box-shadow: 0 10px 28px #203d3510;
+}
+body.dinosaur-delivery .dd-hud {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  font-family: var(--font-title);
+}
+body.dinosaur-delivery .dd-hud > span {
+  min-width: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--dd-line);
+  border-radius: 12px;
+  background: var(--dd-panel);
+  color: var(--dd-muted);
+  font-size: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+body.dinosaur-delivery .dd-hud output {
+  display: inline-block;
+  margin-left: 6px;
+  color: var(--dd-green);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+body.dinosaur-delivery [data-dino-collisions] { color: #983d2c; }
+body.dinosaur-delivery .dd-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3.5em;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--dd-line);
+  border-radius: 12px;
+  background: var(--dd-mint);
+  color: var(--dd-ink);
+  font-weight: 700;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+body.dinosaur-delivery .dd-progress { margin: 16px 0; text-align: left; }
+body.dinosaur-delivery .dd-progress label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--dd-muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+body.dinosaur-delivery .dd-progress output {
+  color: var(--dd-green);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+body.dinosaur-delivery progress {
+  display: block;
+  width: 100%;
+  height: 14px;
+  margin-top: 8px;
+  overflow: hidden;
+  border: 1px solid #8da78a;
+  border-radius: 999px;
+  background: #e0e9d8;
+  accent-color: var(--dd-green);
+}
+body.dinosaur-delivery progress::-webkit-progress-bar { background: #e0e9d8; }
+body.dinosaur-delivery progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--dd-green);
+}
+body.dinosaur-delivery progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--dd-green);
+}
+/* 保持 960 × 540 的逻辑坐标比例，不拉伸绘制出的角色或碰撞物。
+ * 焦点框放在画布内，避免被圆角容器裁切。 */
+body.dinosaur-delivery .dd-canvas-wrap {
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 2px solid #658d6b;
+  border-radius: 18px;
+  background: #d3efde;
+  box-shadow: 0 5px 0 #c6d9bb;
+}
+body.dinosaur-delivery canvas[data-dino-canvas] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(#cceee4 0%, #e8f4cf 70%, #92be76 70%, #729f58 100%);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+body.dinosaur-delivery .btn {
+  min-height: 48px;
+  padding: 12px 18px;
+  border: 1px solid var(--dd-green);
+  background: var(--dd-green);
+  color: #fffef7;
+  box-shadow: none;
+  white-space: normal;
+  touch-action: manipulation;
+}
+body.dinosaur-delivery .btn.ghost {
+  border-color: #839f7c;
+  background: var(--dd-panel);
+  color: var(--dd-ink);
+}
+body.dinosaur-delivery .btn:hover:not(:disabled) {
+  border-color: #174b35;
+  filter: brightness(1.08);
+  box-shadow: 0 3px 8px #203d351a;
+}
+body.dinosaur-delivery .btn.ghost:hover:not(:disabled) {
+  background: var(--dd-mint);
+  color: var(--dd-ink);
+}
+body.dinosaur-delivery .btn:disabled {
+  opacity: 1;
+  border-color: #bcc7b8;
+  background: #e4e9df;
+  color: #64705e;
+  cursor: not-allowed;
+  filter: none;
+  box-shadow: none;
+  transform: none;
+}
+body.dinosaur-delivery .dd-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+body.dinosaur-delivery .dd-controls .btn { flex: 1 1 140px; min-width: 0; }
+body.dinosaur-delivery .dd-stage .note {
+  margin: 14px 0 0;
+  color: var(--dd-muted);
+  overflow-wrap: anywhere;
+}
+body.dinosaur-delivery .dd-instructions {
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--dd-line);
+  border-radius: 20px;
+  background: var(--dd-panel);
+  color: var(--dd-muted);
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 90px;
+}
+body.dinosaur-delivery .dd-instructions h2 {
+  margin: 0 0 16px;
+  color: var(--dd-ink);
+  font-size: 22px;
+}
+body.dinosaur-delivery .dd-instructions section + section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid #dce5d2;
+}
+body.dinosaur-delivery .dd-instructions h3 {
+  margin: 0 0 8px;
+  color: var(--dd-green);
+  font-size: 16px;
+}
+body.dinosaur-delivery .dd-instructions p { margin: 0 0 10px; }
+body.dinosaur-delivery .dd-instructions ul { margin: 0; padding-left: 1.4em; }
+body.dinosaur-delivery .dd-instructions li + li { margin-top: 8px; }
+body.dinosaur-delivery .dd-instructions strong { color: var(--dd-ink); }
+body.dinosaur-delivery .dd-instructions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  margin-top: 14px;
+}
+body.dinosaur-delivery :is(.dd-instructions, .dd-result) a {
+  color: var(--dd-green);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+body.dinosaur-delivery .dd-result {
+  margin-top: 24px;
+  padding: 24px;
+  border: 2px solid var(--dd-green);
+  border-radius: 18px;
+  background: linear-gradient(145deg, #fff9df, #edf5e6);
+  color: var(--dd-ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 90px;
+}
+body.dinosaur-delivery .dd-result[hidden] { display: none; }
+body.dinosaur-delivery .dd-result h2 { margin: 0 0 10px; font-size: 24px; }
+body.dinosaur-delivery .dd-result p { margin: 10px 0 0; }
+body.dinosaur-delivery .dd-result dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 16px;
+  margin: 18px 0;
+}
+body.dinosaur-delivery .dd-result :is(dt, dd) {
+  min-width: 0;
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid #c8d6b9;
+}
+body.dinosaur-delivery .dd-result dt { color: var(--dd-muted); }
+body.dinosaur-delivery .dd-result dd {
+  text-align: right;
+  color: var(--dd-green);
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+body.dinosaur-delivery noscript p {
+  padding: 14px;
+  border: 1px solid #983d2c;
+  border-radius: 10px;
+  background: #fff2e8;
+  color: #763324;
+}
+body.dinosaur-delivery :focus-visible {
+  outline: 3px solid #8b3c18;
+  outline-offset: 4px;
+  box-shadow: none;
+}
+body.dinosaur-delivery canvas[data-dino-canvas]:focus-visible {
+  outline: 4px solid #66351e;
+  outline-offset: -6px;
+}
+body.dinosaur-delivery .skip { background: var(--dd-ink); color: #fff; }
+body.dinosaur-delivery ::selection { background: #ffda7c; color: #203d35; }
+@media (min-width: 1100px) {
+  body.dinosaur-delivery .dd-layout {
+    grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  body.dinosaur-delivery .dd-layout { gap: 18px; margin-bottom: 24px; }
+  body.dinosaur-delivery .dd-stage { padding: 14px; border-radius: 18px; }
+  body.dinosaur-delivery .dd-instructions { padding: 18px; }
+  body.dinosaur-delivery .game-head { gap: 14px; padding-bottom: 18px; }
+  body.dinosaur-delivery .topbar .wrap { flex-wrap: wrap; gap: 6px 12px; }
+  body.dinosaur-delivery .nav { display: flex; }
+  body.dinosaur-delivery .nav a { min-height: 44px; display: inline-flex; align-items: center; }
+}
+@media (max-width: 420px) {
+  body.dinosaur-delivery .wrap { padding-left: 12px; padding-right: 12px; }
+  body.dinosaur-delivery .dd-stage { padding: 10px; }
+  body.dinosaur-delivery .dd-hud { gap: 6px; }
+  body.dinosaur-delivery .dd-hud > span { flex: 1 1 78px; padding: 6px; font-size: 12px; }
+  body.dinosaur-delivery .dd-hud output { margin-left: 3px; font-size: 16px; }
+  body.dinosaur-delivery .dd-status { padding: 9px; font-size: 14px; }
+  body.dinosaur-delivery .dd-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  body.dinosaur-delivery .dd-controls .btn { width: 100%; padding: 12px 8px; }
+  body.dinosaur-delivery .dd-controls .btn:first-child { grid-column: 1 / -1; }
+  body.dinosaur-delivery .dd-result { padding: 16px; }
+  body.dinosaur-delivery .dd-canvas-wrap { border-radius: 12px; }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  body.dinosaur-delivery .topbar { position: static; }
+  body.dinosaur-delivery .dd-canvas-wrap {
+    max-width: min(100%, calc(68vh * 16 / 9));
+    max-width: min(100%, calc(68svh * 16 / 9));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.dinosaur-delivery .btn,
+  body.dinosaur-delivery .dd-hud > span { transition: none; }
+  body.dinosaur-delivery .btn:active:not(:disabled),
+  body.dinosaur-delivery .dd-hud > span.bump { transform: none; }
+}
+@media (forced-colors: active) {
+  body.dinosaur-delivery .dd-canvas-wrap,
+  body.dinosaur-delivery .dd-result,
+  body.dinosaur-delivery .dd-status { border-color: CanvasText; }
+  body.dinosaur-delivery :focus-visible { outline-color: Highlight; }
+  body.dinosaur-delivery canvas[data-dino-canvas]:focus-visible { outline-color: Highlight; }
+}

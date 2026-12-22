@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05040c">
+  <title>恐龙快递员 — 深夜游戏厅</title>
+  <meta name="description" content="小恐龙骑着滑板穿越史前森林，跳过障碍、收集包裹并完成配送。支持电脑空格、鼠标点击与手机触控。">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/dinosaur-delivery.css">
+  <style>
+    .dinosaur-delivery .dd-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+    .dinosaur-delivery .dd-stage { min-width: 0; }
+    .dinosaur-delivery .dd-hud, .dinosaur-delivery .dd-controls { display: flex; flex-wrap: wrap; gap: 12px; }
+    .dinosaur-delivery .dd-progress { margin: 16px 0; }
+    .dinosaur-delivery progress { display: block; width: 100%; margin-top: 8px; accent-color: #4ade80; }
+    .dinosaur-delivery .dd-canvas-wrap { overflow: hidden; border-radius: 16px; background: #102b30; }
+    .dinosaur-delivery canvas { display: block; width: 100%; height: auto; touch-action: manipulation; }
+    .dinosaur-delivery .dd-controls { margin-top: 16px; }
+    .dinosaur-delivery button { min-height: 48px; touch-action: manipulation; }
+    .dinosaur-delivery :focus-visible { outline: 3px solid #facc15; outline-offset: 4px; }
+    .dinosaur-delivery .dd-instructions { line-height: 1.8; }
+    .dinosaur-delivery .dd-result { margin-top: 20px; padding: 20px; border: 1px solid #4ade80; border-radius: 16px; }
+    .dinosaur-delivery .dd-result[hidden] { display: none; }
+    .dinosaur-delivery .dd-result dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .dinosaur-delivery .dd-result dd { margin: 0; }
+  </style>
+</head>
+<body class="dinosaur-delivery">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="dd-eyebrow">DINOSAUR DELIVERY · 史前森林配送</p>
+        <h1>恐龙快递员</h1>
+        <p>踏上滑板，穿过可爱的史前森林，把沿途包裹安全送到终点！</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="dd-layout" data-dino-game aria-label="恐龙快递员游戏">
+      <div class="stage dd-stage">
+        <div class="hud dd-hud" role="group" aria-label="本局配送数据" aria-live="off">
+          <span>已收集包裹 <output id="dino-packages" data-dino-packages data-dinosaur-collected aria-label="已收集包裹数量">0</output></span>
+          <span>碰撞次数 <output id="dino-collisions" data-dino-collisions data-dinosaur-collisions aria-label="本局碰撞次数">0</output></span>
+          <span>得分 <output id="dino-score" data-dino-score data-dinosaur-score aria-label="本局得分">0</output></span>
+        </div>
+
+        <p id="dino-status" class="dd-status" data-dino-status data-dinosaur-status role="status" aria-live="polite" aria-atomic="true">准备就绪：先阅读下方说明，再点击“开始游戏”。</p>
+
+        <div class="dd-progress">
+          <label for="dino-progress">配送进度 <output id="dino-progress-text" data-dino-progress-text>0%</output></label>
+          <progress id="dino-progress" data-dino-progress data-dinosaur-progress max="100" value="0" aria-label="前往配送终点的进度">0%</progress>
+        </div>
+
+        <div class="dd-canvas-wrap">
+          <canvas id="dinosaur-delivery-canvas" data-dino-canvas data-dinosaur-canvas width="960" height="540" tabindex="0" aria-label="恐龙快递员游戏区：小恐龙骑滑板穿越森林，跳跃收集包裹并躲避障碍" aria-describedby="keyboard-help touch-help rules-help dino-status" aria-keyshortcuts="Space">
+            你的浏览器不支持 Canvas，无法显示游戏。请使用支持 Canvas 的现代浏览器，或返回首页选择其他游戏。
+          </canvas>
+        </div>
+
+        <div class="controls dd-controls" role="group" aria-label="游戏控制">
+          <button class="btn" type="button" id="dino-start" data-dino-start data-dinosaur-start aria-controls="dinosaur-delivery-canvas">开始游戏</button>
+          <button class="btn ghost" type="button" id="dino-pause" data-dino-pause data-dinosaur-pause aria-controls="dinosaur-delivery-canvas" disabled>暂停</button>
+          <button class="btn ghost" type="button" id="dino-restart" data-dino-restart data-dinosaur-restart aria-controls="dinosaur-delivery-canvas dino-result">重新开始</button>
+        </div>
+        <p class="note">空格 / 点击或轻触画布跳跃 · 收集包裹 · 躲避障碍 · 抵达终点结算</p>
+
+        <section id="dino-result" class="dd-result" data-dino-result data-dinosaur-result aria-labelledby="dino-result-title" tabindex="-1" hidden>
+          <h2 id="dino-result-title" data-dino-result-title>配送完成</h2>
+          <p id="dino-result-summary" data-dino-result-summary aria-live="polite" aria-atomic="true"></p>
+          <dl>
+            <dt>送达包裹</dt>
+            <dd><output id="dino-result-delivered" data-dino-result-delivered>0</output></dd>
+            <dt>碰撞次数</dt>
+            <dd><output id="dino-result-collisions" data-dino-result-collisions>0</output></dd>
+            <dt>最终得分</dt>
+            <dd><output id="dino-result-score" data-dino-result-score>0</output></dd>
+            <dt>配送评价</dt>
+            <dd><output id="dino-result-rating" data-dino-result-rating>—</output></dd>
+          </dl>
+          <p>想挑战更好的配送成绩？使用上方“重新开始”，或<a href="../index.html">返回首页选择其他游戏</a>。</p>
+        </section>
+        <noscript><p>此游戏需要启用 JavaScript 才能绘制场景并响应操作。你仍可通过“回首页”选择其他游戏。</p></noscript>
+      </div>
+
+      <aside class="dd-instructions" id="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">新手配送指南</h2>
+        <section>
+          <h3>电脑：空格或鼠标跳跃</h3>
+          <p id="keyboard-help">点击“开始游戏”后，小恐龙会自动骑滑板前进。用 Tab 聚焦游戏画布，再按空格跳跃；也可以直接用鼠标点击画布跳跃。落地后把握时机再次起跳。</p>
+          <p>开始、暂停和重新开始按钮都可以用 Tab 选择，再按 Enter 或空格激活。暂停后使用同一按钮继续。</p>
+        </section>
+        <section>
+          <h3>手机：轻触画布</h3>
+          <p id="touch-help">轻触游戏画布即可跳跃，不需要长按或滑动。请在障碍靠近前提前起跳；阅读说明时可以在画布外正常滚动页面。</p>
+          <p>需要休息时点击“暂停”。切换到其他页面或应用后，返回时先检查状态提示，再继续配送。</p>
+        </section>
+        <section>
+          <h3>认清沿途物品</h3>
+          <ul>
+            <li><strong>包裹：</strong>带封条的小箱子，是要收集的快递，接触后计入本局收集数量。</li>
+            <li><strong>岩石：</strong>坚硬的石块，注意观察它的高度并跳过。</li>
+            <li><strong>倒木：</strong>横在路上的木头，提前起跳越过它。</li>
+            <li><strong>带刺植物：</strong>尖刺明显的森林植物，不要让恐龙或滑板碰到。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>目标与评分</h3>
+          <p id="rules-help">沿途收集包裹并躲避障碍，进度到达终点后结算配送成绩。送达包裹越多、碰撞次数越少，评分越好；碰撞也会计入最终成绩，不要只顾收集。</p>
+          <p>状态栏显示当前收集量与碰撞次数，进度条显示距离终点的进展。“重新开始”会清空本局数据，从起点重新配送。</p>
+        </section>
+        <a href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>穿越史前森林，把快乐准时送达</span></div></footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/dinosaur-delivery.js"></script>
+</body>
+</html>
