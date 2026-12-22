@@ -1,6 +1,41 @@
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as sleepTimer } from "node:timers/promises";
 
-export async function withModelRetry(operation, { sleep = setTimeout, retryDelayMs = 2000,
+// Read only a bounded error code; raw provider diagnostics are never logged.
+export async function modelHttpError(response, now = Date.now()) {
+  if (response?.status !== 429) return new Error("Selected project model request failed (HTTP " + (response?.status ?? "unknown") + ").");
+  let code = null;
+  const reader = response.body?.getReader();
+  try {
+    if (reader) {
+      const chunks = []; let bytes = 0;
+      const read = (async () => {
+        while (true) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > 16_384) throw new Error("bounded_error_body");
+          chunks.push(value);
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        code = body?.error?.code ?? body?.error?.type;
+      })();
+      let timer;
+      try { await Promise.race([read, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("error_body_timeout")), 1000); })]); }
+      finally { clearTimeout(timer); }
+    }
+  } catch { /* Unknown 429 bodies remain bounded temporary rate-limit failures. */ }
+  finally { if (reader) { try { void reader.cancel().catch(() => {}); } catch {} } }
+  const quota = ["insufficient_quota", "quota_exceeded", "billing_hard_limit_reached", "billing_not_active"].includes(code);
+  const supplied = response.headers.get("Retry-After");
+  const parsed = supplied && /^\d+(?:\.\d+)?$/.test(supplied.trim()) ? Number(supplied) * 1000 : Date.parse(supplied ?? "") - now;
+  const delayMs = Number.isFinite(parsed) ? Math.max(0, Math.min(300_000, parsed)) : null;
+  return Object.assign(new Error(quota ? "Model quota unavailable (HTTP 429)." : "Model rate limited (HTTP 429)."), {
+    failure: {code:quota ? "insufficient_quota" : "rate_limit_exceeded", retryable:!quota,
+      hint:quota ? "模型额度不足，请检查服务商余额或配额" : "模型服务限流（HTTP 429）", retryAfterMs:delayMs},
+  });
+}
+
+export async function withModelRetry(operation, { sleep = sleepTimer, retryDelayMs = 2000,
   failureAdvice = "本次未发布，请检查模型服务后重新提交任务。" } = {}) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try { return await operation(); }
@@ -8,16 +43,18 @@ export async function withModelRetry(operation, { sleep = setTimeout, retryDelay
       const failure = error?.failure;
       const stream = ["stream_truncated", "stream_idle_timeout"].includes(error?.code);
       if (!failure && !stream) throw error;
+      const delayMs = Math.min(300_000, Math.max(retryDelayMs, failure?.retryAfterMs ?? 0));
       const hint = failure?.hint ?? (error.code === "stream_idle_timeout" ? "模型流长时间无响应" : "模型连接在完成前中断");
       if (attempt === 0 && (failure?.retryable ?? stream)) {
-        console.warn("模型调用暂时失败：" + hint + "；" + retryDelayMs / 1000 + " 秒后重试当前阶段一次。已有阶段不重跑，仍计入任务预算。");
-        await sleep(retryDelayMs);
+        console.warn("模型调用暂时失败：" + hint + "；" + delayMs / 1000 + " 秒后重试当前阶段一次。已有阶段不重跑，仍计入任务预算。");
+        await sleep(delayMs);
         continue;
       }
       const final = new Error("模型调用失败：" + hint + "（" + (failure?.code ?? error.code) +
         "；" + (attempt ? "已重试 1 次" : "不自动重试") + "）。" + failureAdvice);
       final.modelFailureCode = failure?.code ?? error.code;
       final.modelRetryable = Boolean(failure?.retryable ?? stream);
+      final.modelRetryAfterMs = failure?.retryAfterMs ?? null;
       throw final;
     }
   }

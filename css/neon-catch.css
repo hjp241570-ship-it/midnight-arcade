@@ -1,0 +1,244 @@
+/* 霓虹接球专用；所有选择器限定于本页，不修改公共设计变量。 */
+body.neon-catch {
+  --nc-bg: #0b1226;
+  --nc-panel: #14213a;
+  --nc-line: #506583;
+  --nc-ink: #f2f7ff;
+  --nc-muted: #c3d0e5;
+  --nc-cyan: #7cf5ed;
+  --nc-pink: #ffacd8;
+  --nc-gold: #ffe2a0;
+  background: var(--nc-bg);
+  color: var(--nc-ink);
+  color-scheme: dark;
+}
+.neon-catch .topbar,
+.neon-catch .footer {
+  background: #101b31;
+  border-color: var(--nc-line);
+}
+.neon-catch .logo,
+.neon-catch .game-head h1 { color: var(--nc-ink); }
+.neon-catch .logo b { color: var(--nc-cyan); }
+.neon-catch .nav a,
+.neon-catch .game-head p,
+.neon-catch .footer { color: var(--nc-muted); }
+.neon-catch .nav a:hover { color: #fff; background: #283b57; }
+.neon-catch .game-head { align-items: center; padding-bottom: 18px; }
+.neon-catch .game-head .nc-eyebrow {
+  margin: 0 0 8px;
+  color: var(--nc-cyan);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+.neon-catch .nc-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(240px, 1fr);
+  align-items: start;
+  gap: 24px;
+  margin-bottom: 32px;
+}
+.neon-catch .nc-stage {
+  min-width: 0;
+  margin: 0;
+  padding: 20px;
+  overflow: visible;
+  border: 1px solid var(--nc-line);
+  border-radius: 16px;
+  background: linear-gradient(155deg, #1a2b47, #0f192f);
+  box-shadow: 0 12px 36px #0004;
+}
+.neon-catch .nc-hud {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.neon-catch .nc-hud span {
+  min-width: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--nc-line);
+  border-radius: 999px;
+  background: #0c172c;
+  color: var(--nc-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.neon-catch .nc-hud output {
+  margin-left: 4px;
+  color: var(--nc-cyan);
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.neon-catch .nc-hud [data-neon-lives] { color: var(--nc-pink); }
+.neon-catch .nc-hud [data-neon-combo] { color: var(--nc-gold); }
+.neon-catch .nc-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3.2em;
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--nc-line);
+  border-radius: 10px;
+  background: #0c172c;
+  color: var(--nc-ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+/* 保持画布原始 480:640 比例；限制高度，为下方触控区留出空间。 */
+.neon-catch .nc-court-wrap {
+  width: min(100%, 480px, calc(62vh * .75));
+  width: min(100%, 480px, calc(62svh * .75));
+  min-width: 0;
+  margin: 0 auto;
+}
+.neon-catch #neon-catch-canvas {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 3 / 4;
+  margin: 0;
+  border: 2px solid #8da7c8;
+  border-radius: 14px;
+  background: radial-gradient(ellipse at 50% 0%, #203556, #091326 75%);
+  box-shadow: 0 0 24px #7cf5ed1c;
+  touch-action: pan-y;
+}
+.neon-catch .btn {
+  min-height: 46px;
+  white-space: normal;
+  background: var(--nc-cyan);
+  color: #082b31;
+  box-shadow: none;
+}
+.neon-catch .btn.ghost {
+  border: 1px solid #7d93af;
+  background: #1d304b;
+  color: var(--nc-ink);
+}
+.neon-catch .btn:hover:not(:disabled) {
+  border-color: var(--nc-cyan);
+  filter: brightness(1.12);
+  box-shadow: none;
+}
+.neon-catch .btn.ghost:hover:not(:disabled) { color: #fff; }
+.neon-catch .btn:active:not(:disabled) { transform: translateY(1px); }
+.neon-catch .btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+  filter: none;
+  transform: none;
+}
+.neon-catch .nc-touch-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.neon-catch .nc-touch-controls .nc-direction {
+  min-width: 0;
+  width: 100%;
+  min-height: 60px;
+  padding: 12px;
+  font-size: 18px;
+  border: 1px solid #77c8d1;
+  background: #193b4c;
+  color: #e0fffc;
+  /* 只在持续按住的方向按钮上禁用浏览器手势，其他区域保留滚动。 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.neon-catch .nc-direction:active:not(:disabled),
+.neon-catch .nc-direction[aria-pressed="true"]:not(:disabled) {
+  background: var(--nc-cyan);
+  color: #082b31;
+  border-color: var(--nc-cyan);
+}
+.neon-catch .nc-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.neon-catch .nc-controls .btn {
+  min-width: 0;
+  width: 100%;
+  padding: 12px 8px;
+}
+.neon-catch .nc-stage .note {
+  margin: 14px 0 0;
+  color: var(--nc-muted);
+  overflow-wrap: anywhere;
+}
+.neon-catch .nc-warning {
+  margin: 14px 0 0;
+  padding: 12px;
+  border: 1px solid var(--nc-gold);
+  border-radius: 10px;
+  color: #ffebbf;
+  overflow-wrap: anywhere;
+}
+.neon-catch .nc-instructions {
+  min-width: 0;
+  padding: 22px;
+  border: 1px solid var(--nc-line);
+  border-radius: 16px;
+  background: var(--nc-panel);
+  overflow-wrap: anywhere;
+  scroll-margin-top: 80px;
+}
+.neon-catch .nc-instructions h2 { margin: 0 0 16px; font-size: 22px; }
+.neon-catch .nc-instructions h3 { margin: 18px 0 6px; color: var(--nc-cyan); font-size: 16px; }
+.neon-catch .nc-instructions p { margin: 0 0 10px; color: var(--nc-muted); font-size: 14px; }
+.neon-catch .nc-home-link {
+  display: inline-block;
+  min-height: 44px;
+  padding: 12px 0;
+  color: var(--nc-cyan);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.neon-catch :is(a, button, canvas):focus-visible {
+  outline: 3px solid var(--nc-gold);
+  outline-offset: 3px;
+  box-shadow: none;
+}
+.neon-catch .skip { background: #fff; color: #14213a; }
+@media (max-width: 760px) {
+  .neon-catch .nc-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .neon-catch .nc-stage { padding: 14px; }
+  .neon-catch .nc-instructions { padding: 18px; }
+  .neon-catch .game-head { gap: 14px; }
+}
+@media (max-width: 420px) {
+  .neon-catch .wrap { padding-left: 12px; padding-right: 12px; }
+  .neon-catch .nc-stage { padding: 10px; }
+  .neon-catch .nc-hud { gap: 6px; }
+  .neon-catch .nc-hud span { padding: 6px 8px; font-size: 12px; }
+  .neon-catch .nc-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .neon-catch .nc-controls .btn:last-child { grid-column: 1 / -1; }
+  .neon-catch .nc-touch-controls { gap: 10px; }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .neon-catch .topbar { position: static; }
+  .neon-catch .nc-court-wrap {
+    width: min(100%, 360px, calc(65vh * .75));
+    width: min(100%, 360px, calc(65svh * .75));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .neon-catch #neon-catch-canvas { box-shadow: none; }
+  .neon-catch .btn,
+  .neon-catch .nc-hud span { transition: none; }
+  .neon-catch .btn:active:not(:disabled),
+  .neon-catch .nc-hud span.bump { transform: none; }
+}

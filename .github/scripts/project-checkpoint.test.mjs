@@ -147,3 +147,24 @@ test("recoverable provider failures point to the saved stages instead of restart
   assert.equal(JSON.parse(fs.readFileSync(f.checkpointPath, "utf8")).lastFailure, null,
     "a previous temporary failure cannot authorize recovery after a later unrelated error");
 });
+
+
+test("seven prepared stages survive repeated HTTP 429 and resume only stage eight", async (t) => {
+  const f=harness(t); const count=8;
+  const stages=Array.from({length:count},(_,i)=>({summary:"Stage "+(i+1),instruction:"Add module",files:["src/stage"+(i+1)+".mjs"]}));
+  const result=i=>({summary:"Done",files:{["src/stage"+i+".mjs"]:"export const stage = "+i+";\n"}});
+  f.replies([{summary:"Eight stages",steps:stages},...Array.from({length:7},(_,i)=>result(i+1)),
+    new Response("",{status:429}),new Response("",{status:429})]);
+  await assert.rejects(f.run(),/rate_limit_exceeded/);
+  const saved=JSON.parse(fs.readFileSync(f.checkpointPath,"utf8"));
+  assert.equal(saved.results.length,7);
+  assert.deepEqual(saved.lastFailure,{retryable:true,code:"rate_limit_exceeded"});
+  assert.equal(saved.budget.usage.length,10);
+  f.replies([result(8)]);
+  await f.run(2);
+  assert.equal(f.calls.length,11);
+  assert.equal(JSON.parse(f.calls.at(-1).messages.at(-1).content).step,8);
+  const resumed=JSON.parse(fs.readFileSync(f.checkpointPath,"utf8"));
+  assert.deepEqual(resumed.results.slice(0,7),saved.results);
+  assert.deepEqual(resumed.budget.usage.slice(0,10),saved.budget.usage);
+});

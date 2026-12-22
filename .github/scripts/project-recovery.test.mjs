@@ -16,6 +16,23 @@ function checkpoint() {
     ] } };
 }
 
+test("HTTP 429 cooldown survives checkpoints and invalid cooldowns cannot trigger a rerun", async (t) => {
+  t.mock.method(console, "log", () => {});
+  for (const delay of [120_000, 300_000, -1, 300_001]) {
+    const saved = checkpoint();
+    saved.lastFailure = { retryable: true, code: "rate_limit_exceeded", retryAfterMs: delay };
+    const waits = []; let posts = 0;
+    const result = await resumeProjectRun({ run, repository, checkpoint: saved,
+      sleep: async (ms) => waits.push(ms), api: async (url, options) => {
+        if (options?.method === "POST") posts++;
+        return url.includes("/git/ref/") ? { object: { sha } } : run;
+      } });
+    assert.equal(result.resume, delay >= 0 && delay <= 300_000);
+    assert.deepEqual(waits, result.resume ? [delay] : []);
+    assert.equal(posts, result.resume ? 1 : 0);
+  }
+});
+
 test("recovery only accepts failed main dispatches from this repository and no more than three attempts", () => {
   assert.equal(eligibleRecoveryRun(run, repository), true);
   for (const change of [{ path: ".github/workflows/untrusted.yml" }, { head_branch: "feature" },

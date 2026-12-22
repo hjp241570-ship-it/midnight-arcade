@@ -65,7 +65,11 @@ export async function resumeProjectRun({ run, checkpoint, repository, api, sleep
   const main = await api("/git/ref/heads/main");
   const decision = recoveryDecision(run, checkpoint, main.object?.sha);
   if (!decision.resume) return decision;
-  const delay = cooldownMs ?? run.run_attempt * 60_000;
+  const retryAfter = checkpoint.lastFailure?.retryAfterMs;
+  if (retryAfter !== undefined && (!nonnegative(retryAfter) || retryAfter > 300_000)) {
+    return { resume: false, reason: "Invalid saved rate-limit cooldown; refusing automatic recovery." };
+  }
+  const delay = Math.max(cooldownMs ?? run.run_attempt * 60_000, retryAfter ?? 0);
   console.log("Cooling down for " + delay / 1000 + " seconds before resuming " +
     decision.completed + "/" + decision.total + " saved stages; retaining " + decision.calls + " prior model calls.");
   await sleep(delay);

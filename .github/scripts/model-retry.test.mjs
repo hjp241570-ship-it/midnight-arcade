@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withModelRetry } from "./model-retry.mjs";
+import { withModelRetry, modelHttpError } from "./model-retry.mjs";
 import { readResponsesCompletion } from "./responses-client.mjs";
 
 function failed(code) {
@@ -44,4 +44,31 @@ test("budget and parsing errors are not retried", async () => {
   let calls = 0;
   await assert.rejects(withModelRetry(() => { calls++; throw new Error("budget exceeded"); }), /budget exceeded/);
   assert.equal(calls, 1);
+});
+
+
+test("HTTP 429 obeys bounded Retry-After and preserves only safe classifications", async (t) => {
+  const warnings=[]; t.mock.method(console,"warn",v=>warnings.push(v));
+  const error=await modelHttpError(Response.json({error:{code:"rate_limit_exceeded",message:"fixture-private-token"}},
+    {status:429,headers:{"Retry-After":"120"}}));
+  let calls=0; const delays=[];
+  assert.equal(await withModelRetry(async()=>{if(++calls===1)throw error;return "ok";},
+    {sleep:async ms=>delays.push(ms)}),"ok");
+  assert.deepEqual(delays,[120000]);
+  assert.doesNotMatch(warnings.join(),/fixture-private/);
+  const capped=await modelHttpError(new Response("",{status:429,headers:{"Retry-After":"999999"}}));
+  assert.equal(capped.failure.retryAfterMs,300000);
+  const dated=await modelHttpError(new Response("",{status:429,headers:{"Retry-After":"Tue, 22 Dec 2026 12:01:00 GMT"}}),Date.parse("2026-12-22T12:00:00Z"));
+  assert.equal(dated.failure.retryAfterMs,60000);
+});
+
+test("quota exhaustion and authentication errors never trigger paid retries", async (t) => {
+  t.mock.method(console,"warn",()=>{});
+  for (const status of [429,401]) {
+    const error=await modelHttpError(Response.json({error:{code:"insufficient_quota",message:"fixture-private"}},{status}));
+    let calls=0;
+    await assert.rejects(withModelRetry(async()=>{calls++;throw error;},{sleep:async()=>{throw new Error("must not sleep");}}));
+    assert.equal(calls,1);
+    assert.doesNotMatch(error.message,/fixture-private/);
+  }
 });

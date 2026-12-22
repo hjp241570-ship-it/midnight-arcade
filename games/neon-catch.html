@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>霓虹接球 — 深夜游戏厅</title>
+  <meta name="description" content="左右移动挡板接住落下的能量球，连续接球挑战高分。霓虹接球支持键盘与手机触控。">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/neon-catch.css">
+</head>
+<body class="neon-catch">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="nc-eyebrow">NEON CATCH · 能量接取挑战</p>
+        <h1>霓虹接球</h1>
+        <p>左右移动挡板，接住每一颗能量球，让连击点亮高分。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="nc-layout" aria-label="霓虹接球游戏">
+      <div class="stage nc-stage">
+        <div class="hud nc-hud" role="group" aria-label="本局成绩与生命" aria-live="off">
+          <span>分数 <output id="score" data-neon-score aria-label="当前分数">0</output></span>
+          <span>生命 <output id="lives" data-neon-lives aria-label="剩余生命">—</output></span>
+          <span>连击 <output id="combo" data-neon-combo aria-label="当前连续接球次数">0</output></span>
+        </div>
+
+        <!-- 状态区用于开始、暂停、漏接和结算提示，不用于逐帧播报。 -->
+        <p id="status" class="nc-status" data-neon-status role="status" aria-live="polite" aria-atomic="true">准备就绪，点击“开始游戏”。</p>
+
+        <div class="nc-court-wrap">
+          <canvas id="neon-catch-canvas" data-neon-canvas width="480" height="640" tabindex="0" aria-label="霓虹接球游戏区，控制底部挡板接住能量球" aria-describedby="keyboard-help touch-help rules-help status">
+            你的浏览器不支持 Canvas，无法显示游戏。请使用支持 Canvas 的现代浏览器，或返回首页选择其他游戏。
+          </canvas>
+        </div>
+
+        <div class="controls nc-touch-controls" role="group" aria-label="挡板左右移动" aria-describedby="touch-help">
+          <button class="btn ghost nc-direction" type="button" id="move-left" data-neon-left aria-label="向左移动挡板" aria-controls="neon-catch-canvas"><span aria-hidden="true">←</span> 向左</button>
+          <button class="btn ghost nc-direction" type="button" id="move-right" data-neon-right aria-label="向右移动挡板" aria-controls="neon-catch-canvas">向右 <span aria-hidden="true">→</span></button>
+        </div>
+
+        <div class="controls nc-controls" role="group" aria-label="游戏控制">
+          <button class="btn" type="button" id="start" data-neon-start aria-controls="neon-catch-canvas">开始游戏</button>
+          <button class="btn ghost" type="button" id="pause" data-neon-pause aria-controls="neon-catch-canvas" disabled>暂停</button>
+          <button class="btn ghost" type="button" id="restart" data-neon-restart aria-controls="neon-catch-canvas">重新开始</button>
+        </div>
+        <p class="note">接住能量球得分 · 漏接扣生命 · 连续接球获得更多分数</p>
+        <noscript><p class="nc-warning">此游戏需要启用 JavaScript。你仍可通过“回首页”选择其他游戏。</p></noscript>
+      </div>
+
+      <aside class="nc-instructions" id="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">如何接住霓虹</h2>
+        <section>
+          <h3>键盘操作</h3>
+          <p id="keyboard-help">先用 Tab 聚焦游戏画布，再按住 ← / → 方向键或 A / D 左右移动挡板。松开按键停止移动。</p>
+          <p>开始、暂停和重新开始按钮均可用 Tab 选择，再按 Enter 或空格激活。暂停后使用同一按钮继续游戏。</p>
+        </section>
+        <section>
+          <h3>手机触控</h3>
+          <p id="touch-help">按住画布下方的“向左”或“向右”按钮移动挡板，松开停止。左右按钮也可用键盘聚焦并激活。</p>
+          <p>需要休息时先按“暂停”；操作说明区域仍可正常滚动阅读。</p>
+        </section>
+        <section>
+          <h3>规则与计分</h3>
+          <p id="rules-help">用底部挡板接住从上方落下的能量球即可得分。连续接球会增加连击并提高得分；漏接会扣除生命并中断连击，生命耗尽时本局结束。</p>
+          <p>随着本局进行，能量球下落会更快、出现会更频繁。观察落点，提前移动，不要只追逐离挡板最近的球。</p>
+          <p>“重新开始”会清空本局分数和连击，恢复生命及初始难度。</p>
+        </section>
+        <a class="nc-home-link" href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>接住能量，延续连击</span></div></footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/neon-catch.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import { patchDigest, safeDiagnostics } from "./project-validation.mjs";
 import { isProjectTestFile, newTestBaseline, validateNewTestRepair, testRepairPolicy } from "./project-test-repair.mjs";
 import { hardProjectBudget, planningBudget, plannedBudget, fingerprintProject, readCheckpoint, writeCheckpoint } from "./project-checkpoint.mjs";
-import { withModelRetry } from "./model-retry.mjs";
+import { withModelRetry, modelHttpError } from "./model-retry.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -184,7 +184,7 @@ async function requestJsonAttempt(config, budget, instructions, input, requested
         });
       },
     });
-    if (!response?.ok) throw new Error("Selected project model request failed (HTTP " + (response?.status ?? "unknown") + ").");
+    if (!response?.ok) throw await modelHttpError(response);
     const choice = data?.choices?.[0];
     if (choice?.finish_reason !== "stop") throw new Error("Project model output was incomplete; no project files were written.");
     const content = choice.message?.content;
@@ -532,7 +532,8 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
         "，已保存 " + results.length + "/" + steps.length + " 步；");
     }
     if (error.modelRetryable === true) {
-      lastFailure = { retryable: true, code: error.modelFailureCode };
+      lastFailure = { retryable: true, code: error.modelFailureCode,
+        ...(Number.isFinite(error.modelRetryAfterMs) ? { retryAfterMs: error.modelRetryAfterMs } : {}) };
       budget.persist();
     }
     throw error;
