@@ -102,3 +102,5 @@ Worker：`node --test commander-worker/test/task-store.test.mjs`。
 保温设置 `LOCAL_CHAT_KEEP_ALIVE_SECONDS` 在桥接启动时读取，取值限制为 0–1800 秒，非法整数回退到 120 秒；0 表示回复后立即卸载。修改配置后需要重启桥接。
 
 Telegram 方舟备用聊天：设置 Worker Secret `ARCABOX_API_KEY`（可选 `ARCABOX_BASE_URL`），`/model fangzhou` 选择 `gpt-6.1-sol（方舟）`，`/model sol` 切回贾维斯；方舟使用 Responses 协议并支持图片输入。两家凭据独立，不会自动切换。GitHub Actions 部署时会从同名仓库 Secret 同步方舟凭据。
+
+6.2 Sol：`/model sol62` 使用贾维斯，`/model fangzhou62` 使用方舟；两者也可执行已确认的改代码任务和定时计划。方舟 6.1 保留 `/model fangzhou`。任务绑定选择时的 provider，失败不会悄悄切换另一家。断点身份不一致时只报告不匹配字段名，不输出请求、源码或凭据；版本变化需重新创建任务。

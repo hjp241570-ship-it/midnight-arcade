@@ -33,6 +33,9 @@ on:
           - sol
           - astra
           - astra63
+          - sol62
+          - fangzhou
+          - fangzhou62
           - deepseek
       scope:
         description: Authorized code scope (project allows add/modify, never delete)
@@ -241,7 +244,8 @@ jobs:
           PROJECT_TEST_TOKEN: ${{ inputs.scope == 'project_add_modify_v1' && github.token || '' }}
           PROJECT_ARTIFACT_SDK: ${{ runner.temp }}/project-artifact-sdk
           DEEPSEEK_API_KEY: ${{ inputs.model_id == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
-          JARVIS_API_KEY: ${{ inputs.model_id != 'deepseek' && secrets.JARVIS_API_KEY || '' }}
+          JARVIS_API_KEY: ${{ contains(fromJSON('["sol","sol62","astra","astra63"]'), inputs.model_id) && secrets.JARVIS_API_KEY || '' }}
+          ARCABOX_API_KEY: ${{ contains(fromJSON('["fangzhou","fangzhou62"]'), inputs.model_id) && secrets.ARCABOX_API_KEY || '' }}
           JARVIS_BASE_URL: ${{ vars.JARVIS_BASE_URL }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}

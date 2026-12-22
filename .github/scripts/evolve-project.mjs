@@ -168,7 +168,7 @@ async function requestJsonAttempt(config, budget, instructions, input, requested
     const call = responses ? fetchResponsesCompletion : fetchModelCompletion;
     const { response, data } = await call("evolve", config.model, chatModelEndpoint(config), {
       method: "POST", headers: {
-        "Content-Type": "application/json", Authorization: "Bearer " + config.apiKey,
+        "Content-Type": "application/json", ...config.headers, Authorization: "Bearer " + config.apiKey,
         "User-Agent": "midnight-arcade-project-evolver/1.0", ...(responses ? { Accept: "text/event-stream" } : {}),
       },
       body: JSON.stringify(payload), redirect: "error", signal: AbortSignal.timeout(900_000),
@@ -381,7 +381,13 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
     };
     if (checkpointPath && fs.existsSync(checkpointPath)) {
       const saved = readCheckpoint(checkpointPath);
-      if (JSON.stringify(saved.identity) !== JSON.stringify(identity)) throw new Error("Project checkpoint belongs to another task, model, request, or source revision; start a new task.");
+      const identityFields = ["taskId", "modelId", "providerModel", "api", "endpoint", "prompt", "baseCommit", "runId", "fingerprint"];
+      const mismatches = identityFields.filter((field) => saved.identity?.[field] !== identity[field]);
+      if (mismatches.length || JSON.stringify(saved.identity) !== JSON.stringify(identity)) {
+        // Field names only: prompts, endpoint credentials and source bytes never enter diagnostics.
+        throw new Error("Project checkpoint belongs to another task, model, request, or source revision; mismatched fields: " +
+          (mismatches.join(", ") || "identity schema") + "; start a new task.");
+      }
       if (!Number.isSafeInteger(saved.attempt) || saved.attempt < 1 || saved.attempt !== runAttempt - 1) throw new Error("Checkpoint must come from an earlier attempt of the same run.");
       if (saved.plan !== null) {
         plan = saved.plan; steps = validatePlan(plan, projectDir, known, lockedTests);

@@ -15,9 +15,9 @@ const historyInput = (job) => job.image ? "[图片消息；原图未保留，仅
 const helpReply = [
   "我是 Midnight Arcade 助手。可以聊游戏点子、回答问题，或者帮你起草网站修改。",
   "想改网站时，直接描述需求，例如「把赛车游戏改成暗黑风，保留触屏操作」。收到提案后，点「确认推送修改」才会开始执行，也可以点「取消」。",
-  "看图：发送单张照片、JPEG/PNG/WebP 图片文件，或回复图片并发送问题。可以附说明；每张最多 4 MiB，暂不支持相册、动图和视频。当前图片输入接到 sol、astra、astra63，实际支持情况以服务商为准；DeepSeek 暂未接入。识图失败会说明原因，图片不会自动执行任何修改。",
+  "看图：发送单张照片、JPEG/PNG/WebP 图片文件，或回复图片并发送问题。可以附说明；每张最多 4 MiB，暂不支持相册、动图和视频。当前图片输入接到 sol、sol62、fangzhou、fangzhou62、astra、astra63，实际支持情况以服务商为准；DeepSeek 暂未接入。识图失败会说明原因，图片不会自动执行任何修改。",
   "本地生图：/draw 中文画面描述（1024），/preview 中文描述（768 预览）。例如 /preview 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
-  "/model 查看或切换聊天模型，支持 DeepSeek、sol、astra、astra63、local（本地 Qwen）。本地目前提供文字聊天，不执行工具；电脑离线不会切收费模型。切换保留对话历史，未确认修改提案会失效。",
+  "/model 查看或切换聊天模型，支持 DeepSeek、sol、sol62、fangzhou、fangzhou62、astra、astra63、local（本地 Qwen）。本地目前提供文字聊天，不执行工具；电脑离线不会切收费模型。切换保留对话历史，未确认修改提案会失效。",
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
   "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
   "/reminders [页码] 查看提醒，/cancelreminder 提醒ID 取消提醒。提醒只能设置在 1 分钟至 30 天之后。",
@@ -163,7 +163,7 @@ export class Conversation {
   queueMessage(update, chat) {
     const local = this.selectedModel(update.chatId) === "local";
     if (local) {
-      if (update.image) return { reply: "本地 Qwen 当前只支持文字聊天。看图请手动切换 sol、astra 或 astra63。" };
+      if (update.image) return { reply: "本地 Qwen 当前只支持文字聊天。看图请手动切换 sol、sol62、fangzhou、fangzhou62、astra 或 astra63。" };
       if (!this.store.localChat.online()) return { reply: localOfflineReply };
       try { localMessages(update.text); } catch (cause) { return { reply: cause.message }; }
     }
@@ -195,7 +195,7 @@ export class Conversation {
     const options = chatModelOptions(this.store.env);
     return {
       reply: "当前聊天模型：" + chatModelLabel(this.store.env, this.selectedModel(chat.chat_id)) +
-        "\n选择下方模型，或发送 /model sol、/model astra、/model astra63、/model fangzhou、/model deepseek、/model local。\n" + this.store.localChat.status() +
+        "\n选择下方模型，或发送 /model sol、/model sol62、/model fangzhou62、/model astra、/model astra63、/model fangzhou、/model deepseek、/model local。\n" + this.store.localChat.status() +
         (options.some(({ configured }) => !configured) ? "\n标为未配置的模型需要先配置对应服务或本地配对。" : ""),
       reply_markup: { inline_keyboard: options.map(({ id, model, configured }) => [{
         text: (id === "local" ? "本地 Qwen 7B" : chatModelLabel(this.store.env, id)) + (configured ? "" : "（未配置）"), callback_data: "model:" + id + ":" + menuId,
@@ -402,7 +402,7 @@ export class Conversation {
         }
         if (!config.imageInput) {
           throw new ModelReplyError("image_not_supported",
-            "当前选择的模型尚未接入识图，请用 /model 选择 sol、astra 或 astra63 后重新发送图片。");
+            "当前选择的模型尚未接入识图，请用 /model 选择 sol、sol62、fangzhou、fangzhou62、astra 或 astra63 后重新发送图片。");
         }
         const reference = JSON.parse(job.image);
         image = { ...await loadTelegramImage(this.store.env, reference), imageOnly: reference.imageOnly === true };

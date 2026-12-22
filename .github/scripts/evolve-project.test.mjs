@@ -362,3 +362,22 @@ test("a second syntax failure stops without publishing or weakening validation",
   assert.equal(f.requests.length, 3);
   assert.equal(fs.existsSync(f.file("backend/service.mjs")), false);
 });
+
+
+test("Arcabox project tasks pin both planning and implementation to the selected provider", async (t) => {
+  for (const id of ["fangzhou", "fangzhou62"]) await t.test(id, async (st) => {
+    const model = id === "fangzhou62" ? "gpt-6.2-sol" : "gpt-6.1-sol";
+    const f = setup(st, [responsesReply(plan([step("Add service", ["api/service.mjs"])]), model),
+      responsesReply({summary:"Ready",files:{"api/service.mjs":"export const ready = true;\n"}}, model)],
+      {modelId:id, env:{ARCABOX_API_KEY:"fixture-arcabox"}});
+    await f.run();
+    assert.equal(f.requests.length, 2);
+    assert.match(f.read("api/service.mjs"), /ready = true/);
+    for (const r of f.requests) {
+      assert.equal(r.url, "https://arcabox.org/v1/responses");
+      assert.equal(r.init.headers.Authorization, "Bearer fixture-arcabox");
+      assert.equal(r.init.headers["x-openai-actor-authorization"], "local-image-extension");
+      assert.equal(r.payload.model, model);
+    }
+  });
+});

@@ -19,7 +19,7 @@ function setup(t, replies, options = {}) {
   t.mock.method(console, "warn", (warning) => warnings.push(warning));
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(String(url), options.modelId && options.modelId !== "deepseek"
-      ? "https://jarvisai.to/v1/responses" : "https://api.deepseek.com/v1/chat/completions");
+      ? (options.modelId.startsWith("fangzhou") ? "https://arcabox.org/v1/responses" : "https://jarvisai.to/v1/responses") : "https://api.deepseek.com/v1/chat/completions");
     requests.push(JSON.parse(init.body));
     assert.ok(replies.length, "Unexpected additional model request");
     const reply = replies.shift();
@@ -29,7 +29,7 @@ function setup(t, replies, options = {}) {
     run: (prompt = "更新游戏站", modelId = options.modelId ?? "deepseek", budgetLimits, githubOutput) => evolveSite({
       siteDir, prompt, modelId, taskId: "11111111-1111-4111-8111-111111111111",
       budgetLimits, githubOutput,
-      env: { DEEPSEEK_API_KEY: "fixture-key", JARVIS_API_KEY: "fixture-jarvis", ...options.env },
+      env: { DEEPSEEK_API_KEY: "fixture-key", JARVIS_API_KEY: "fixture-jarvis", ARCABOX_API_KEY: "fixture-arcabox", ...options.env },
     }),
     path: (name) => path.join(siteDir, name),
     read: (name) => fs.readFileSync(path.join(siteDir, name), "utf8"),
@@ -220,7 +220,7 @@ test("evolve reports provider-returned token counts through the explicit GitHub 
 });
 
 test("every allowlisted Jarvis model is routed consistently for site edits", async (t) => {
-  for (const [modelId, model] of [["sol", "gpt-6.1-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
+  for (const [modelId, model] of [["sol", "gpt-6.1-sol"], ["sol62", "gpt-6.2-sol"], ["fangzhou", "gpt-6.1-sol"], ["fangzhou62", "gpt-6.2-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
     await t.test(modelId, async (st) => {
       const timeouts = [];
       st.mock.method(AbortSignal, "timeout", (milliseconds) => {

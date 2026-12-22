@@ -40,6 +40,12 @@ jobs:
           node-version: 22
       - run: node .github/scripts/run-project-tests.mjs
       - run: python3 -B -m unittest discover -s commander-worker/local-bridge -p 'test_*.py'
+      - name: Verify live 6.2 Sol providers before deployment
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[verify-providers]')
+        env:
+          JARVIS_API_KEY: ${{ secrets.JARVIS_API_KEY }}
+          ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
+        run: node .github/scripts/probe-model-providers.mjs
 
   deploy:
     name: Deploy Commander Worker

@@ -1,11 +1,14 @@
 const aliases = new Map([
   ["deepseek", "deepseek"],
+  ["fangzhou", "fangzhou"], ["arcabox", "fangzhou"], ["方舟", "fangzhou"],
+  ["sol62", "sol62"], ["gpt-6.2-sol", "sol62"],
+  ["fangzhou62", "fangzhou62"], ["arcabox62", "fangzhou62"],
   ["sol", "sol"], ["gpt-6.1-sol", "sol"],
   ["astra", "astra"], ["gpt-6-astra", "astra"],
   ["astra63", "astra63"], ["gpt-6.3-astra", "astra63"],
 ]);
 
-const jarvisModels = { sol: "gpt-6.1-sol", astra: "gpt-6-astra", astra63: "gpt-6.3-astra" };
+const jarvisModels = { sol: "gpt-6.1-sol", sol62: "gpt-6.2-sol", astra: "gpt-6-astra", astra63: "gpt-6.3-astra" };
 // Keep DeepSeek available as an explicit choice, but avoid unexpected charges
 // for new chats that have not selected a model yet.
 export const defaultChatModel = "sol";
@@ -17,6 +20,10 @@ export function normalizeChatModel(value) {
 export function chatModelConfig(env, value = defaultChatModel) {
   const id = normalizeChatModel(value);
   if (!id) throw new RangeError("Unknown chat model");
+  if (id === "fangzhou" || id === "fangzhou62") return { id, model: id === "fangzhou62" ? "gpt-6.2-sol" : "gpt-6.1-sol",
+    api: "responses", imageInput: "responses", baseUrl: env.ARCABOX_BASE_URL?.trim() || "https://arcabox.org/v1",
+    apiKey: env.ARCABOX_API_KEY, secretName: "ARCABOX_API_KEY",
+    headers: { "x-openai-actor-authorization": "local-image-extension" }, timeoutMs: 60_000 };
   const external = id !== "deepseek";
   return {
     id,
@@ -33,7 +40,7 @@ export function chatModelConfig(env, value = defaultChatModel) {
 }
 
 export function chatModelOptions(env) {
-  return ["deepseek", "sol", "astra", "astra63"].map((id) => {
+  return ["deepseek", "sol", "astra", "astra63", "fangzhou", "sol62", "fangzhou62"].map((id) => {
     const config = chatModelConfig(env, id);
     return { id, model: config.model, configured: typeof config.apiKey === "string" && !!config.apiKey.trim() };
   });

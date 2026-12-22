@@ -589,7 +589,7 @@ async function requestPlanAttempt(modelConfig, instructions, prompt, maxTokens, 
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: "Bearer " + modelConfig.apiKey,
+        ...modelConfig.headers, Authorization: "Bearer " + modelConfig.apiKey,
         "User-Agent": "midnight-arcade-evolver/1.0",
         ...(responsesApi ? { Accept: "text/event-stream" } : {}),
       },

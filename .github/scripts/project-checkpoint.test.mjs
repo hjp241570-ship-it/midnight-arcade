@@ -100,10 +100,15 @@ test("recovery rejects changed goals, models, run IDs, source revisions and unsa
   const original = fs.readFileSync(f.checkpointPath, "utf8");
   for (const changed of [{ prompt: "Different goal" }, { modelId: "sol", env: { JARVIS_API_KEY: "fixture-key" } },
     { baseCommit: "different" }, { runId: "456" }]) {
-    await assert.rejects(f.run(2, changed), /another task/);
+    await assert.rejects(f.run(2, changed), (error) => {
+      assert.match(error.message, /mismatched fields:/);
+      for (const field of Object.keys(changed).filter((key) => key !== "env")) assert.ok(error.message.includes(field));
+      assert.doesNotMatch(error.message, /Different goal|fixture-key|fixture-private/);
+      return true;
+    });
   }
   fs.writeFileSync(f.source, "export const version = 3;\n");
-  await assert.rejects(f.run(2), /source revision/);
+  await assert.rejects(f.run(2), /mismatched fields: fingerprint/);
   fs.writeFileSync(f.source, "export const version = 1;\n");
   const damaged = JSON.parse(original);
   damaged.results[0].files = { ".github/workflows/evil.yml": "bad" };
