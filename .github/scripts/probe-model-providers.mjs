@@ -6,6 +6,13 @@ const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSL
 let failed = false;
 for (const id of ["sol62", "fangzhou62"]) {
   const config = chatModelConfig(process.env, id);
+  try {
+    const listed = await fetch(new URL("models", config.baseUrl.replace(/\/?$/, "/")), {
+      headers:{...config.headers,Authorization:"Bearer " + config.apiKey}, signal:AbortSignal.timeout(15_000)});
+    const catalog = await listed.json();
+    console.log(JSON.stringify({event:"provider_model_catalog",provider:id,http:listed.status,
+      listed:Array.isArray(catalog.data) && catalog.data.some((m) => (m.id ?? m.slug) === config.model)}));
+  } catch { console.log(JSON.stringify({event:"provider_model_catalog",provider:id,available:false})); }
   for (const kind of ["text", "image", "code"]) {
     try {
       if (!config.apiKey) throw new Error("missing_credential");
@@ -21,7 +28,18 @@ for (const id of ["sol62", "fangzhou62"]) {
           stream: true, store: false, max_output_tokens: 512 }),
         redirect: "error", signal: AbortSignal.timeout(120_000),
       });
-      assert.equal(response.ok, true);
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        const message = String(error?.error?.message ?? error?.message ?? "").toLowerCase();
+        const knownFields = ["instructions", "max_output_tokens", "model", "input", "stream", "store", "reasoning"];
+        const categories = [["missing", /required|missing/], ["unsupported", /unsupported|not supported/],
+          ["model_unavailable", /model.*(?:not found|not exist|unavailable|access)|模型.*(?:不存在|不支持|无权)/],
+          ["quota", /quota|balance|credit/], ["invalid", /invalid/]];
+        console.error(JSON.stringify({event:"provider_probe_rejection",provider:id,http:response.status,
+          fields:knownFields.filter((field) => message.includes(field)),
+          categories:categories.filter(([,pattern]) => pattern.test(message)).map(([name]) => name)}));
+        throw new Error("provider_rejected_probe");
+      }
       const text = data?.choices?.[0]?.message?.content ?? "";
       if (kind === "text") assert.match(text, /PROBE_OK/);
       if (kind === "image") { assert.match(text, /red/i); assert.match(text, /blue/i); }
