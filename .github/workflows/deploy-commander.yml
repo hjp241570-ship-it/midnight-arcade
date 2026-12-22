@@ -7,6 +7,7 @@ on:
       - '.github/workflows/deploy-commander.yml'
       - '.github/scripts/run-project-tests*.mjs'
       - '.github/scripts/project-policy*.mjs'
+      - '.github/scripts/probe-model-providers.mjs'
   push:
     branches: [main]
     paths:
@@ -14,6 +15,7 @@ on:
       - '.github/workflows/deploy-commander.yml'
       - '.github/scripts/run-project-tests*.mjs'
       - '.github/scripts/project-policy*.mjs'
+      - '.github/scripts/probe-model-providers.mjs'
   workflow_dispatch:
 
 permissions:
@@ -41,7 +43,7 @@ jobs:
       - run: node .github/scripts/run-project-tests.mjs
       - run: python3 -B -m unittest discover -s commander-worker/local-bridge -p 'test_*.py'
       - name: Verify live 6.2 Sol providers before deployment
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[verify-providers]')
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-providers]'))
         env:
           JARVIS_API_KEY: ${{ secrets.JARVIS_API_KEY }}
           ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
