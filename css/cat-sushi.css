@@ -1,0 +1,134 @@
+/* 猫咪寿司店专属样式，不影响其他游戏。 */
+body.cat-sushi {
+  --cs-paper: #fffaf0;
+  --cs-cream: #fff0d6;
+  --cs-ink: #493126;
+  --cs-muted: #725646;
+  --cs-line: #dabb96;
+  --cs-red: #a63e36;
+  --cs-green: #365c42;
+  background: radial-gradient(ellipse at top, #fff4db, #f4e1cb 75%);
+  color: var(--cs-ink);
+  color-scheme: light;
+  line-height: 1.65;
+}
+.cat-sushi *,
+.cat-sushi *::before,
+.cat-sushi *::after { box-sizing: border-box; }
+.cat-sushi [hidden] { display: none !important; }
+.cat-sushi .wrap { width: 100%; max-width: 1200px; margin-inline: auto; }
+.cat-sushi .topbar,
+.cat-sushi .footer {
+  background: #fff8ec;
+  border-color: var(--cs-line);
+  color: var(--cs-muted);
+}
+.cat-sushi .topbar .wrap,
+.cat-sushi .footer .wrap { gap: 12px; flex-wrap: wrap; }
+.cat-sushi .logo,
+.cat-sushi .game-head h1 { color: var(--cs-ink); }
+.cat-sushi .logo b { color: var(--cs-red); }
+.cat-sushi .nav a { color: var(--cs-muted); min-height: 44px; display: inline-flex; align-items: center; }
+.cat-sushi .nav a:hover { background: #f7e4cc; color: var(--cs-red); }
+.cat-sushi .game-head { display: flex; justify-content: space-between; align-items: center; gap: 18px; padding-block: 24px; }
+.cat-sushi .game-head h1 { margin: 0 0 8px; font-size: clamp(26px, 4vw, 38px); line-height: 1.3; }
+.cat-sushi .game-head p { color: var(--cs-muted); margin: 0; }
+.cat-sushi .game-head .cs-eyebrow { margin-bottom: 8px; color: var(--cs-red); font-size: 12px; font-weight: 800; letter-spacing: .12em; }
+.cat-sushi .cs-layout { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); align-items: start; gap: 24px; margin-bottom: 32px; }
+.cat-sushi .cs-stage { min-width: 0; margin: 0; padding: 20px; background: var(--cs-paper); border: 1px solid var(--cs-line); border-radius: 22px; box-shadow: 0 10px 28px #69412b14; color: var(--cs-ink); }
+.cat-sushi .cs-hud { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.cat-sushi .cs-stat { min-width: 0; padding: 10px; border: 1px solid var(--cs-line); border-radius: 12px; background: #fff3df; font-size: 14px; }
+.cat-sushi .cs-stat output { color: var(--cs-red); font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cat-sushi .cs-status { display: flex; align-items: center; min-height: 4.5em; margin: 0 0 14px; padding: 12px 14px; border: 1px solid #a7bd9c; border-left: 5px solid var(--cs-green); border-radius: 12px; background: #edf3e5; color: #2d4d36; font-weight: 700; overflow-wrap: anywhere; text-align: left; }
+.cat-sushi .cs-shop { overflow: hidden; border: 2px solid #ad7750; border-radius: 16px; background: #f6dfbc; }
+.cat-sushi .cs-shop-sign { padding: 12px; background: repeating-linear-gradient(90deg, #a44137 0 70px, #b95143 70px 140px); color: #fff7e8; text-align: center; font-weight: 800; font-size: 21px; letter-spacing: .12em; border-bottom: 5px solid #eac18d; text-shadow: 0 1px 2px #602c27; }
+.cat-sushi .cs-shop-sign span { letter-spacing: 0; }
+.cat-sushi .cs-canvas { position: relative; isolation: isolate; width: 100%; min-width: 0; overflow: hidden; background: #f9e9ca; color: var(--cs-ink); text-align: center; }
+.cat-sushi .cs-canvas canvas { display: block; width: 100%; max-width: 100%; height: auto; margin-inline: auto; border-radius: 0; touch-action: manipulation; }
+.cat-sushi .cs-counter-art { position: relative; display: flex; align-items: center; justify-content: space-around; min-height: 90px; padding: 12px; background: repeating-linear-gradient(90deg, transparent 0 70px, #d1ac7a55 70px 73px), #f1d9b1; border-bottom: 8px solid #bc8456; font-size: clamp(22px, 5vw, 36px); }
+.cat-sushi .cs-shop-window { padding: 5px 10px; border: 5px solid #b38259; border-radius: 30px 30px 2px 2px; background: #fff5e3; }
+.cat-sushi .cs-counter-sushi { font-size: 24px; }
+.cat-sushi .cs-customer { margin: 8px 0; font-size: 76px; line-height: 1.25; filter: drop-shadow(0 5px 0 #b5804b22); }
+.cat-sushi .cs-order { position: relative; display: grid; gap: 4px; width: calc(100% - 28px); margin: 12px auto; padding: 12px; border: 2px solid #bd946b; border-radius: 16px; background: #fffdf6; box-shadow: 0 3px 0 #b5804b22; }
+.cat-sushi .cs-order-label { color: var(--cs-muted); font-size: 12px; font-weight: 700; letter-spacing: .12em; }
+.cat-sushi .cs-order-name { font-size: 20px; font-weight: 800; color: var(--cs-red); }
+.cat-sushi .cs-order-recipe { font-size: 14px; overflow-wrap: anywhere; }
+.cat-sushi .cs-making { margin: 12px 14px; padding: 9px; border: 1px dashed #b48d66; border-radius: 999px; background: #fff8eb; font-weight: 700; overflow-wrap: anywhere; }
+.cat-sushi .cs-preparation { padding: 16px; border-top: 6px solid #af7952; background: repeating-linear-gradient(0deg, transparent 0 36px, #bd8f5b16 36px 38px), #f5e2c5; text-align: left; }
+.cat-sushi .cs-preparation h2 { margin: 0 0 6px; font-size: 19px; color: var(--cs-ink); }
+.cat-sushi .cs-prep-help { margin: 0 0 12px; font-size: 14px; color: var(--cs-muted); }
+.cat-sushi .cs-ingredients { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.cat-sushi .cs-ingredient { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 80px; padding: 8px 3px; border: 2px solid #c49a70; border-radius: 14px; background: #fffaf0; color: var(--cs-ink); font-size: 30px; line-height: 1.25; box-shadow: 0 3px 0 #c49a70; }
+.cat-sushi .cs-ingredient span { font-size: 13px; font-weight: 700; }
+.cat-sushi .btn,
+.cat-sushi .cs-deliver { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 11px 18px; border: 1px solid #8f352e; border-radius: 12px; background: var(--cs-red); color: #fffaf0; font: inherit; font-weight: 800; line-height: 1.4; text-align: center; text-decoration: none; box-shadow: 0 3px 0 #7c302a; }
+.cat-sushi .btn.ghost { border-color: #b18964; background: #fff8eb; color: var(--cs-ink); box-shadow: 0 3px 0 #d9bb95; }
+.cat-sushi .back { flex-shrink: 0; }
+.cat-sushi .cs-deliver { width: 100%; margin-top: 14px; border-color: #2e4e37; background: var(--cs-green); box-shadow: 0 3px 0 #294932; }
+.cat-sushi button,
+.cat-sushi a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.cat-sushi button { cursor: pointer; transition: background-color .15s ease, transform .15s ease; }
+.cat-sushi button:disabled { cursor: not-allowed; opacity: .58; box-shadow: none; }
+.cat-sushi .cs-controls { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.cat-sushi .cs-record { margin: 16px 0 0; color: var(--cs-muted); text-align: center; font-size: 14px; }
+.cat-sushi .cs-record output { color: var(--cs-red); font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.cat-sushi .cs-result { margin-top: 20px; padding: 22px; border: 2px solid #ad7b35; border-radius: 18px; background: radial-gradient(ellipse at top, #fffdf4, #ffedbc); color: var(--cs-ink); text-align: center; box-shadow: 0 5px 0 #dabb9655; }
+.cat-sushi .cs-result h2 { margin: 0 0 14px; color: var(--cs-red); font-size: 26px; }
+.cat-sushi .cs-result p { margin: 8px 0; }
+.cat-sushi .cs-result strong { color: #87392d; font-size: 22px; }
+.cat-sushi .cs-result .btn { margin-top: 14px; }
+/* 状态文本始终高对比显示；可用与禁用操作也提供非颜色反馈。 */
+.cat-sushi .cs-stage:has([data-cat-sushi-result]:not([hidden])) .cs-status { border-color: #ad7b35; background: #fff0c8; color: #68451e; }
+.cat-sushi .cs-stage:has([data-cat-sushi-pause][aria-pressed="true"]) .cs-status,
+.cat-sushi .cs-stage[data-state="paused"] .cs-status { border-style: dashed; border-color: #937249; background: #fff1d9; color: #68451e; }
+.cat-sushi [data-cat-sushi-pause][aria-pressed="true"] { border-style: dashed; background: #f8dfb6; }
+.cat-sushi .cs-instructions { min-width: 0; padding: 22px; border: 1px solid var(--cs-line); border-radius: 18px; background: var(--cs-paper); box-shadow: 0 6px 20px #69412b0c; text-align: left; overflow-wrap: anywhere; scroll-margin-top: 90px; }
+.cat-sushi .cs-instructions h2 { margin: 0 0 16px; color: var(--cs-ink); font-size: 22px; }
+.cat-sushi .cs-instructions section + section { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--cs-line); }
+.cat-sushi .cs-instructions h3 { margin: 0 0 8px; color: var(--cs-red); font-size: 17px; }
+.cat-sushi .cs-instructions p,
+.cat-sushi .cs-instructions ul { margin: 8px 0; color: var(--cs-muted); font-size: 14px; }
+.cat-sushi .cs-instructions ul { padding-left: 20px; }
+.cat-sushi .cs-instructions li { margin-bottom: 10px; }
+.cat-sushi .cs-instructions strong { color: var(--cs-ink); }
+.cat-sushi .cs-home-link { display: inline-flex; align-items: center; min-height: 48px; margin-top: 12px; color: var(--cs-red); text-decoration: underline; text-underline-offset: 4px; }
+.cat-sushi .cs-warning { padding: 14px; border: 2px solid var(--cs-red); border-radius: 10px; background: #fff0df; color: #87392d; }
+.cat-sushi :is(a, button):focus-visible { position: relative; z-index: 3; outline: 3px solid #245b78; outline-offset: 4px; }
+.cat-sushi .skip { background: #fffaf0; color: var(--cs-ink); }
+@media (hover: hover) {
+  .cat-sushi .cs-ingredient:hover:not(:disabled) { background: #fff0cd; border-color: #9c6139; transform: translateY(-2px); }
+  .cat-sushi .btn:hover:not(:disabled),
+  .cat-sushi .cs-deliver:hover:not(:disabled) { filter: brightness(1.08); }
+}
+.cat-sushi button:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+@media (max-width: 900px) {
+  .cat-sushi .cs-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .cat-sushi .cs-stage { width: 100%; }
+}
+@media (max-width: 540px) {
+  .cat-sushi .wrap { padding-inline: 12px; }
+  .cat-sushi .game-head { align-items: flex-start; flex-direction: column; padding-block: 20px; gap: 12px; }
+  .cat-sushi .game-head p { font-size: 14px; }
+  .cat-sushi .cs-stage { padding: 12px; border-radius: 16px; }
+  .cat-sushi .cs-hud { gap: 6px; }
+  .cat-sushi .cs-stat { padding: 8px; font-size: 12px; }
+  .cat-sushi .cs-stat output { font-size: 18px; }
+  .cat-sushi .cs-status { padding: 10px; font-size: 14px; }
+  .cat-sushi .cs-preparation { padding: 12px; }
+  .cat-sushi .cs-ingredients { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .cat-sushi .cs-ingredient { min-height: 76px; }
+  .cat-sushi .cs-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .cat-sushi .cs-controls .btn { width: 100%; padding-inline: 8px; }
+  .cat-sushi .cs-controls .btn:first-child { grid-column: 1 / -1; }
+  .cat-sushi .cs-instructions { padding: 18px; }
+  .cat-sushi .cs-result { padding: 18px 12px; }
+  .cat-sushi .cs-shop-sign { font-size: 18px; }
+  .cat-sushi .cs-counter-sushi { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cat-sushi *,
+  .cat-sushi *::before,
+  .cat-sushi *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .cat-sushi button:active:not(:disabled),
+  .cat-sushi .cs-ingredient:hover:not(:disabled) { transform: none; }
+}

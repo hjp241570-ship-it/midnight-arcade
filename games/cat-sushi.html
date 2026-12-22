@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="经营温暖可爱的猫咪寿司小店，按订单制作寿司、招待猫咪顾客，挑战 90 秒营业收入。">
+  <title>猫咪寿司店 — 深夜游戏厅</title>
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/cat-sushi.css">
+</head>
+<body class="cat-sushi">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#instructions">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="cs-eyebrow">CAT SUSHI SHOP · 限时经营</p>
+        <h1>🐱 猫咪寿司店</h1>
+        <p>看清猫咪订单，亲手搭配寿司，暖心招待每一位客人。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section class="cs-layout" aria-label="猫咪寿司店游戏">
+      <div class="stage cs-stage">
+        <section class="cs-hud" aria-label="营业状况">
+          <div class="cs-stat"><span aria-hidden="true">⏱️</span> 营业时间 <output id="cat-sushi-time" data-cat-sushi-time aria-label="剩余营业时间">90</output> 秒</div>
+          <div class="cs-stat"><span aria-hidden="true">🪙</span> 收入 <output id="cat-sushi-income" data-cat-sushi-income aria-label="当前营业收入">0</output> 金币</div>
+          <div class="cs-stat"><span aria-hidden="true">💖</span> 满意度 <output id="cat-sushi-satisfaction" data-cat-sushi-satisfaction aria-label="顾客满意度">100</output>%</div>
+          <div class="cs-stat"><span aria-hidden="true">🍣</span> 完成订单 <output id="cat-sushi-orders" data-cat-sushi-orders aria-label="完成订单数">0</output></div>
+        </section>
+
+        <p id="cat-sushi-status" class="cs-status" data-cat-sushi-status role="status" aria-live="polite" aria-atomic="true">欢迎开店！点击“开始营业”，再按猫咪订单依次选择食材。</p>
+
+        <div class="cs-shop" aria-label="寿司店游戏区域">
+          <div class="cs-shop-sign" aria-hidden="true"><span>🍵</span> 猫掌寿司屋 <span>🏮</span></div>
+          <div id="cat-sushi-canvas" class="cs-canvas" data-cat-sushi-canvas role="img" aria-label="寿司店内的猫咪顾客与订单；开始营业后显示当前顾客和制作进度">
+            <div class="cs-counter-art" aria-hidden="true">
+              <span class="cs-shop-lantern">🏮</span>
+              <span class="cs-shop-window">🌸　🌙　🌸</span>
+              <span class="cs-counter-sushi">🍣　🍙　🍣</span>
+            </div>
+            <p class="cs-customer" data-cat-sushi-customer aria-label="等待中的猫咪顾客">🐱</p>
+            <div class="cs-order" data-cat-sushi-order aria-label="当前顾客的寿司订单">
+              <span class="cs-order-label">猫咪订单</span>
+              <span class="cs-order-name" data-cat-sushi-order-name>准备开店</span>
+              <span class="cs-order-recipe" data-cat-sushi-order-recipe>点击开始营业，迎接第一位客人！</span>
+            </div>
+            <p class="cs-making" data-cat-sushi-making aria-live="off">待制作</p>
+          </div>
+
+          <section class="cs-preparation" aria-labelledby="cat-sushi-preparation-title">
+            <h2 id="cat-sushi-preparation-title">寿司制作台</h2>
+            <p class="cs-prep-help" id="cat-sushi-prep-help">按照订单提示，从左到右依次点击食材；配好后再点击猫咪交付。点错食材会降低满意度。</p>
+            <div class="cs-ingredients" role="group" aria-label="选择寿司食材" aria-describedby="cat-sushi-prep-help">
+              <button class="cs-ingredient" type="button" data-cat-sushi-ingredient="rice" aria-label="选择米饭">🍚<span>米饭</span></button>
+              <button class="cs-ingredient" type="button" data-cat-sushi-ingredient="nori" aria-label="选择海苔">🌿<span>海苔</span></button>
+              <button class="cs-ingredient" type="button" data-cat-sushi-ingredient="salmon" aria-label="选择三文鱼">🐟<span>三文鱼</span></button>
+              <button class="cs-ingredient" type="button" data-cat-sushi-ingredient="egg" aria-label="选择玉子烧">🥚<span>玉子烧</span></button>
+              <button class="cs-ingredient" type="button" data-cat-sushi-ingredient="cucumber" aria-label="选择黄瓜">🥒<span>黄瓜</span></button>
+            </div>
+            <button class="cs-deliver" type="button" data-cat-sushi-deliver aria-controls="cat-sushi-canvas" disabled>🍣 做好啦，交给猫咪</button>
+          </section>
+        </div>
+
+        <div class="controls cs-controls" role="group" aria-label="营业控制">
+          <button class="btn" type="button" data-cat-sushi-start aria-controls="cat-sushi-canvas">开始营业</button>
+          <button class="btn ghost" type="button" data-cat-sushi-pause aria-controls="cat-sushi-canvas" disabled>暂停</button>
+          <button class="btn ghost" type="button" data-cat-sushi-restart aria-controls="cat-sushi-canvas">重新开始</button>
+        </div>
+        <p class="cs-record">本地最高收入：<output data-cat-sushi-best aria-label="本地最高营业收入">0</output> 金币</p>
+
+        <section class="cs-result" data-cat-sushi-result hidden aria-labelledby="cat-sushi-result-title" aria-live="polite" aria-atomic="true">
+          <h2 id="cat-sushi-result-title">今日打烊啦！</h2>
+          <p>营业收入：<strong data-cat-sushi-final-income>0</strong> 金币</p>
+          <p>完成订单：<strong data-cat-sushi-final-orders>0</strong></p>
+          <p>今日评价：<strong data-cat-sushi-rating>等待营业</strong></p>
+          <button class="btn" type="button" data-cat-sushi-play-again>再开一局</button>
+        </section>
+        <noscript><p class="cs-warning">此游戏需要启用 JavaScript。你仍可通过“回首页”选择其他游戏。</p></noscript>
+      </div>
+
+      <aside class="cs-instructions" id="instructions" aria-labelledby="instructions-title">
+        <h2 id="instructions-title">新手开店指南</h2>
+        <section>
+          <h3>🍣 三种招牌寿司</h3>
+          <ul>
+            <li><strong>三文鱼握寿司：</strong>米饭 → 三文鱼</li>
+            <li><strong>玉子海苔卷：</strong>米饭 → 海苔 → 玉子烧</li>
+            <li><strong>黄瓜海苔卷：</strong>米饭 → 海苔 → 黄瓜</li>
+          </ul>
+          <p>顺序很重要！按订单提示依次点击食材，再点“做好啦，交给猫咪”。</p>
+        </section>
+        <section>
+          <h3>🐾 招待猫咪</h3>
+          <p>每局营业 90 秒，顾客会陆续进店并显示想吃的寿司。做对订单可获得金币；选错食材或让顾客等太久会降低满意度。满意度太低也会影响评价。</p>
+          <p>用鼠标或触屏点选食材和顾客交付按钮；也可按 Tab 移动焦点，再按 Enter 或空格操作。</p>
+        </section>
+        <section>
+          <h3>🎮 开始营业</h3>
+          <p>点击“开始营业”开始倒计时；“暂停”可暂停和继续，重新开始会开启全新一局。营业结束后查看收入、完成订单数和评价。最高收入保存在此浏览器中。</p>
+        </section>
+        <a class="cs-home-link" href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>最高收入仅保存在本地浏览器</span></div></footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/cat-sushi.js"></script>
+</body>
+</html>
