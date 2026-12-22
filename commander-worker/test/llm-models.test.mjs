@@ -25,8 +25,8 @@ test("chat model registry resolves only approved aliases without exposing creden
   assert.equal(normalizeChatModel("arbitrary-model"), null);
   assert.throws(() => chatModelConfig(env, "arbitrary-model"));
   const options = chatModelOptions(env);
-  assert.equal(options.length, 7);
-  assert.ok(options.filter((entry) => !["local", "fangzhou", "fangzhou62"].includes(entry.id)).every((entry) => entry.configured));
+  assert.equal(options.length, 8);
+  assert.ok(options.filter((entry) => !["local", "fangzhou", "fangzhou62", "fangzhou63"].includes(entry.id)).every((entry) => entry.configured));
   assert.equal(options.find((entry) => entry.id === "local").configured, false);
   assert.doesNotMatch(JSON.stringify(options), /fixture-|apiKey|secretName/);
   assert.equal(chatModelOptions({})[1].configured, false);
@@ -447,4 +447,22 @@ test("unverified Jarvis 6.2 is hidden until explicitly enabled after a live chec
   assert.equal(chatModelOptions(env).some((m) => m.id === "sol62"), false);
   assert.equal(chatModelConfig(env, "sol62").available, false);
   assert.equal(chatModelOptions({...env,JARVIS_SOL62_ENABLED:"true"}).some((m) => m.id === "sol62"), true);
+});
+
+
+test("Arcabox Astra 6.3 stays selectable during upstream outages without provider fallback", async (t) => {
+  const configured = {...env, ARCABOX_API_KEY:"fixture-arcabox"};
+  const requests = [];
+  t.mock.method(console, "log", () => {});
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push({url:String(url),init});
+    return Response.json({error:{code:"server_error"}}, {status:503});
+  });
+  assert.equal(chatModelConfig(configured,"fangzhou63").timeoutMs,120_000);
+  assert.equal(normalizeChatModel("arcabox63"),"fangzhou63");
+  await assert.rejects(draftReply(configured,"hello",[],null,1,"fangzhou63"));
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].url,"https://arcabox.org/v1/responses");
+  assert.equal(requests[0].init.headers.Authorization,"Bearer fixture-arcabox");
+  assert.ok(chatModelOptions(configured).some((m) => m.id === "fangzhou63" && m.configured && m.label.endsWith("（方舟）")));
 });

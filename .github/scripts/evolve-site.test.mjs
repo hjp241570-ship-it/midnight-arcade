@@ -220,7 +220,7 @@ test("evolve reports provider-returned token counts through the explicit GitHub 
 });
 
 test("every allowlisted Jarvis model is routed consistently for site edits", async (t) => {
-  for (const [modelId, model] of [["sol", "gpt-6.1-sol"], ["sol62", "gpt-6.2-sol"], ["fangzhou", "gpt-6.1-sol"], ["fangzhou62", "gpt-6.2-sol"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
+  for (const [modelId, model] of [["sol", "gpt-6.1-sol"], ["sol62", "gpt-6.2-sol"], ["fangzhou", "gpt-6.1-sol"], ["fangzhou62", "gpt-6.2-sol"], ["fangzhou63", "gpt-6.3-astra"], ["astra", "gpt-6-astra"], ["astra63", "gpt-6.3-astra"]]) {
     await t.test(modelId, async (st) => {
       const timeouts = [];
       st.mock.method(AbortSignal, "timeout", (milliseconds) => {

@@ -106,7 +106,7 @@ export async function draftReply(env, text, history, previous, updateId, modelId
   if (config.api === "local_bridge") throw new ModelReplyError("local_bridge_required", "本地 Qwen 只能通过电脑桥接运行，不会转发给收费模型。");
   if (image && config.imageInput !== "responses") {
     throw new ModelReplyError("image_not_supported",
-      "当前选择的模型尚未接入识图，请用 /model 选择 sol、sol62、fangzhou、fangzhou62、astra 或 astra63 后重新发送图片。");
+      "当前选择的模型尚未接入识图，请用 /model 选择 sol、sol62、fangzhou、fangzhou62、fangzhou63、astra 或 astra63 后重新发送图片。");
   }
   if (image) {
     const prefix = "data:" + image.mimeType + ";base64,";

@@ -365,8 +365,8 @@ test("a second syntax failure stops without publishing or weakening validation",
 
 
 test("Arcabox project tasks pin both planning and implementation to the selected provider", async (t) => {
-  for (const id of ["fangzhou", "fangzhou62"]) await t.test(id, async (st) => {
-    const model = id === "fangzhou62" ? "gpt-6.2-sol" : "gpt-6.1-sol";
+  for (const id of ["fangzhou", "fangzhou62", "fangzhou63"]) await t.test(id, async (st) => {
+    const model = id === "fangzhou63" ? "gpt-6.3-astra" : id === "fangzhou62" ? "gpt-6.2-sol" : "gpt-6.1-sol";
     const f = setup(st, [responsesReply(plan([step("Add service", ["api/service.mjs"])]), model),
       responsesReply({summary:"Ready",files:{"api/service.mjs":"export const ready = true;\n"}}, model)],
       {modelId:id, env:{ARCABOX_API_KEY:"fixture-arcabox"}});

@@ -46,7 +46,7 @@ function fixture(t) {
 test("local selection persists, shows online status and cannot become a paid provider request", async (t) => {
   const f = fixture(t);
   const menu = f.receive("/model");
-  assert.equal(menu.reply_markup.inline_keyboard.length, 7);
+  assert.equal(menu.reply_markup.inline_keyboard.length, 8);
   assert.match(f.receive("/model local").reply, /本地|qwen/i);
   assert.match(f.receive("你好").reply, /离线/);
   assert.equal(f.store.conversation.selectedModel(chatId), "local");
@@ -180,7 +180,7 @@ test("Telegram Arcabox model keeps provider routing and image capability separat
 
 test("6.2 routes agree between Telegram and trusted task executors without credential fallback", async () => {
   const tasks = await import("../../.github/scripts/model-provider.mjs");
-  for (const id of ["sol62", "fangzhou", "fangzhou62"]) {
+  for (const id of ["sol62", "fangzhou", "fangzhou62", "fangzhou63"]) {
     const env = {JARVIS_API_KEY:"fixture-jarvis", ARCABOX_API_KEY:"fixture-arcabox"};
     const chat = chatModelConfig(env, id), task = tasks.chatModelConfig(env, id);
     assert.equal(task.model, chat.model);

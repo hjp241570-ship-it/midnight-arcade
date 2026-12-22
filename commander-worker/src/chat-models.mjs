@@ -4,6 +4,7 @@ const aliases = new Map([
   ["deepseek", "deepseek"],
   ["fangzhou", "fangzhou"], ["arcabox", "fangzhou"], ["方舟", "fangzhou"],
   ["sol62", "sol62"], ["gpt-6.2-sol", "sol62"],
+  ["fangzhou63", "fangzhou63"], ["arcabox63", "fangzhou63"],
   ["fangzhou62", "fangzhou62"], ["arcabox62", "fangzhou62"],
   ["sol", "sol"], ["gpt-6.1-sol", "sol"],
   ["astra", "astra"], ["gpt-6-astra", "astra"],
@@ -25,9 +26,9 @@ export function chatModelConfig(env, value = defaultChatModel) {
   if (!id) throw new RangeError("Unknown chat model");
   if (id === "local") return { id, model: localChatModel, api: "local_bridge", imageInput: null,
     apiKey: env.LOCAL_IMAGE_SECRET, secretName: "LOCAL_IMAGE_SECRET", timeoutMs: 300_000 };
-  if (id === "fangzhou" || id === "fangzhou62") return { id, model: id === "fangzhou62" ? "gpt-6.2-sol" : "gpt-6.1-sol", api: "responses", imageInput: "responses",
+  if (["fangzhou", "fangzhou62", "fangzhou63"].includes(id)) return { id, model: id === "fangzhou63" ? "gpt-6.3-astra" : id === "fangzhou62" ? "gpt-6.2-sol" : "gpt-6.1-sol", api: "responses", imageInput: "responses",
     baseUrl: env.ARCABOX_BASE_URL?.trim() || "https://arcabox.org/v1",
-    apiKey: env.ARCABOX_API_KEY, secretName: "ARCABOX_API_KEY", headers: {"x-openai-actor-authorization":"local-image-extension"}, timeoutMs: 60_000 };
+    apiKey: env.ARCABOX_API_KEY, secretName: "ARCABOX_API_KEY", headers: {"x-openai-actor-authorization":"local-image-extension"}, timeoutMs: id === "fangzhou63" ? 120_000 : 60_000 };
   const external = id !== "deepseek";
   return {
     id,
@@ -45,7 +46,7 @@ export function chatModelConfig(env, value = defaultChatModel) {
 }
 
 export function chatModelOptions(env) {
-  return ["deepseek", "sol", "astra", "astra63", "fangzhou", "sol62", "fangzhou62", "local"].map((id) => {
+  return ["deepseek", "sol", "astra", "astra63", "fangzhou", "sol62", "fangzhou62", "fangzhou63", "local"].map((id) => {
     const config = chatModelConfig(env, id);
     if (config.available === false) return null;
     return { id, model: config.model, label: chatModelLabel(env, id), configured: typeof config.apiKey === "string" && !!config.apiKey.trim() };
@@ -54,7 +55,7 @@ export function chatModelOptions(env) {
 
 export function chatModelLabel(env, value) {
   const config = chatModelConfig(env, value || defaultChatModel);
-  return config.model + (["fangzhou", "fangzhou62"].includes(config.id) ? "（方舟）" : ["sol", "sol62", "astra", "astra63"].includes(config.id) ? "（贾维斯）" : "");
+  return config.model + (["fangzhou", "fangzhou62", "fangzhou63"].includes(config.id) ? "（方舟）" : ["sol", "sol62", "astra", "astra63"].includes(config.id) ? "（贾维斯）" : "");
 }
 
 export function chatModelEndpoint(config) {

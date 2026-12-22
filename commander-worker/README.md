@@ -106,3 +106,5 @@ Telegram 方舟备用聊天：设置 Worker Secret `ARCABOX_API_KEY`（可选 `A
 6.2 Sol：`/model sol62` 使用贾维斯，`/model fangzhou62` 使用方舟；两者也可执行已确认的改代码任务和定时计划。方舟 6.1 保留 `/model fangzhou`。任务绑定选择时的 provider，失败不会悄悄切换另一家。断点身份不一致时只报告不匹配字段名，不输出请求、源码或凭据；版本变化需重新创建任务。
 
 本次实测方舟 6.2 Sol 的文字、图片及代码生成通过。当前贾维斯凭据未列出该模型且调用返回 400，因此菜单默认隐藏贾维斯 6.2，`/model sol62` 返回不可用提示；将来验证通过后可设置 Worker var `JARVIS_SOL62_ENABLED=true` 开放（同名 GitHub repository var 用于严格部署探针）。不影响现有贾维斯 6.1、Astra 和 6.3 Astra。
+
+方舟 6.3 Astra：`/model fangzhou63`（别名 `arcabox63`），菜单显示 `gpt-6.3-astra（方舟）`。复用 `ARCABOX_API_KEY`，支持文字、图片及已确认的改代码任务，聊天超时 120 秒；即使上游暂时下线也保留菜单，不会自动切换其它模型。
