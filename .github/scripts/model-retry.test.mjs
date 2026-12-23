@@ -72,3 +72,16 @@ test("quota exhaustion and authentication errors never trigger paid retries", as
     assert.doesNotMatch(error.message,/fixture-private/);
   }
 });
+
+test("terminated connections retry once without exposing upstream diagnostics", async (t) => {
+  t.mock.method(console,"warn",()=>{});
+  for (const error of [new TypeError("terminated"), Object.assign(new TypeError("fetch failed"),{cause:{code:"UND_ERR_SOCKET"}})]) {
+    let calls=0;
+    await assert.rejects(withModelRetry(async()=>{calls++;throw error;},{sleep:async()=>{}}),e=>{
+      assert.equal(e.modelRetryable,true);
+      assert.equal(e.modelFailureCode,"stream_truncated");
+      return true;
+    });
+    assert.equal(calls,2);
+  }
+});

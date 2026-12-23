@@ -135,7 +135,7 @@ test("a step cannot modify an unplanned file even if it names a valid repository
 test("a step cannot silently skip a planned implementation file", async (t) => {
   const f = setup(t, [plan([step("服务和集成入口", ["backend/service.mjs", "backend/index.mjs"])]), {
     summary: "仅完成服务", files: { "backend/service.mjs": "export const ready = true;\n" },
-  }]);
+  }, {summary: "仍遗漏", files: {"backend/service.mjs": "export const ready = true;\n"}}]);
   await assert.rejects(f.run(), /omitted a planned target/);
   assert.equal(fs.existsSync(f.file("backend/service.mjs")), false);
   assert.equal(fs.existsSync(f.file("backend/index.mjs")), false);
@@ -274,7 +274,7 @@ test("network failures preserve unknown usage and do not retry another model or 
 test("nonunique and overlapping anchors fail instead of guessing a target", async (t) => {
   const f = setup(t, [plan([step("调整服务", ["backend/service.mjs"])]), {
     summary: "局部调整", files: { "backend/service.mjs": [{ before: "same", after: "changed" }] },
-  }]);
+  }, {summary: "仍不唯一", files: {"backend/service.mjs": [{before:"same",after:"changed"}]}}]);
   fs.mkdirSync(path.dirname(f.file("backend/service.mjs")), { recursive: true });
   fs.writeFileSync(f.file("backend/service.mjs"), "// same\n// same\n");
   await assert.rejects(f.run(), /must match exactly once/);
@@ -380,4 +380,28 @@ test("Arcabox project tasks pin both planning and implementation to the selected
       assert.equal(r.payload.model, model);
     }
   });
+});
+
+test("an ambiguous patch is corrected using the original source without replaying planning", async (t) => {
+  const f=setup(t,[plan([step("Update service",["src/app.mjs"])]),
+    {summary:"bad anchor",files:{"src/app.mjs":[{before:"same",after:"new"}]}},
+    {summary:"fixed",files:{"src/app.mjs":"// corrected\nexport const ready = true;\n"}}]);
+  fs.mkdirSync(path.dirname(f.file("src/app.mjs")),{recursive:true});
+  fs.writeFileSync(f.file("src/app.mjs"),"// same\n// same\n");
+  await f.run();
+  assert.equal(f.requests.length,3);
+  assert.match(f.read("src/app.mjs"),/ready = true/);
+  const input=requestInput(f.requests.at(-1));
+  assert.match(input.syntax_feedback,/match exactly once/);
+  assert.equal(input.source["src/app.mjs"],"// same\n// same\n");
+});
+
+test("invalid planner schemas are corrected once before any implementation writes", async(t)=>{
+  const f=setup(t,[{summary:"bad",steps:[{summary:"missing fields"}]},
+    plan([step("Add service",["src/ready.mjs"])]),
+    {summary:"ready",files:{"src/ready.mjs":"export const ready = true;\n"}}]);
+  await f.run();
+  assert.equal(f.requests.length,3);
+  assert.match(requestInput(f.requests[1]).plan_feedback,/invalid step/);
+  assert.match(f.read("src/ready.mjs"),/ready = true/);
 });

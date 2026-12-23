@@ -40,7 +40,10 @@ export async function withModelRetry(operation, { sleep = sleepTimer, retryDelay
   for (let attempt = 0; attempt < 2; attempt++) {
     try { return await operation(); }
     catch (error) {
-      const failure = error?.failure;
+      const networkCode = error?.cause?.code ?? error?.code;
+      const network = ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(networkCode) ||
+        (error instanceof TypeError && ["terminated", "fetch failed"].includes(error.message));
+      const failure = error?.failure ?? (network ? {code:"stream_truncated",retryable:true,hint:"模型网络连接中断"} : null);
       const stream = ["stream_truncated", "stream_idle_timeout"].includes(error?.code);
       if (!failure && !stream) throw error;
       const delayMs = Math.min(300_000, Math.max(retryDelayMs, failure?.retryAfterMs ?? 0));
