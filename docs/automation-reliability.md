@@ -13,6 +13,8 @@ Independent acceptance applies the candidate in a checkout without model or depl
 
 Browser observations and failure screenshots are retained for seven days. Candidate failures can enter the existing two functional repair rounds; assertions and existing tests remain locked. Missing/broken browser infrastructure stops acceptance without spending model calls on code repair. Browser smoke checks do not prove visual quality or every possible game interaction; rule and boundary tests remain required.
 
+Node assertion failures do not prevent browser diagnostics from being collected in the same isolated check. Their diagnostics are combined so a repair can see both rule failures and real page failures. Nested validator regression fixtures use their own browser artifact directories, preventing fixture screenshots from impersonating candidate acceptance.
+
 ## Incident regression coverage
 
 | Previous failure | Regression |
@@ -29,3 +31,5 @@ Browser observations and failure screenshots are retained for seven days. Candid
 Run the full suite with `PROJECT_BROWSER_RUNTIME` pointing to a trusted installation containing `playwright@1.58.2`. `PROJECT_BROWSER_EXECUTABLE` may select an installed Chromium for local tests. Browser jobs pin Ubuntu 24.04 rather than the moving ubuntu-latest alias. CI installs its browser outside candidate sources before applying the patch; candidate dependencies are never installed for browser acceptance.
 
 `Verify real model project reliability` is a manually dispatched, bounded, two-task verification (memory game and harvest game). Real model generation and candidate execution occur in different jobs. It retains patches/checkpoints and independent acceptance reports; it does not publish the demonstration games or bypass Telegram authorization. Passing this small sample is evidence, not a long-term success-rate estimate.
+
+The first real sample (run `51292253794`, Fangzhou 6.2) generated both tasks successfully but both failed their generated Node tests: memory controller/fixture behavior differed, and harvest final-state arithmetic/render order differed. Neither candidate was published. This establishes working failure detection, not stable generation quality. `reuse_run_id` revalidates those exact saved patches with updated trusted checks, without regenerating or paying for additional model calls.

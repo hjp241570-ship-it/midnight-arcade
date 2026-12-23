@@ -35,15 +35,17 @@ export function safeDiagnostics(value) {
   return summary.slice(0, 12_000);
 }
 
-function run(cwd, binary, args) {
-  const result = spawnSync(binary, args, { cwd, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 180_000 });
+function run(cwd, binary, args, extraEnv = {}) {
+  const result = spawnSync(binary, args, { cwd, env: { ...process.env, ...extraEnv }, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 180_000 });
   if (result.error || result.status !== 0) throw new Error((result.stderr ?? "") + (result.stdout ?? "") +
     (result.error ? "\n" + result.error.name : ""));
 }
 
-export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tests = runProjectTests } = {}) {
+export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tests = runProjectTests,
+  browserArtifactsDir = path.join(path.dirname(reportPath), "browser") } = {}) {
   const report = { version: 1, ...metadata, patch_sha: patchDigest(fs.readFileSync(patchPath)),
     passed: false, repairable: false, phase: "apply", diagnostics: "", test_files: [] };
+  const failures = [];
   try {
     run(cwd, "git", ["apply", "--index", "--whitespace=nowarn", patchPath]);
     report.phase = "policy";
@@ -57,8 +59,8 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
       .filter((name) => isProjectPath(name) && isProjectNodeTest(name)).slice(0, 100) ?? [];
     try { report.test_files = tests(cwd).testFiles.filter(isProjectPath); }
     catch (error) {
-      report.repairable = /^Tracked Node project tests failed/.test(error.message);
-      throw error;
+      failures.push({ phase: "node_tests", diagnostics: safeDiagnostics(error.message),
+        repairable: /^Tracked Node project tests failed/.test(error.message) });
     }
     const python = process.platform === "win32" ? "python" : "python3";
     if (fs.existsSync(path.join(cwd, ".github/scripts/test_validate_site.py"))) {
@@ -74,14 +76,23 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
       const input = path.join(path.dirname(reportPath), "browser-input.json");
       fs.mkdirSync(path.dirname(input), { recursive: true });
       fs.writeFileSync(input, JSON.stringify(changed));
-      run(cwd, process.execPath, [fileURLToPath(new URL("./project-browser.mjs", import.meta.url)), input]);
+      run(cwd, process.execPath, [fileURLToPath(new URL("./project-browser.mjs", import.meta.url)), input],
+        { PROJECT_BROWSER_ARTIFACTS: browserArtifactsDir });
     }
-    report.passed = true;
-    report.phase = "complete";
+    report.passed = failures.length === 0;
+    report.phase = report.passed ? "complete" : failures[0].phase;
   } catch (error) {
     report.diagnostics = safeDiagnostics(error.message);
     if (["syntax", "contracts", "browser", "python_tests", "site"].includes(report.phase)) report.repairable = true;
     if (report.phase === "browser") report.repairable = /Browser acceptance failed:/.test(error.message);
+    failures.push({ phase: report.phase, diagnostics: report.diagnostics, repairable: report.repairable });
+  }
+  if (failures.length) {
+    report.passed = false;
+    report.phase = failures[0].phase;
+    report.repairable = failures.every((failure) => failure.repairable);
+    const limit = Math.floor(11800 / failures.length);
+    report.diagnostics = failures.map((failure) => "[" + failure.phase + "]\n" + failure.diagnostics.slice(0, limit)).join("\n").slice(0, 12000);
   }
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.writeFileSync(reportPath, JSON.stringify(report));
@@ -91,7 +102,7 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
   const report = validateProject({ cwd: process.cwd(), patchPath: path.join(env.RUNNER_TEMP, "project-patch/site.patch"),
-    reportPath: path.join(env.RUNNER_TEMP, "project-report/validation.json"), metadata: {
+    reportPath: path.join(env.RUNNER_TEMP, "project-report/validation.json"), browserArtifactsDir: env.PROJECT_BROWSER_ARTIFACTS, metadata: {
       source_run_id: env.SOURCE_RUN_ID, source_attempt: env.SOURCE_ATTEMPT, round: Number(env.VALIDATION_ROUND),
       base_commit: env.BASE_COMMIT,
     } });

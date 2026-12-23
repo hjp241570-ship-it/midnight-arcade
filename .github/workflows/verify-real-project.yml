@@ -6,8 +6,13 @@ on:
         type: choice
         default: fangzhou62
         options: [fangzhou62, fangzhou63]
+      reuse_run_id:
+        description: Revalidate previously generated candidates without paid generation
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: midnight-real-project-verification
   cancel-in-progress: false
@@ -29,11 +34,30 @@ jobs:
         with:
           node-version: 22
       - name: Generate candidate without executing candidate tests
+        if: inputs.reuse_run_id == ''
         env:
           ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
           LIVE_MODEL_ID: ${{ inputs.model_id }}
           LIVE_SCENARIO: ${{ matrix.scenario }}
         run: node .github/scripts/project-live-smoke.mjs
+      - name: Verify reused candidate provenance
+        if: inputs.reuse_run_id != ''
+        uses: actions/github-script@v8
+        env:
+          REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
+        with:
+          script: |
+            const id=process.env.REUSE_RUN_ID;
+            if (!/^[1-9]\d*$/.test(id)) throw new Error('Invalid reused run');
+            const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id:id});
+            if (run.path!=='.github/workflows/verify-real-project.yml' || run.head_branch!=='main') throw new Error('Untrusted reused candidate');
+      - uses: actions/download-artifact@v8
+        if: inputs.reuse_run_id != ''
+        with:
+          name: real-task-${{ matrix.scenario }}
+          run-id: ${{ inputs.reuse_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/live-output-${{ matrix.scenario }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

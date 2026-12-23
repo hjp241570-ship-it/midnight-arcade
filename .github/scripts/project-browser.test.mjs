@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
+import fs from "node:fs";
 import { acceptInBrowser } from "./project-browser.mjs";
 import { projectFixture } from "./project-test-fixture.mjs";
 import { createCandidatePatch } from "./project-test-client.mjs";
@@ -37,14 +38,28 @@ test("duplicate DOM IDs block ambiguous controller wiring", options, async (t) =
 
 test("browser failures enter the independent report and corrected business code passes", options, (t) => {
   const f = projectFixture(t), patchPath = path.join(f.root, "candidate.patch");
+  const outerArtifacts = path.join(f.root, "outer-browser-artifacts");
+  const priorArtifacts = process.env.PROJECT_BROWSER_ARTIFACTS;
+  process.env.PROJECT_BROWSER_ARTIFACTS = outerArtifacts;
+  t.after(() => { if (priorArtifacts === undefined) delete process.env.PROJECT_BROWSER_ARTIFACTS; else process.env.PROJECT_BROWSER_ARTIFACTS = priorArtifacts; });
   f.write(f.candidate, "games/game.html", '<!doctype html><meta name="viewport" content="width=device-width"><button id="start">Start</button><output id="score">0</output><script type="module" src="../src/game.mjs"></script>');
   f.write(f.candidate, "src/game.mjs", "document.getElementById('start').onclick=()=>document.getElementById('wrong').textContent='1';");
   createCandidatePatch(f.baseline, f.candidate, patchPath);
   const failed = validateProject({ cwd: f.clone(), patchPath, reportPath: path.join(f.root, "failed.json") });
   assert.equal(failed.passed, false); assert.equal(failed.phase, "browser"); assert.equal(failed.repairable, true);
   assert.match(failed.diagnostics, /Cannot set properties of null/);
+  f.write(f.candidate, "src/sum.mjs", "export const sum=(a,b)=>a-b;");
+  createCandidatePatch(f.baseline, f.candidate, patchPath);
+  const combined = validateProject({ cwd: f.clone(), patchPath, reportPath: path.join(f.root, "combined.json") });
+  assert.equal(combined.passed, false); assert.equal(combined.phase, "node_tests");
+  assert.match(combined.diagnostics, /numeric sum/);
+  assert.match(combined.diagnostics, /\[browser\]/);
+  assert.match(combined.diagnostics, /Cannot set properties of null/);
+  f.write(f.candidate, "src/sum.mjs", "export const sum = (a, b) => a + b;\n");
   f.write(f.candidate, "src/game.mjs", "document.getElementById('start').onclick=()=>document.getElementById('score').textContent='1';");
   createCandidatePatch(f.baseline, f.candidate, patchPath);
   const passed = validateProject({ cwd: f.clone(), patchPath, reportPath: path.join(f.root, "passed.json") });
   assert.equal(passed.passed, true);
+  assert.equal(fs.existsSync(outerArtifacts), false, "nested validation cannot impersonate outer browser observations");
+  assert.ok(fs.existsSync(path.join(f.root, "browser/browser.json")));
 });
