@@ -203,3 +203,13 @@ test("a functional fix with invalid syntax is repaired before another isolated t
   const repair = JSON.parse(f.requests.at(-1).messages.at(-1).content);
   assert.match(repair.syntax_feedback, /src\/sum.mjs:1/);
 });
+
+
+test("functional repair planning uses the same bounded schema correction as initial planning", async (t) => {
+  const malformed={...repairPlan,steps:[{...repairPlan.steps[0],read_files:"tests/strings.test.mjs"}]};
+  const f=engine(t,[generated,broken,malformed,repairPlan,fixed]);
+  await f.run();
+  assert.equal(f.requests.length,5);
+  assert.equal(f.validations(),2);
+  assert.match(JSON.parse(f.requests[3].messages.at(-1).content).plan_feedback,/read-only/);
+});

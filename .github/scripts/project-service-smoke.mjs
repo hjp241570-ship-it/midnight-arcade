@@ -18,9 +18,14 @@ const badTest = "import test from 'node:test';\nimport assert from 'node:assert/
   "test('project service canary', () => assert.equal(sum(2, 3), 5));\n";
 const fixedTest = badTest.replace("project-service-canary.js", "project-service-canary.mjs");
 fs.writeFileSync(testcase, badTest);
+fs.mkdirSync(path.join(candidate, "games"), { recursive: true });
+fs.writeFileSync(path.join(candidate, "games/project-service-canary.html"),
+  '<!doctype html><meta name="viewport" content="width=device-width"><button id="start">Start</button><output id="score">0</output><script type="module" src="../js/project-service-canary-ui.mjs"></script>');
+fs.writeFileSync(path.join(candidate, "js/project-service-canary-ui.mjs"),
+  "import {sum} from './project-service-canary.mjs';document.getElementById('start').onclick=()=>document.getElementById('score').textContent=String(sum(2,3));");
 let rounds = 0;
 await projectTestController(env)({ projectDir: candidate, repairCount: () => rounds, repair: async (report) => {
-  if (rounds >= 2 || report.passed || !report.repairable || report.phase !== "node_tests") throw new Error("Unexpected canary validation result.");
+  if (rounds >= 2 || report.passed || !report.repairable || !["contracts", "node_tests"].includes(report.phase)) throw new Error("Unexpected canary validation result.");
   if (rounds === 0) {
     const audit = validateNewTestRepair({ name: "js/project-service-canary.spec.mjs", before: badTest, after: fixedTest,
       existingPaths: ["js/project-service-canary.mjs"], businessPaths: ["js/project-service-canary.mjs"] });

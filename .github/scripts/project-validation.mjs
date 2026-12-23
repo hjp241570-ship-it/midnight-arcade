@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { projectWebGraph } from "./project-contracts.mjs";
 import { checkProjectIndex, checkProjectSyntax, isProjectPath } from "./project-policy.mjs";
 import { runProjectTests, isProjectNodeTest } from "./run-project-tests.mjs";
 
@@ -46,9 +47,11 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
   try {
     run(cwd, "git", ["apply", "--index", "--whitespace=nowarn", patchPath]);
     report.phase = "policy";
-    checkProjectIndex(cwd);
+    const changed = checkProjectIndex(cwd);
     report.phase = "syntax";
     checkProjectSyntax(cwd);
+    report.phase = "contracts";
+    const graph = projectWebGraph(cwd, changed);
     report.phase = "node_tests";
     report.test_files = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8" }).stdout?.split("\0")
       .filter((name) => isProjectPath(name) && isProjectNodeTest(name)).slice(0, 100) ?? [];
@@ -66,11 +69,19 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
       report.phase = "site";
       run(cwd, python, ["-B", ".github/scripts/validate-site.py", ".", "."]);
     }
+    if (graph.pages.length) {
+      report.phase = "browser";
+      const input = path.join(path.dirname(reportPath), "browser-input.json");
+      fs.mkdirSync(path.dirname(input), { recursive: true });
+      fs.writeFileSync(input, JSON.stringify(changed));
+      run(cwd, process.execPath, [fileURLToPath(new URL("./project-browser.mjs", import.meta.url)), input]);
+    }
     report.passed = true;
     report.phase = "complete";
   } catch (error) {
     report.diagnostics = safeDiagnostics(error.message);
-    if (["syntax", "python_tests", "site"].includes(report.phase)) report.repairable = true;
+    if (["syntax", "contracts", "browser", "python_tests", "site"].includes(report.phase)) report.repairable = true;
+    if (report.phase === "browser") report.repairable = /Browser acceptance failed:/.test(error.message);
   }
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.writeFileSync(reportPath, JSON.stringify(report));

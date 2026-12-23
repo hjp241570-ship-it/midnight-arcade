@@ -70,6 +70,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install pinned browser tooling outside candidate sources
+        run: |
+          npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
+          node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.artifact_id }}
@@ -82,7 +86,17 @@ jobs:
           SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
           VALIDATION_ROUND: ${{ inputs.round }}
           BASE_COMMIT: ${{ inputs.base_commit }}
+          PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
+          PROJECT_BROWSER_ARTIFACTS: ${{ runner.temp }}/project-browser-report
         run: node .github/scripts/project-validation.mjs
+      - name: Upload browser observations and failure screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: project-browser-${{ inputs.source_run_id }}-${{ inputs.source_attempt }}-${{ inputs.round }}
+          path: ${{ runner.temp }}/project-browser-report
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the report even when candidate tests fail
         if: always()
         uses: actions/upload-artifact@v7

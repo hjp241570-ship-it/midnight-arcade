@@ -1,0 +1,86 @@
+name: Verify real model project reliability
+on:
+  workflow_dispatch:
+    inputs:
+      model_id:
+        type: choice
+        default: fangzhou62
+        options: [fangzhou62, fangzhou63]
+permissions:
+  contents: read
+concurrency:
+  group: midnight-real-project-verification
+  cancel-in-progress: false
+jobs:
+  generate:
+    name: Generate real ${{ matrix.scenario }} task with bounded model usage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        scenario: [memory, harvest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate candidate without executing candidate tests
+        env:
+          ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
+          LIVE_MODEL_ID: ${{ inputs.model_id }}
+          LIVE_SCENARIO: ${{ matrix.scenario }}
+        run: node .github/scripts/project-live-smoke.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: real-task-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/live-output-${{ matrix.scenario }}
+          retention-days: 7
+  validate:
+    name: Accept real ${{ matrix.scenario }} task without provider credentials
+    needs: generate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [memory, harvest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare browser before applying untrusted candidate
+        run: |
+          npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
+          node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
+      - uses: actions/download-artifact@v8
+        with:
+          name: real-task-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/project-patch
+      - name: Run policy, contracts, Node tests and actual browsers
+        env:
+          PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
+          PROJECT_BROWSER_ARTIFACTS: ${{ runner.temp }}/project-browser-report
+        run: |
+          node .github/scripts/project-validation.mjs
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          const report=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/project-report/validation.json'));
+          if (!report.passed) process.exitCode=1;
+          NODE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: real-acceptance-${{ matrix.scenario }}
+          path: |
+            ${{ runner.temp }}/project-report
+            ${{ runner.temp }}/project-browser-report
+          retention-days: 7

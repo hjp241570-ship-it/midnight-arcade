@@ -436,7 +436,7 @@ test("a second invalid read-only list stops before implementation and cannot res
 });
 
 test("reference path policy violations are never retried as list formatting errors", async (t) => {
-  for (const refs of [["../outside.mjs"], [".env"], ["missing.mjs"]]) {
+  for (const refs of [["../outside.mjs"], [".env"]]) {
     await t.test(JSON.stringify(refs), async (st) => {
       const f = setup(st, [plan([step("Add service", ["src/ready.mjs"], "Implement", refs)])]);
       await assert.rejects(f.run());
@@ -452,4 +452,68 @@ test("a corrected list still cannot grant access to protected source paths", asy
   await assert.rejects(f.run());
   assert.equal(f.requests.length, 2);
   assert.equal(fs.existsSync(f.file("src/ready.mjs")), false);
+});
+
+
+test("unknown safe reference paths are corrected without weakening path policy", async (t) => {
+  const f = setup(t, [plan([step("Add service", ["src/ready.mjs"], "Implement", ["missing.mjs"])]),
+    plan([step("Add service", ["src/ready.mjs"])]),
+    {summary:"ready",files:{"src/ready.mjs":"export const ready = true;\n"}}]);
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  assert.match(requestInput(f.requests[1]).plan_feedback, /unknown read-only/);
+});
+
+
+test("plan format families share one correction boundary and preserve the cross-file contract", async (t) => {
+  const valid = plan([step("Add service", ["src/ready.mjs"])]);
+  valid.contract = "状态: idle -> running -> paused; restart -> idle; score starts at 0";
+  const cases = [null, [], {summary:"bad"}, {...valid,summary:""}, {...valid,steps:[]},
+    {...valid,steps:Array(24).fill(valid.steps[0])}, {...valid,contract:{}},
+    plan([{...valid.steps[0],summary:"x".repeat(161)}]),
+    plan([{...valid.steps[0],instruction:"x".repeat(6001)}]),
+    plan([{...valid.steps[0],files:["src/ready.mjs","src/ready.mjs"]}]),
+    plan([{...valid.steps[0],files:[null]}]),
+    plan([{...valid.steps[0],read_files:[null]}])];
+  for (const [index, bad] of cases.entries()) await t.test(String(index), async (st) => {
+    const f=setup(st,[bad,valid,{summary:"ready",files:{"src/ready.mjs":"export const ready=true;\n"}}]);
+    await f.run();
+    assert.equal(f.requests.length,3);
+    assert.equal(requestInput(f.requests[2]).project_contract,valid.contract);
+  });
+});
+
+test("malformed JSON planning output is corrected once, while repeated malformed output stops", async (t) => {
+  const malformed = () => Response.json({choices:[{finish_reason:"stop",message:{content:"{broken"}}],usage:{prompt_tokens:20,completion_tokens:30}});
+  const f=setup(t,[malformed(),plan([step("Add service",["src/ready.mjs"])]),{summary:"ready",files:{"src/ready.mjs":"export const ready=true;\n"}}]);
+  await f.run(); assert.equal(f.requests.length,3);
+  const g=setup(t,[malformed(),malformed()]);
+  await assert.rejects(g.run(),(error)=>error.modelFailureCode==="project_plan_invalid");
+  assert.equal(g.requests.length,2);
+  assert.equal(fs.existsSync(g.file("src/ready.mjs")),false);
+});
+
+test("malformed fields cannot hide explicit protected paths behind a formatting retry", async (t) => {
+  const f=setup(t,[plan([{summary:"missing fields",files:[".env"],read_files:"bad"}])]);
+  await assert.rejects(f.run(),/not allowed/);
+  assert.equal(f.requests.length,1);
+});
+
+
+test("incident regression: overlapping patch fragments receive a full-source correction", async (t) => {
+  const f=setup(t,[plan([step("Update",["src/app.mjs"])]),
+    {summary:"overlap",files:{"src/app.mjs":[{before:"abcdef",after:"abc"},{before:"cdef",after:"def"}]}},
+    {summary:"fixed",files:{"src/app.mjs":"// corrected\nexport const ready=true;\n"}}]);
+  fs.mkdirSync(path.dirname(f.file("src/app.mjs")),{recursive:true});
+  fs.writeFileSync(f.file("src/app.mjs"),"// abcdef\n");
+  await f.run(); assert.equal(f.requests.length,3);
+  assert.match(requestInput(f.requests[2]).syntax_feedback,/overlap/);
+});
+
+test("unchanged output cannot masquerade as a completed stage or retry forever", async (t) => {
+  const noop={summary:"no-op",files:{"src/app.mjs":"export const ready=true;\n"}};
+  const f=setup(t,[plan([step("Update",["src/app.mjs"])]),noop,noop]);
+  fs.mkdirSync(path.dirname(f.file("src/app.mjs")),{recursive:true});
+  fs.writeFileSync(f.file("src/app.mjs"),noop.files["src/app.mjs"]);
+  await assert.rejects(f.run(),/made no changes/); assert.equal(f.requests.length,3);
 });

@@ -82,6 +82,14 @@ jobs:
         with:
           node-version: 22
       - run: node --test .github/scripts/project-test-repair.test.mjs .github/scripts/project-recovery.test.mjs .github/scripts/project-functional.test.mjs .github/scripts/project-test-client.test.mjs .github/scripts/project-validation.test.mjs .github/scripts/project-checkpoint.test.mjs .github/scripts/model-retry.test.mjs .github/scripts/evolve-site.test.mjs .github/scripts/new-game.test.mjs .github/scripts/evolve-project.test.mjs .github/scripts/project-policy.test.mjs .github/scripts/project-integration.test.mjs .github/scripts/run-project-tests.test.mjs .github/scripts/verify-task-authorization.test.mjs commander-worker/test/local-chat.test.mjs commander-worker/test/task-store.test.mjs commander-worker/test/url-health.test.mjs
+      - name: Install pinned browser regression tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
+          node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Verify cross-file contracts and actual browser failures
+        env:
+          PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
+        run: node --test .github/scripts/project-contracts.test.mjs .github/scripts/project-browser.test.mjs .github/scripts/project-incidents.test.mjs
       - run: python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
       - run: python3 .github/scripts/validate-site.py . .
 

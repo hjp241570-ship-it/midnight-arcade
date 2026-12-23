@@ -93,7 +93,7 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
       if (report.version !== 1 || report.source_run_id !== parentId || report.source_attempt !== attempt || report.round !== round ||
           report.base_commit !== env.PROJECT_BASE_COMMIT || report.patch_sha !== digest || typeof report.passed !== "boolean" ||
           typeof report.repairable !== "boolean" || typeof report.diagnostics !== "string" || report.diagnostics.length > 12000 ||
-          !["apply", "policy", "syntax", "node_tests", "python_tests", "site", "complete"].includes(report.phase) ||
+          !["apply", "policy", "syntax", "contracts", "browser", "node_tests", "python_tests", "site", "complete"].includes(report.phase) ||
           (report.passed && report.phase !== "complete")) {
         throw new Error("Project test report does not match the current task, attempt or patch.");
       }
