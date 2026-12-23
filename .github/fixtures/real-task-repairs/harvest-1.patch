@@ -22,3 +22,12 @@
    });
    assert.deepEqual(chooseAction(state, 'rest'), state);
  });
+@@ -222,7 +224,7 @@
+   fixture.document.dispatch('keydown', { key: 'h' });
+   assert.equal(score.textContent, '11');
+   fixture.document.dispatch('keydown', { key: 'r' });
+-  assert.equal(stamina.textContent, '4 / 5');
++  assert.equal(stamina.textContent, '5 / 5');
+   const space = fixture.document.dispatch('keydown', { key: ' ', code: 'Space' });
+   assert.equal(space.defaultPrevented, true);
+   assert.equal(el.get('harvest-pick').disabled, true);

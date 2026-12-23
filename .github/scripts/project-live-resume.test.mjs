@@ -40,14 +40,29 @@ for (const scenario of ["memory", "harvest"]) test("resume exact " + scenario + 
   if (scenario === "memory") assert.deepEqual(newAssertions, oldAssertions);
   else {
     const differences = oldAssertions.flatMap((old, i) => JSON.stringify(old) !== JSON.stringify(newAssertions[i]) ? [i] : []);
-    assert.equal(differences.length, 1, "only the mathematically incorrect exact oracle changes");
+    assert.equal(differences.length, 2, "only the two mathematically incorrect exact oracles change");
     const old = oldAssertions[differences[0]], corrected = newAssertions[differences[0]];
     assert.equal(old.callee.property.name, "deepEqual"); assert.equal(corrected.callee.property.name, "deepEqual");
     const values = Object.fromEntries(corrected.arguments[1].properties.map((p) => [p.key.name, p.value.value]));
     assert.deepEqual(values, { status: "complete", round: 6, stamina: 3, score: 22, lastAction: "harvest" });
+    assert.equal(newAssertions[differences[1]].callee.property.name, "equal");
+    assert.equal(newAssertions[differences[1]].arguments[1].value, "5 / 5");
+    const expected = structuredClone(oldAssertions);
+    for (const prop of expected[differences[0]].arguments[1].properties) {
+      if (prop.key.name === "stamina") prop.value.value = 3;
+      if (prop.key.name === "score") prop.value.value = 22;
+    }
+    expected[differences[1]].arguments[1].value = "5 / 5";
+    assert.deepEqual(newAssertions, expected, "all other assertion AST nodes remain identical");
   }
-  const run = spawnSync(process.execPath, ["--test", name], { cwd: result.candidate, encoding: "utf8", timeout: 30000 });
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, ["--test", name], { cwd: result.candidate, env: childEnv, encoding: "utf8", timeout: 30000 });
   assert.equal(run.status, 0, run.stdout + run.stderr);
+  const expectedCases = (before.match(/^test\(/gm) ?? []).length;
+  assert.ok(expectedCases > 0);
+  assert.match(run.stdout, new RegExp("# tests " + expectedCases + "(?:\\r?\\n|$)"));
+  assert.match(run.stdout, /# skipped 0/);
   const audit = JSON.parse(fs.readFileSync(path.join(dir, "out/repair-audit.json")));
   assert.equal(audit.regenerated_stages, 0); assert.equal(audit.model_calls_before, audit.model_calls_after);
   const resumed = JSON.parse(fs.readFileSync(path.join(dir, "out/checkpoint.json")));

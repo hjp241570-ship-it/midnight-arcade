@@ -14,9 +14,9 @@
       "scenario": "harvest",
       "path": "tests/reliability-harvest.test.mjs",
       "before_sha256": "d6d92e4da6baeb23682ba040f7a020095eb26c39385ff000132b5b5134092367",
-      "after_sha256": "e7e77a1f9912d7fa2c1f49ac3db1b6caec46f19c3328a98bbb9691e87ddedf01",
+      "after_sha256": "4483ea14535040fb43a167d9a3cac6b26309d27ae1cb1b6c03e347ebd91a844c",
       "patch": "harvest-1.patch",
-      "reason": "One shared real-write trace; correct exact arithmetic oracle: H,R,H,H,R,H gives (score,stamina)=(5,2),(5,4),(11,3),(16,2),(16,4),(22,3). No business rules or assertion operators changed."
+      "reason": "One shared real-write trace; correct exact arithmetic oracle: H,R,H,H,R,H gives (score,stamina)=(5,2),(5,4),(11,3),(16,2),(16,4),(22,3). After H,R,H,R stamina is exactly 5, not 4. No business rules, input sequences or assertion operators changed."
     },
     {
       "scenario": "harvest",
