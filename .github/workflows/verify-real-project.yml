@@ -10,10 +10,6 @@ on:
         description: Revalidate previously generated candidates without paid generation
         type: string
         default: ''
-      apply_reviewed_repairs:
-        description: Apply hash-bound reviewed fixture/oracle corrections to saved candidates
-        type: boolean
-        default: false
 permissions:
   contents: read
   actions: read
@@ -62,11 +58,6 @@ jobs:
           run-id: ${{ inputs.reuse_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/live-output-${{ matrix.scenario }}
-      - name: Resume existing stages with reviewed repairs, without generation
-        if: inputs.reuse_run_id != '' && inputs.apply_reviewed_repairs
-        env:
-          LIVE_SCENARIO: ${{ matrix.scenario }}
-        run: node .github/scripts/project-live-resume.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:

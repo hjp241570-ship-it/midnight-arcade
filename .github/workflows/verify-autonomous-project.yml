@@ -1,0 +1,70 @@
+name: Verify autonomous project repair
+run-name: Autonomous ${{ inputs.case_id }} at ${{ inputs.frozen_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      case_id:
+        type: choice
+        required: true
+        options: [post, sokoban]
+      frozen_sha:
+        type: string
+        required: true
+      model_id:
+        type: choice
+        default: fangzhou62
+        options: [fangzhou62, fangzhou63]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: midnight-autonomous-observation
+  cancel-in-progress: false
+jobs:
+  autonomous:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - name: Verify immutable experiment version
+        env:
+          FROZEN_SHA: ${{ inputs.frozen_sha }}
+        run: |
+          [[ "$GITHUB_REF" == 'refs/heads/main' ]]
+          [[ "$FROZEN_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$FROZEN_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == '1' ]]
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.frozen_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install pinned artifact transport outside candidate sources
+        run: npm install --prefix "$RUNNER_TEMP/project-artifact-sdk" --ignore-scripts --no-audit --no-fund @actions/artifact@2.3.2
+      - name: Prepare artifact runtime for trusted tooling
+        uses: actions/github-script@v8
+        with:
+          script: |
+            for (const key of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL']) {
+              if (!process.env[key]) throw new Error('Missing artifact runtime');
+              if (key.endsWith('TOKEN')) core.setSecret(process.env[key]);
+              core.exportVariable(key, process.env[key]);
+            }
+      - name: Generate, diagnose, repair and independently revalidate automatically
+        env:
+          AUTONOMOUS_CASE: ${{ inputs.case_id }}
+          AUTONOMOUS_MODEL: ${{ inputs.model_id }}
+          FROZEN_SHA: ${{ inputs.frozen_sha }}
+          ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
+          PROJECT_TEST_TOKEN: ${{ github.token }}
+          PROJECT_ARTIFACT_SDK: ${{ runner.temp }}/project-artifact-sdk
+        run: node .github/scripts/project-autonomous.mjs
+      - name: Retain original result and checkpoint, including failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: autonomous-result
+          path: ${{ runner.temp }}/autonomous-result
+          if-no-files-found: warn
+          retention-days: 7

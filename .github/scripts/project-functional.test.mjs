@@ -26,6 +26,11 @@ function engine(t, replies) {
     requests.push(JSON.parse(init.body));
     assert.ok(replies.length, "Unexpected paid request");
     const next = replies.shift(); if (next instanceof Error) throw next;
+    if (next?.steps && next.diagnosis === undefined) next.diagnosis = {
+      kind: next.steps.every((s) => s.files?.every((n) => /tests?\//.test(n))) ? "test_harness" : "implementation",
+      evidence: "The isolated assertion identifies an incorrect sum or import", expected_behavior: "sum returns numeric addition",
+      observed_behavior: "sum subtracts or cannot import", previous_fix_analysis: "The previous fix did not correct this source boundary"
+    };
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(next) } }],
       usage: { prompt_tokens: 20, completion_tokens: 30 } });
   });
@@ -212,4 +217,40 @@ test("functional repair planning uses the same bounded schema correction as init
   assert.equal(f.requests.length,5);
   assert.equal(f.validations(),2);
   assert.match(JSON.parse(f.requests[3].messages.at(-1).content).plan_feedback,/read-only/);
+});
+
+
+test("a diagnosed contract conflict does not trigger an executor rewrite or assertion change", async (t) => {
+  const conflict={...repairPlan,diagnosis:{kind:"contract_conflict",evidence:"contract and frozen assertion disagree",expected_behavior:"preserve the declared rule",observed_behavior:"assertion expects a different rule"}};
+  const f=engine(t,[generated,broken,conflict]);
+  await assert.rejects(f.run(),(error)=>error.modelFailureCode==="project_contract_conflict");
+  assert.equal(f.requests.length,3);
+  assert.equal(fs.readFileSync(path.join(f.candidate,"tests/strings.test.mjs"),"utf8"),newTest);
+  const checkpoint=JSON.parse(fs.readFileSync(f.options.checkpointPath));
+  assert.equal(checkpoint.lastFailure.retryable,false);
+  assert.equal(checkpoint.lastFailure.diagnosis.kind,"contract_conflict");
+});
+
+test("harness diagnosis cannot rewrite correct business code to satisfy a mock", async (t) => {
+  const wrong={...repairPlan,diagnosis:{kind:"test_harness",evidence:"mock has no bubbling",expected_behavior:"native events bubble",observed_behavior:"mock stops at target"}};
+  const f=engine(t,[generated,broken,wrong]);
+  await assert.rejects(f.run(),/cannot rewrite business logic/);
+  assert.equal(f.requests.length,3);
+});
+
+
+test("legacy pending repair plans are re-diagnosed without replaying generation or resetting spending", async (t) => {
+  const replies=[generated,broken,repairPlan,new TypeError("fixture-network-failure")];
+  const f=engine(t,replies);
+  await assert.rejects(f.run(),/fixture-network-failure/);
+  const saved=JSON.parse(fs.readFileSync(f.options.checkpointPath));
+  delete saved.repairPending.plan.diagnosis;
+  fs.writeFileSync(f.options.checkpointPath,JSON.stringify(saved));
+  fs.rmSync(f.candidate,{recursive:true,force:true}); snapshotProject(f.baseline,f.candidate);
+  replies.push(repairPlan,fixed);
+  await f.run(2);
+  assert.equal(f.requests.length,6);
+  const completed=JSON.parse(fs.readFileSync(f.options.checkpointPath));
+  assert.equal(completed.budget.usage.length,6);
+  assert.equal(completed.results.length,1);
 });

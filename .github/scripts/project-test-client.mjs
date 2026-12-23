@@ -97,16 +97,18 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
           (report.passed && report.phase !== "complete")) {
         throw new Error("Project test report does not match the current task, attempt or patch.");
       }
-      if (report.passed) { console.log("Independent project tests passed after " + repairCount() + " repair round(s)."); return; }
+      if (report.passed) { console.log("Independent project tests passed after " + repairCount() + " repair round(s)."); return report; }
       if (!report.repairable || repairCount() >= 2) {
         const error = new Error("模型调用失败：项目检查未通过（" + String(report.phase).replace(/[^a-z_]/g, "") +
           "；已执行 " + repairCount() + " 轮功能修复）。诊断已保存到独立测试运行 " + run.id + "，本次禁止发布。");
         error.modelFailureCode = "project_tests_failed";
+        error.validationReport = { ...report, validation_run_id: run.id };
         throw error;
       }
       console.warn("Project tests failed; repairing sources or strictly guarded new-test harnesses after check " + round +
         ". Existing tests and assertion contracts remain locked.");
-      await repair(report);
+      try { await repair(report); }
+      catch (error) { error.validationReport = { ...report, validation_run_id: run.id }; throw error; }
     }
   };
 }

@@ -48,7 +48,8 @@ test("two unsuccessful repairs block publication and mismatched reports never re
   const f = remote(t, { alwaysFail: true });
   let count = 0;
   await assert.rejects(projectTestController(f.env, { client: f.client, api: f.api })({ projectDir: f.candidate,
-    repairCount: () => count, repair: async () => { count++; } }), (error) => error.modelFailureCode === "project_tests_failed");
+    repairCount: () => count, repair: async () => { count++; } }), (error) =>
+      error.modelFailureCode === "project_tests_failed" && error.validationReport.phase === "node_tests" && error.validationReport.round === 2);
   assert.equal(count, 2); assert.equal(f.uploads(), 3);
   const bad = remote(t, { mismatch: true });
   await assert.rejects(projectTestController(bad.env, { client: bad.client, api: bad.api })({ projectDir: bad.candidate,

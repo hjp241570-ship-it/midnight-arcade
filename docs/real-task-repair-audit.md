@@ -1,5 +1,7 @@
 # Reviewed repair of existing real tasks
 
+Historical audit only. These manually reviewed corrections are not evidence of autonomous repair. The legacy verification workflow no longer exposes the reviewed-repair switch; fresh autonomous verification uses `verify-autonomous-project.yml`, which cannot apply these patches.
+
 Source run: `51292253794`. No stages are regenerated and no provider key or model call is needed for replay.
 
 ## Memory

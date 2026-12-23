@@ -55,7 +55,7 @@ jobs:
           const parent = await get('/actions/runs/' + e.SOURCE_RUN_ID);
           const artifact = await get('/actions/artifacts/' + e.ARTIFACT_ID);
           const main = await get('/git/ref/heads/main');
-          if (parent.path !== '.github/workflows/evolve.yml' || parent.head_branch !== 'main' ||
+          if (!['.github/workflows/evolve.yml', '.github/workflows/verify-autonomous-project.yml'].includes(parent.path) || parent.head_branch !== 'main' ||
               !['workflow_dispatch', 'push'].includes(parent.event) || main.object?.sha !== e.BASE_COMMIT ||
               parent.run_attempt !== Number(e.SOURCE_ATTEMPT) || artifact.workflow_run?.id !== Number(e.SOURCE_RUN_ID) ||
               artifact.expired || artifact.size_in_bytes > 32 * 1024 * 1024 ||
