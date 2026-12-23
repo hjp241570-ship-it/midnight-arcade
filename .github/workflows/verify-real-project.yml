@@ -14,7 +14,7 @@ concurrency:
 jobs:
   generate:
     name: Generate real ${{ matrix.scenario }} task with bounded model usage
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -44,7 +44,7 @@ jobs:
     name: Accept real ${{ matrix.scenario }} task without provider credentials
     needs: generate
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false

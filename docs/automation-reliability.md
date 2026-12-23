@@ -26,6 +26,6 @@ Browser observations and failure screenshots are retained for seven days. Candid
 | Broken test DOM fixture | `project-incidents.test.mjs` diagnostic preservation; guarded test-repair AST tests still reject changing mocks, control flow or assertions |
 | Main changed / repeated recovery / exhausted budget | Existing recovery, checkpoint and test-client suites |
 
-Run the full suite with `PROJECT_BROWSER_RUNTIME` pointing to a trusted installation containing `playwright@1.58.2`. `PROJECT_BROWSER_EXECUTABLE` may select an installed Chromium for local tests. CI installs its browser outside candidate sources before applying the patch; candidate dependencies are never installed for browser acceptance.
+Run the full suite with `PROJECT_BROWSER_RUNTIME` pointing to a trusted installation containing `playwright@1.58.2`. `PROJECT_BROWSER_EXECUTABLE` may select an installed Chromium for local tests. Browser jobs pin Ubuntu 24.04 rather than the moving ubuntu-latest alias. CI installs its browser outside candidate sources before applying the patch; candidate dependencies are never installed for browser acceptance.
 
 `Verify real model project reliability` is a manually dispatched, bounded, two-task verification (memory game and harvest game). Real model generation and candidate execution occur in different jobs. It retains patches/checkpoints and independent acceptance reports; it does not publish the demonstration games or bypass Telegram authorization. Passing this small sample is evidence, not a long-term success-rate estimate.

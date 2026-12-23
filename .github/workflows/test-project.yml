@@ -27,7 +27,7 @@ permissions:
 jobs:
   collect:
     name: Collect diagnostics without model or deployment credentials
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Verify the parent run and candidate artifact
