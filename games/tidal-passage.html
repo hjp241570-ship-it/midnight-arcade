@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>潮汐航迹 — 深夜游戏厅</title>
+  <meta name="description" content="读取潮汐与环境线索，规划安全航线，在变化的海况中驶向目的地。">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="../css/tidal-passage.css">
+</head>
+<body class="tidal-passage">
+  <a class="skip" href="#game-main">跳到游戏</a>
+  <header class="topbar">
+    <div class="wrap">
+      <a class="logo" href="../index.html"><span aria-hidden="true">🌙</span>深夜<b>游戏厅</b></a>
+      <nav class="nav" aria-label="主导航">
+        <a href="../index.html">首页</a>
+        <a href="#rules">玩法说明</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="game-main">
+    <div class="game-head">
+      <div>
+        <p class="tp-eyebrow">TIDAL PASSAGE · 潮汐航行</p>
+        <h1>潮汐航迹</h1>
+        <p>读懂风浪与潮汐，选择合适的航线，把船安全带过海峡。</p>
+      </div>
+      <a class="btn ghost back" href="../index.html">← 回首页</a>
+    </div>
+
+    <section id="tidal-game" class="tp-layout" aria-label="潮汐航迹游戏">
+      <div class="stage tp-stage">
+        <p id="game-status" class="tp-status" role="status" aria-live="polite" aria-atomic="true">准备就绪。开始航行后，先观察潮汐和环境提示，再规划路线。</p>
+
+        <dl class="tp-hud" aria-label="航行状态">
+          <div><dt>回合</dt><dd><output id="turn-value">0</output></dd></div>
+          <div><dt>船体</dt><dd><output id="hull-value">—</output></dd></div>
+          <div><dt>燃料</dt><dd><output id="fuel-value">—</output></dd></div>
+          <div><dt>潮汐</dt><dd><output id="tide-value">—</output></dd></div>
+        </dl>
+
+        <section class="tp-weather" aria-labelledby="weather-title">
+          <h2 id="weather-title">海况线索</h2>
+          <p id="weather-hint">开始后查看本回合的风浪与潮流提示。</p>
+        </section>
+
+        <fieldset class="tp-routes" aria-describedby="route-help">
+          <legend>规划本回合航线</legend>
+          <p id="route-help">先读潮汐与海况；选择一条航线即结算本回合。</p>
+          <div class="tp-route-options">
+            <button class="btn ghost" type="button" data-route="north" aria-label="选择北线（主航道）">北线（主航道）</button>
+            <button class="btn ghost" type="button" data-route="channel" aria-label="选择中航道（浅滩捷径）">中航道（浅滩捷径）</button>
+            <button class="btn ghost" type="button" data-route="south" aria-label="选择南线（外海）">南线（外海）</button>
+          </div>
+        </fieldset>
+
+        <p id="game-message" class="tp-message" aria-live="polite" aria-atomic="true"></p>
+
+        <div class="controls tp-controls" role="group" aria-label="游戏控制">
+          <button class="btn" type="button" id="start-button">开始航行</button>
+          <button class="btn ghost" type="button" id="pause-button" aria-pressed="false" disabled>暂停</button>
+          <button class="btn ghost" type="button" id="restart-button">重新开始</button>
+        </div>
+
+        <section id="end-panel" class="tp-end-panel" hidden tabindex="-1" aria-labelledby="end-title" aria-live="polite">
+          <h2 id="end-title">航行结束</h2>
+          <p>本次航行已经结束。可以重新开始，再次挑战海峡。</p>
+          <button class="btn" type="button" id="end-restart-button">重新规划航行</button>
+        </section>
+        <noscript><p class="tp-warning">此游戏需要启用 JavaScript 才能进行航线规划和航行结算。你仍可返回首页选择其他游戏。</p></noscript>
+      </div>
+
+      <aside class="tp-instructions" id="rules" aria-labelledby="rules-title">
+        <h2 id="rules-title">航行规则</h2>
+        <section>
+          <h3>读懂海况</h3>
+          <p>每回合先观察潮汐和环境提示。线索会影响不同航线的风险与消耗；不要只凭路线名称决定方向。</p>
+        </section>
+        <section>
+          <h3>规划并航行</h3>
+          <p>选择航线即结算。权衡航程、船体和燃料，驶满 6 格即可抵达灯塔港。</p>
+          <p><strong>北线（主航道）：</strong>涨潮或高潮时多前进 1 格，低潮时多耗 1 份燃料。通常遇横风或风暴会损失 1 格船体。</p>
+          <p><strong>中航道（浅滩捷径）：</strong>不耗燃料。涨潮或高潮时多前进 1 格；退潮或低潮会擦伤船底，横风或风暴造成的损伤可与擦伤叠加。</p>
+          <p><strong>南线（外海）：</strong>耗 2 份燃料。晴朗或平静时多前进 1 格；横风或风暴会损失 1 格船体；退潮会抵消额外航程。</p>
+          <p><strong>背风接续：</strong>在涨潮或高潮时无损通过浅滩，就能在下一段从背风侧接入主航道。仅当下一段选择主航道且遇横风时，免除该次横风损伤。风暴不受保护，机会不能留到更晚。</p>
+          <p>航线按钮和游戏控制均可使用 Tab 聚焦，并按 Enter 或空格操作；触屏设备可直接点按。</p>
+        </section>
+        <section>
+          <h3>暂停与结束</h3>
+          <p>航行中可暂停或继续。抵达目的地或船只无法继续航行时，本局结束；使用重新开始开启新一局。</p>
+        </section>
+        <a class="tp-home-link" href="../index.html">返回首页，挑选其他游戏 →</a>
+      </aside>
+    </section>
+  </main>
+
+  <footer class="footer"><div class="wrap"><span>🌙 深夜游戏厅</span><span>观察潮汐，规划航线</span></div></footer>
+  <script src="../js/common.js"></script>
+  <script type="module" src="../js/tidal-passage.js"></script>
+</body>
+</html>

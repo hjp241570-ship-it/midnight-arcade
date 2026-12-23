@@ -1,0 +1,209 @@
+/* 潮汐航道专属样式：航海图、潮汐水位与航标视觉均由 CSS 绘制，无外部资源。 */
+body.tidal-passage {
+  --tp-ink: #edf7f5;
+  --tp-muted: #c2d7d7;
+  --tp-line: #527581;
+  --tp-panel: #142b39;
+  --tp-deep: #081c2a;
+  --tp-water: #0e3b50;
+  --tp-aqua: #8de5db;
+  --tp-gold: #ffe19a;
+  --tp-coral: #ffb6a4;
+  background: radial-gradient(ellipse at 50% -15%, #234d5a, #0a1e2c 65%);
+  color: var(--tp-ink);
+  color-scheme: dark;
+  line-height: 1.65;
+}
+.tidal-passage *,
+.tidal-passage *::before,
+.tidal-passage *::after { box-sizing: border-box; }
+.tidal-passage [hidden] { display: none !important; }
+.tidal-passage .wrap { width: 100%; max-width: 1200px; margin-inline: auto; }
+.tidal-passage .topbar,
+.tidal-passage .footer { border-color: #345361; background: #0d2533; color: var(--tp-muted); }
+.tidal-passage .logo,
+.tidal-passage .game-head h1 { color: var(--tp-ink); }
+.tidal-passage .logo b { color: var(--tp-aqua); }
+.tidal-passage .nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--tp-muted); }
+.tidal-passage .nav a:hover { background: #1d3e4c; color: #fff; }
+.tidal-passage .game-head { align-items: center; gap: 16px; padding-block: 26px 20px; }
+.tidal-passage .game-head h1 { margin: 0 0 8px; font-size: clamp(28px, 4vw, 42px); line-height: 1.2; }
+.tidal-passage .game-head p { margin: 0; color: var(--tp-muted); }
+.tidal-passage .game-head .tp-eyebrow { margin-bottom: 8px; color: var(--tp-aqua); font-size: 12px; font-weight: 800; letter-spacing: .14em; }
+.tidal-passage .game-head .back { flex: 0 0 auto; }
+.tidal-passage .tp-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(250px, .85fr); align-items: start; gap: 24px; margin-bottom: 32px; }
+.tidal-passage .tp-stage {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  padding: 20px;
+  overflow: hidden;
+  border: 1px solid #527581;
+  border-radius: 20px;
+  background: linear-gradient(155deg, #173647, #102533 72%);
+  color: var(--tp-ink);
+  box-shadow: 0 14px 38px #0005;
+}
+/* 细等深线与方位网格使主游戏面板呈现原创海图质感。 */
+.tidal-passage .tp-stage::before {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background: repeating-radial-gradient(ellipse at 92% 30%, transparent 0 23px, #9de8dd0b 24px 25px, transparent 26px 48px), linear-gradient(90deg, transparent 49.8%, #a5e6df09 50%, transparent 50.2%);
+  content: '';
+  pointer-events: none;
+}
+.tidal-passage .tp-stage > * { position: relative; z-index: 1; }
+.tidal-passage .tp-status {
+  display: flex;
+  align-items: center;
+  min-height: 3.5em;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid #517887;
+  border-left: 4px solid var(--tp-aqua);
+  border-radius: 11px;
+  background: #0b2331;
+  color: var(--tp-ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.tidal-passage .tp-hud { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; }
+.tidal-passage .tp-hud > div {
+  min-width: 0;
+  padding: 9px 7px;
+  border: 1px solid #527581;
+  border-radius: 12px;
+  background: #0d2635;
+  text-align: center;
+}
+.tidal-passage .tp-hud dt { color: var(--tp-muted); font-size: 13px; }
+.tidal-passage .tp-hud dd { margin: 2px 0 0; color: var(--tp-aqua); font-size: clamp(18px, 2.5vw, 23px); font-weight: 800; line-height: 1.35; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tidal-passage .tp-weather {
+  position: relative;
+  margin: 0 0 14px;
+  padding: 15px 16px 15px 52px;
+  border: 1px solid #597e87;
+  border-radius: 14px;
+  background: linear-gradient(125deg, #123b4a, #102c3c);
+}
+.tidal-passage .tp-weather::before { position: absolute; top: 14px; left: 16px; color: var(--tp-gold); font-size: 24px; content: '✦'; }
+.tidal-passage .tp-weather h2 { margin: 0 0 4px; color: var(--tp-gold); font-size: 15px; letter-spacing: .04em; }
+.tidal-passage .tp-weather p { margin: 0; color: var(--tp-ink); overflow-wrap: anywhere; }
+.tidal-passage .tp-routes {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid #527581;
+  border-radius: 14px;
+  background: #0c2331;
+}
+.tidal-passage .tp-routes legend { padding-inline: 7px; color: var(--tp-aqua); font-size: 17px; font-weight: 800; }
+.tidal-passage #route-help { margin: 0 0 12px; color: var(--tp-muted); font-size: 14px; }
+.tidal-passage .tp-route-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.tidal-passage .tp-route-options .btn {
+  position: relative;
+  min-width: 0;
+  min-height: 50px;
+  padding: 10px 8px;
+  border: 1px solid #74969d;
+  border-radius: 11px;
+  background: #173c4a;
+  color: var(--tp-ink);
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color .15s ease, border-color .15s ease, transform .15s ease;
+}
+.tidal-passage .tp-route-options .btn:hover:not(:disabled) { border-color: var(--tp-aqua); background: #205466; }
+.tidal-passage .tp-route-options .btn:active:not(:disabled) { transform: translateY(1px); }
+.tidal-passage .tp-route-options .btn[aria-pressed="true"] { border: 2px solid var(--tp-gold); background: #344b48; color: #fff2c8; box-shadow: inset 0 -3px 0 #ffe19a33; }
+.tidal-passage .tp-route-options .btn:disabled,
+.tidal-passage .tp-controls .btn:disabled { opacity: .55; cursor: not-allowed; filter: grayscale(.25); }
+.tidal-passage .tp-message { min-height: 1.7em; margin: 12px 0 0; color: var(--tp-gold); font-weight: 700; overflow-wrap: anywhere; }
+.tidal-passage .tp-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.tidal-passage .tp-controls .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 104px;
+  min-height: 48px;
+  padding: 10px 16px;
+  border: 1px solid #a0e8de;
+  border-radius: 12px;
+  background: #a5e9dd;
+  color: #092d37;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: filter .15s ease, transform .15s ease;
+}
+.tidal-passage .tp-controls .btn:hover:not(:disabled) { filter: brightness(1.08); }
+.tidal-passage .tp-controls .btn:active:not(:disabled) { transform: translateY(1px); }
+.tidal-passage .tp-controls .btn.ghost { border-color: #718e98; background: #183847; color: var(--tp-ink); }
+.tidal-passage .tp-end-panel {
+  margin-top: 16px;
+  padding: 18px;
+  border: 2px solid var(--tp-gold);
+  border-radius: 15px;
+  background: #253b3d;
+  color: var(--tp-ink);
+  overflow-wrap: anywhere;
+  scroll-margin-top: 80px;
+}
+.tidal-passage .tp-end-panel h2 { margin: 0 0 6px; color: var(--tp-gold); font-size: 22px; }
+.tidal-passage .tp-end-panel p { margin: 0 0 12px; color: var(--tp-muted); }
+.tidal-passage .tp-end-panel .btn { min-height: 46px; padding: 10px 16px; border: 1px solid var(--tp-gold); border-radius: 10px; background: var(--tp-gold); color: #273125; font: inherit; font-weight: 800; cursor: pointer; }
+.tidal-passage .tp-warning { padding: 12px; border: 2px solid var(--tp-gold); border-radius: 10px; background: #253b3d; color: #fff1c8; overflow-wrap: anywhere; }
+.tidal-passage .tp-instructions {
+  min-width: 0;
+  padding: 22px;
+  border: 1px solid #527581;
+  border-radius: 18px;
+  background: #122a38;
+  color: var(--tp-ink);
+  overflow-wrap: anywhere;
+  scroll-margin-top: 80px;
+}
+.tidal-passage .tp-instructions h2 { margin: 0 0 15px; font-size: 22px; }
+.tidal-passage .tp-instructions section + section { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #527581; }
+.tidal-passage .tp-instructions h3 { margin: 0 0 5px; color: var(--tp-aqua); font-size: 16px; }
+.tidal-passage .tp-instructions p { margin: 0 0 9px; color: var(--tp-muted); font-size: 14px; }
+.tidal-passage .tp-home-link { display: inline-flex; align-items: center; min-height: 46px; margin-top: 8px; color: var(--tp-aqua); text-decoration: underline; text-underline-offset: 4px; }
+.tidal-passage .footer { color: var(--tp-muted); }
+.tidal-passage :is(a, button):focus-visible { position: relative; z-index: 3; outline: 3px solid var(--tp-gold); outline-offset: 3px; box-shadow: 0 0 0 2px var(--tp-deep); }
+.tidal-passage .skip { background: #fff; color: #092d37; }
+@media (max-width: 800px) {
+  .tidal-passage .tp-layout { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .tidal-passage .tp-instructions { padding: 19px; }
+}
+@media (max-width: 520px) {
+  .tidal-passage .wrap { padding-inline: 12px; }
+  .tidal-passage .game-head { align-items: flex-start; flex-direction: column; padding-block: 19px 15px; }
+  .tidal-passage .game-head .back { margin-left: 0; }
+  .tidal-passage .tp-stage { padding: 12px; border-radius: 16px; }
+  .tidal-passage .tp-hud { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .tidal-passage .tp-hud > div { padding: 7px 5px; }
+  .tidal-passage .tp-hud dd { font-size: 19px; }
+  .tidal-passage .tp-weather { padding: 12px 12px 12px 43px; }
+  .tidal-passage .tp-weather::before { top: 12px; left: 12px; }
+  .tidal-passage .tp-routes { padding: 11px; }
+  .tidal-passage .tp-route-options { gap: 6px; }
+  .tidal-passage .tp-route-options .btn { min-height: 48px; padding-inline: 4px; font-size: 14px; }
+  .tidal-passage .tp-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .tidal-passage .tp-controls .btn { min-width: 0; width: 100%; padding-inline: 8px; }
+  .tidal-passage .tp-controls #restart-button { grid-column: 1 / -1; }
+  .tidal-passage .tp-instructions { padding: 17px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tidal-passage .tp-route-options .btn,
+  .tidal-passage .tp-controls .btn { transition: none; }
+  .tidal-passage .tp-route-options .btn:active:not(:disabled),
+  .tidal-passage .tp-controls .btn:active:not(:disabled) { transform: none; }
+}
+@media (forced-colors: active) {
+  .tidal-passage :is(.tp-stage, .tp-instructions, .tp-weather, .tp-routes, .tp-end-panel) { border: 1px solid CanvasText; }
+  .tidal-passage :is(a, button):focus-visible { outline-color: Highlight; }
+}
