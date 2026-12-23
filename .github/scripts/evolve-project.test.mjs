@@ -405,3 +405,51 @@ test("invalid planner schemas are corrected once before any implementation write
   assert.match(requestInput(f.requests[1]).plan_feedback,/invalid step/);
   assert.match(f.read("src/ready.mjs"),/ready = true/);
 });
+
+test("malformed, oversized and duplicate read-only lists receive one bounded plan correction", async (t) => {
+  for (const refs of ["index.html", Array(7).fill("index.html"), ["index.html", "index.html"]]) {
+    await t.test(JSON.stringify(refs), async (st) => {
+      const f = setup(st, [plan([step("Add service", ["src/ready.mjs"], "Implement", refs)]),
+        plan([step("Add service", ["src/ready.mjs"], "Implement", ["index.html"])]),
+        { summary: "ready", files: { "src/ready.mjs": "export const ready = true;\n" } }]);
+      fs.writeFileSync(f.file("index.html"), "<main>existing</main>\n");
+      await f.run();
+      assert.equal(f.requests.length, 3);
+      assert.equal(requestInput(f.requests[1]).plan_feedback, "Invalid project read-only references.");
+      assert.equal(requestInput(f.requests[2]).read_only["index.html"], "<main>existing</main>\n");
+      assert.equal(f.read("index.html"), "<main>existing</main>\n");
+      assert.match(f.read("src/ready.mjs"), /ready = true/);
+    });
+  }
+});
+
+test("a second invalid read-only list stops before implementation and cannot reset its budget", async (t) => {
+  const invalid = plan([step("Add service", ["src/ready.mjs"], "Implement", ["index.html", "index.html"])]);
+  const f = setup(t, [invalid, invalid]);
+  await assert.rejects(f.run(), /Invalid project read-only references/);
+  assert.equal(f.requests.length, 2);
+  assert.equal(fs.existsSync(f.file("src/ready.mjs")), false);
+  const exhausted = setup(t, [invalid]);
+  await assert.rejects(exhausted.run("Build", { calls: 1 }), /model call budget/);
+  assert.equal(exhausted.requests.length, 1);
+  assert.equal(fs.existsSync(exhausted.file("src/ready.mjs")), false);
+});
+
+test("reference path policy violations are never retried as list formatting errors", async (t) => {
+  for (const refs of [["../outside.mjs"], [".env"], ["missing.mjs"]]) {
+    await t.test(JSON.stringify(refs), async (st) => {
+      const f = setup(st, [plan([step("Add service", ["src/ready.mjs"], "Implement", refs)])]);
+      await assert.rejects(f.run());
+      assert.equal(f.requests.length, 1);
+      assert.equal(fs.existsSync(f.file("src/ready.mjs")), false);
+    });
+  }
+});
+
+test("a corrected list still cannot grant access to protected source paths", async (t) => {
+  const f = setup(t, [plan([step("Add service", ["src/ready.mjs"], "Implement", "index.html")]),
+    plan([step("Add service", ["src/ready.mjs"], "Implement", [".env"])])]);
+  await assert.rejects(f.run());
+  assert.equal(f.requests.length, 2);
+  assert.equal(fs.existsSync(f.file("src/ready.mjs")), false);
+});

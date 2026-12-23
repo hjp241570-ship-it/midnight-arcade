@@ -441,9 +441,9 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
       try { steps = validatePlan(plan, projectDir, known, lockedTests); }
       catch (error) {
         // Repair schema errors once, never path-policy violations or locked tests.
-        if (!/Project planner returned an invalid step|Project planner must return/.test(error.message)) throw error;
+        if (!/Project planner returned an invalid step|Project planner must return|^Invalid project read-only references\.$/.test(error.message)) throw error;
         const correction = {request:prompt, source_files:catalog, plan_feedback:error.message,
-          rule:"重新返回完整合法计划。每步1至2个目标文件、最多6个只读依赖、摘要最多160字符、instruction必须非空且最多6000字符。不得扩大权限或改目标。"};
+          rule:"重新返回完整合法计划。每步1至2个目标文件；read_files必须为不重复的路径数组，最多6个，只能引用目录中已有或前序步骤创建的合法源码。摘要最多160字符、instruction必须非空且最多6000字符。不得扩大权限或改目标。"};
         if (Buffer.byteLength(JSON.stringify(correction)) > stepContextLimit) throw error;
         console.warn("Invalid project plan schema; requesting one bounded correction before implementation.");
         plan = await requestJson(config, budget, plannerInstructions, correction, 4096);
