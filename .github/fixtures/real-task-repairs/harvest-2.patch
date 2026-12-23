@@ -1,0 +1,11 @@
+--- a/js/reliability-harvest.mjs
++++ b/js/reliability-harvest.mjs
+@@ -38,7 +38,7 @@
+ function setText(element, value) {
+   if (!element) return;
+   const text = String(value);
+-  if (element.textContent !== text) element.textContent = text;
++  element.textContent = text;
+   if (element.tagName === 'OUTPUT' && element.value !== text) element.value = text;
+ }
+ 

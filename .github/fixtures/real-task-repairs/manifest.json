@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "source_run_id": "51292253794",
+  "repairs": [
+    {
+      "scenario": "memory",
+      "path": "tests/reliability-memory.test.mjs",
+      "before_sha256": "cb8ba8c1ece6edb5b0ad48826883bdb26033bfadc456c216e88852863dbc3d4f",
+      "after_sha256": "4a58eae9ef81194d93e4f4155c0654c627ccaf87df21d8b92f4d90f1ab6c82ca",
+      "patch": "memory-0.patch",
+      "reason": "DOM fixture must bubble events and detach replaced children; all assertions unchanged."
+    },
+    {
+      "scenario": "harvest",
+      "path": "tests/reliability-harvest.test.mjs",
+      "before_sha256": "d6d92e4da6baeb23682ba040f7a020095eb26c39385ff000132b5b5134092367",
+      "after_sha256": "e7e77a1f9912d7fa2c1f49ac3db1b6caec46f19c3328a98bbb9691e87ddedf01",
+      "patch": "harvest-1.patch",
+      "reason": "One shared real-write trace; correct exact arithmetic oracle: H,R,H,H,R,H gives (score,stamina)=(5,2),(5,4),(11,3),(16,2),(16,4),(22,3). No business rules or assertion operators changed."
+    },
+    {
+      "scenario": "harvest",
+      "path": "js/reliability-harvest.mjs",
+      "before_sha256": "3f69052fc9df7fbe276409c1f4541d6b363eb4e1586121b1166ce28a2ad30e2d",
+      "after_sha256": "3c6f20903cd3a7bb8a82733d24d812b9fe69702a00444fd855513d285c510ef5",
+      "patch": "harvest-2.patch",
+      "reason": "Honor declared score/stamina/round write order even when starting leaves numeric values unchanged."
+    }
+  ]
+}

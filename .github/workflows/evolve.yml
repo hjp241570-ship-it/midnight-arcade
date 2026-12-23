@@ -6,6 +6,10 @@ on:
     branches: [main]
     paths:
       - '.github/scripts/**'
+      - '.github/fixtures/real-task-repairs/**'
+      - '.github/workflows/verify-real-project.yml'
+      - 'tests/helpers/dom-events.mjs'
+      - 'tests/dom-events.test.mjs'
       - '.github/workflows/evolve.yml'
       - '.github/workflows/test-project.yml'
       - '.github/workflows/resume-project.yml'
@@ -86,6 +90,8 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
           node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Verify reviewed artifact replay and DOM instrumentation
+        run: node --test .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs
       - name: Verify cross-file contracts and actual browser failures
         env:
           PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime

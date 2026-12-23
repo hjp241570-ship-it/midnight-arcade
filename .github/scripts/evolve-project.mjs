@@ -25,6 +25,7 @@ const maximumSteps = 23;
 const plannerInstructions = [
   "在计划顶层增加contract字符串（最多8000字符），固定页面路径、模块导出、状态字段、DOM选择器和行为语义，包括计数更新顺序、暂停/继续、重开、非法输入、完成状态。所有阶段和修复复用同一契约；首页入口必须存在。",
   "测试必须调用真实实现；DOM夹具必须完整支持控制器使用的接口，先验证夹具能找到真实页面元素，不得凭空编造选择器或导出。暂停、继续、重开、非法输入及完成状态必须有明确且一致的语义。",
+  "若仓库含 tests/helpers/dom-events.mjs，Node DOM夹具应复用 dispatchBubblingEvent 和 shareWriteLog；不得用不冒泡的click/keydown模拟真实用户事件，跨元素渲染顺序必须记录在同一日志。规则预期必须按contract逐步计算状态轨迹，不能凭直觉填写最终分数。",
   "你是项目工程任务规划器。根据用户目标和实际仓库文件清单规划可落地的新增、修改任务；范围包括前端、后端、测试、文档和项目配置。",
   "只输出 JSON：{\"summary\":\"简短中文总摘要\",\"steps\":[{\"summary\":\"本步摘要\",\"instruction\":\"本步完整要求\",\"files\":[\"目标路径\"],\"read_files\":[\"仅供参考的已有源码路径\"]}]}。",
   "最多23步骤，每步只写1至2个目标文件，按依赖顺序实施；大功能拆成可逐步完善的里程碑，同一个文件可以在后续步骤继续修改。",
@@ -547,6 +548,8 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
           previews[name] = preview;
         }
         const repairInput = { request: prompt, project_contract: plan.contract ?? "以实际源码和锁定测试为准", diagnostics, allowed_targets: candidates,
+          browser_evidence: report.browser ?? null,
+          diagnosis_required: "修复前先对照共享contract与真实源码：委托事件失败要核对夹具是否冒泡、disabled、currentTarget与替换DOM；渲染顺序断言要核对是否使用同一真实写入日志；数值冲突必须逐步计算输入轨迹。浏览器已通过时，不得为了错误夹具改坏正确业务。若精确预期与契约数学矛盾，应明确报告契约冲突，不得擅改规则、预期、断言或测试数据；这需要独立受审计的纠正。",
           failure_analysis: /Cannot (?:set|read) propert/.test(diagnostics) && /test\.m?js|test\.cjs/.test(diagnostics)
             ? "DOM或测试夹具返回空对象：核对真实页面选择器与夹具支持；不能削弱断言或添加绕过错误的mock。"
             : /Homepage|homepage|points to|入口/.test(diagnostics) ? "优先核对首页链接与规范文件路径。" : "核对真实行为、状态转移和边界条件。",

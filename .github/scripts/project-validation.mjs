@@ -78,6 +78,7 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
       fs.writeFileSync(input, JSON.stringify(changed));
       run(cwd, process.execPath, [fileURLToPath(new URL("./project-browser.mjs", import.meta.url)), input],
         { PROJECT_BROWSER_ARTIFACTS: browserArtifactsDir });
+      report.browser = { passed: true, pages: graph.pages };
     }
     report.passed = failures.length === 0;
     report.phase = report.passed ? "complete" : failures[0].phase;
@@ -85,6 +86,7 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
     report.diagnostics = safeDiagnostics(error.message);
     if (["syntax", "contracts", "browser", "python_tests", "site"].includes(report.phase)) report.repairable = true;
     if (report.phase === "browser") report.repairable = /Browser acceptance failed:/.test(error.message);
+    if (report.phase === "browser") report.browser = { passed: false };
     failures.push({ phase: report.phase, diagnostics: report.diagnostics, repairable: report.repairable });
   }
   if (failures.length) {
