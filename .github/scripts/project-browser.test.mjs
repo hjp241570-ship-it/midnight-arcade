@@ -36,6 +36,20 @@ test("duplicate DOM IDs block ambiguous controller wiring", options, async (t) =
   await assert.rejects(fixture(t, "", '<output id="start"></output>')(), /duplicate element IDs/);
 });
 
+test("combined pause/resume labels are exercised and cannot hide a disabled resume action", options, async (t) => {
+  const f = projectFixture(t), artifacts = path.join(f.root, "observations");
+  f.write(f.baseline, "games/game.html", '<!doctype html><meta name="viewport" content="width=device-width"><button id="start">开始</button><button id="pause" disabled>暂停 / 继续</button><script type="module" src="../src/game.mjs"></script>');
+  f.write(f.baseline, "src/game.mjs", "const p=document.getElementById('pause');document.getElementById('start').onclick=()=>p.disabled=false;p.onclick=()=>{};");
+  f.git(f.baseline, "add", "-A");
+  const run = () => acceptInBrowser({ cwd: f.baseline, changed: ["games/game.html"], runtime,
+    executablePath: process.env.PROJECT_BROWSER_EXECUTABLE, artifactDir: artifacts });
+  await run();
+  const report = JSON.parse(fs.readFileSync(path.join(artifacts, "browser.json")));
+  assert.equal(report.observations[0].controls.filter((name) => name === "暂停 / 继续").length, 2);
+  f.write(f.baseline, "src/game.mjs", "const p=document.getElementById('pause');document.getElementById('start').onclick=()=>p.disabled=false;p.onclick=()=>p.disabled=true;");
+  await assert.rejects(run(), /no enabled resume control/);
+});
+
 test("browser failures enter the independent report and corrected business code passes", options, (t) => {
   const f = projectFixture(t), patchPath = path.join(f.root, "candidate.patch");
   const outerArtifacts = path.join(f.root, "outer-browser-artifacts");

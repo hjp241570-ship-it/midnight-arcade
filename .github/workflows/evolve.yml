@@ -118,7 +118,7 @@ jobs:
         run: |
           if [[ ! "$BEFORE_COMMIT" =~ ^[a-f0-9]{40}$ || "$BEFORE_COMMIT" == '0000000000000000000000000000000000000000' ]]; then
             echo 'smoke=true' >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BEFORE_COMMIT" HEAD | grep -Eq '^\.github/(scripts/(project-(test-client|test-repair|validation|service-smoke)|evolve-project|run-project-tests|vendor/acorn)|workflows/(test-project|evolve))'; then
+          elif git diff --name-only "$BEFORE_COMMIT" HEAD | grep -Eq '^\.github/(scripts/(project-(test-client|test-repair|validation|service-smoke|browser|contracts|plan)|evolve-project|run-project-tests|vendor/acorn)|workflows/(test-project|evolve))'; then
             echo 'smoke=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Install pinned artifact SDK outside the repository

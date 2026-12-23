@@ -54,16 +54,21 @@ export async function acceptInBrowser({ cwd, changed, runtime, executablePath, a
         if (overflow) issues.push("Layout overflows viewport " + viewport.width);
         // Exercise start/pause/resume/reset only, without clicking arbitrary links or destructive controls.
         const clicks = [];
-        for (const pattern of [/开始|start|play/i, /^暂停$|^pause$/i, /^继续$|^resume$/i, /重新开始|重开|restart|reset/i]) {
+        let paused = false;
+        for (const [action, pattern] of [["start", /开始|start|play/i], ["pause", /暂停|pause/i], ["resume", /继续|resume|continue/i], ["restart", /重新开始|重开|restart|reset/i]]) {
           const buttons = page.getByRole("button", { name: pattern });
+          let clicked = false;
           for (let index = 0; index < await buttons.count(); index++) {
             const button = buttons.nth(index);
             if (!await button.isVisible() || !await button.isEnabled()) continue;
             clicks.push((await button.innerText()).slice(0, 60));
             await button.click({ timeout: 2000 });
+            clicked = true;
             await page.waitForTimeout(80);
             break;
           }
+          if (action === "pause") paused = clicked;
+          if (action === "resume" && paused && !clicked) issues.push("Paused game has no enabled resume control");
         }
         observations.push({ page: name, viewport: viewport.width, controls: clicks });
       } catch (error) { issues.push(error.message); }
