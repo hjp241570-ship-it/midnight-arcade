@@ -27,19 +27,19 @@ export function resolveCrossAuditorConfig(selectedModelId, env = {}) {
     }
   }
 
-  const sameProviderPair = {
-    sol: "astra63",
-    sol62: "astra63",
-    astra: env.JARVIS_SOL62_ENABLED === "true" ? "sol62" : "sol",
-    astra63: env.JARVIS_SOL62_ENABLED === "true" ? "sol62" : "sol",
-    fangzhou: "fangzhou63",
-    fangzhou62: "fangzhou63",
-    fangzhou63: "fangzhou62",
-  }[primary.id];
-
-  if (!sameProviderPair) return primary;
-  const paired = chatModelConfig(env, sameProviderPair);
-  return paired.secretName === primary.secretName && paired.apiKey?.trim() ? paired : primary;
+  const candidates = primary.secretName === "ARCABOX_API_KEY"
+    ? ["fangzhou63", "fangzhou62", "fangzhou"]
+    : primary.secretName === "JARVIS_API_KEY"
+      ? (primary.id === "astra63" || primary.id === "astra"
+        ? ["sol", ...(env.JARVIS_SOL62_ENABLED === "true" ? ["sol62"] : []), "astra63"]
+        : ["astra63", ...(env.JARVIS_SOL62_ENABLED === "true" ? ["sol62"] : []), "sol"])
+      : [];
+  for (const id of candidates) {
+    if (id === primary.id) continue;
+    const candidate = chatModelConfig(env, id);
+    if (candidate.secretName === primary.secretName && candidate.apiKey?.trim()) return candidate;
+  }
+  return primary;
 }
 
 export async function executeFunctionalRepairRound({
@@ -174,3 +174,5 @@ export async function executeFunctionalRepairRound({
   writePrepared();
   console.log("Functional repair round " + state.repairRounds + " prepared; independent tests must pass before publication.");
 }
+
+

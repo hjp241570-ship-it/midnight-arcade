@@ -24,6 +24,12 @@ test("repeated diagnostic sanitization retains both TAP failures and browser wir
   assert.equal(safeDiagnostics(first), first);
   assert.match(first, /expected 10 actual 6/); assert.match(first, /DOM binding mismatch/);
 });
+test("nested Node failure summaries keep the original failure when TAP output was already reduced", () => {
+  const raw = "Tracked Node project tests failed (exit 1).\n# passing test\nok 1 - passing test\n# output was truncated before the failing assertion";
+  const result = safeDiagnostics(raw);
+  assert.match(result, /Tracked Node project tests failed/);
+  assert.match(result, /truncated before the failing assertion/);
+});
 
 test("isolated validation captures real assertion failures and accepts a corrected patch", (t) => {
   const f = projectFixture(t), patchPath = path.join(f.root, "site.patch");

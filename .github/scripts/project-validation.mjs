@@ -16,6 +16,13 @@ export function safeDiagnostics(value) {
     .replace(/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|Bearer\s+\S+|https:\/\/api\.telegram\.org\/bot[^\s/]+)/gi, "[REDACTED]")
     .replace(/((?:api[_-]?key|password|secret|access[_-]?token)\s*[:=]\s*)["']?[^\s"',;}]{16,}/gi, "$1[REDACTED]");
   const lines = text.split(/\r?\n/), selected = new Set();
+  // A nested validator may already have selected TAP context. Keep explicit
+  // failure reports intact instead of selecting the remaining passing records
+  // and discarding the assertion that caused the phase to fail.
+  if (/Tracked Node project tests failed/i.test(text) &&
+      !/^\s*not ok(?:\s|$)/m.test(text) && !/failureType:|AssertionError|expected:|actual:/i.test(text)) {
+    return text.slice(0, 12_000);
+  }
   // Reports are passed through this function repeatedly. Preserve every phase,
   // rather than allowing TAP selection to discard later browser evidence.
   if (/^\[(?:node_tests|browser|contracts|syntax|python_tests|site|policy|apply)\]$/m.test(text)) {
