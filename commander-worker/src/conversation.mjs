@@ -19,7 +19,7 @@ const helpReply = [
   "本地生图：/draw 中文画面描述（1024），/preview 中文描述（768 预览）。例如 /preview 雨窗边的一只橘猫。电脑、ComfyUI 和生图桥接程序需要保持运行；图片完成后会发回这里。此命令直接生图，不调用聊天模型或修改网站。",
   "/model 查看或切换聊天模型，支持 DeepSeek、sol、sol62、fangzhou、fangzhou62、fangzhou63、astra、astra63、local（本地 Qwen）。本地目前提供文字聊天，不执行工具；电脑离线不会切收费模型。切换保留对话历史，未确认修改提案会失效。",
   "/usage 查看近 30 天聊天与改站模型 token 用量。这里只统计服务商返回的 token，不估算费用。",
-  "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情。",
+  "/tasks 查看最近的网站修改和生图任务，/task 完整任务ID 查看详情；有待合并的项目预览分支时可用 /mergepreview 一键合并上线、/discardpreview 放弃预览（也可直接发消息在同一预览分支上继续多轮追改）。",
   "/reminders [页码] 查看提醒，/cancelreminder 提醒ID 取消提醒。提醒只能设置在 1 分钟至 30 天之后。",
   "/automations 查看定时自动化，/pauseautomation ID 暂停，/resumeautomation ID 恢复，/deleteautomation ID 终止。可以一次安排多项任务，检查完整清单后一次确认；保存后各项按自己的计划自动运行并独立管理，无需逐次确认。每项最多 30 次，每个聊天最多 5 项活动计划。",
   "/status 查看待确认提案和执行状态\n/clear 清空对话历史和待确认提案\n/help 查看这份说明",
@@ -133,6 +133,10 @@ export class Conversation {
     switch (update.text) {
       case "/push":
         return this.confirmOrCancel(update, chat, "confirm");
+      case "/mergepreview":
+        return this.store.previewCommand(chatId, "merge");
+      case "/discardpreview":
+        return this.store.previewCommand(chatId, "discard");
       case "/cancel":
         return this.cancel(chat);
       case "/reset":
@@ -285,7 +289,8 @@ export class Conversation {
     };
     const proposal = this.currentProposal(chat);
     const review = this.store.first(
-      "SELECT site_reviews.summary, tasks.model_id FROM site_reviews JOIN tasks USING(task_id) " +
+      "SELECT site_reviews.summary, site_reviews.scope, site_reviews.preview_branch, site_reviews.preview_round, tasks.model_id " +
+      "FROM site_reviews JOIN tasks USING(task_id) " +
       "WHERE site_reviews.chat_id = ? AND site_reviews.state IN ('pending', 'dispatching', 'checking', 'publishing') " +
       "ORDER BY site_reviews.created_at DESC LIMIT 1", chat.chat_id,
     );
@@ -294,8 +299,11 @@ export class Conversation {
       proposal ? "待确认提案：" + proposal.summary + "（模型：" +
         (normalizeChatModel(proposal.modelId) ? chatModelLabel(this.store.env, proposal.modelId) : "模型未绑定") + "）"
         : "当前没有待确认提案。",
-      review ? "待审核补丁：" + review.summary + "（模型：" +
-        (normalizeChatModel(review.model_id) ? chatModelLabel(this.store.env, review.model_id) : "模型未绑定") + "）"
+      review ? (review.scope === "project_add_modify_v1" && review.preview_branch
+        ? "待合并项目预览：" + review.summary + "（分支：" + review.preview_branch + " · 第 " + (review.preview_round ?? 1) + " 轮 · 模型：" +
+          (normalizeChatModel(review.model_id) ? chatModelLabel(this.store.env, review.model_id) : "模型未绑定") + "）"
+        : "待审核补丁：" + review.summary + "（模型：" +
+          (normalizeChatModel(review.model_id) ? chatModelLabel(this.store.env, review.model_id) : "模型未绑定") + "）")
         : "当前没有待审核补丁。",
       ...(counts.length ? counts.map(({ dispatch_state, model_id, count }) => labels[dispatch_state] +
         "（" + (normalizeChatModel(model_id) ? chatModelLabel(this.store.env, model_id) : "模型未绑定") + "）：" + count + " 项")
@@ -486,6 +494,14 @@ export class Conversation {
           } else if (chat.proposal?.toolId === "project_edit" && typeof chat.proposal.fullPrompt === "string" &&
                      drafted === chat.proposal.input?.prompt) {
             nextProposal = { ...nextProposal, fullPrompt: chat.proposal.fullPrompt };
+          }
+          const activePreview = this.store.activeProjectPreview(job.chat_id);
+          if (activePreview?.preview_branch) {
+            nextProposal = {
+              ...nextProposal,
+              previewBranch: activePreview.preview_branch,
+              previewRound: (activePreview.preview_round ?? 1) + 1,
+            };
           }
         }
         proposal = {

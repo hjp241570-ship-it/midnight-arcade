@@ -2,10 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout } from "node:timers/promises";
-import { readCheckpoint, hardProjectBudget, planningBudget, plannedBudget } from "./project-checkpoint.mjs";
+import { readCheckpoint, hardProjectBudget, planningBudget, scoutPlanningBudget, plannedBudget } from "./project-checkpoint.mjs";
 import { githubJson } from "./project-test-client.mjs";
 
 const sourcePaths = new Set([".github/workflows/evolve.yml", ".github/workflows/test-project-recovery.yml"]);
+const validBaseBranch = /^(?:main|preview\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const transientCodes = new Set(["upstream_error", "server_error", "internal_error", "overloaded",
   "rate_limit_exceeded", "rate_limit_error", "unknown_provider_error", "stream_truncated", "stream_idle_timeout"]);
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
@@ -38,13 +39,16 @@ export function recoveryDecision(run, checkpoint, mainSha) {
   if ((!count && checkpoint.plan !== null && !isNoopPlan) || (isNoopPlan && count !== 0) || !nonnegative(count) || count > 23 ||
       !Array.isArray(checkpoint.results) || checkpoint.results.length > count) return stop("Invalid saved plan or stage count.");
   const audited = checkpoint.identity.requirementsAuditVersion === 1;
+  const scouted = checkpoint.identity.scoutVersion === 1;
+  const baseBranch = checkpoint.identity.baseBranch ?? "main";
+  if (!validBaseBranch.test(baseBranch)) return stop("Invalid checkpoint base branch.");
   const pendingCandidate = audited ? checkpoint.requirementsAudit?.candidate : null;
   const isPendingNoop = pendingCandidate?.noop === true;
   const pendingCount = pendingCandidate?.steps?.length ?? 0;
   if ((pendingCandidate && !isPendingNoop && (!positive(pendingCount) || pendingCount > 23)) ||
       (isPendingNoop && pendingCount !== 0)) return stop("Invalid pending requirement plan.");
   const budgetedSteps = count || pendingCount || (isNoopPlan || isPendingNoop ? 1 : 0);
-  const ceiling = budgetedSteps ? plannedBudget(budgetedSteps, audited) : planningBudget;
+  const ceiling = budgetedSteps ? plannedBudget(budgetedSteps, audited, scouted) : (scouted ? scoutPlanningBudget : planningBudget);
   const { limits, usage } = checkpoint.budget ?? {};
   if (!limits || !Array.isArray(usage) || !usage.length || usage.length > hardProjectBudget.calls ||
       Object.keys(hardProjectBudget).some((key) => !positive(limits[key]) || limits[key] > ceiling[key])) {
@@ -70,8 +74,9 @@ export function recoveryDecision(run, checkpoint, mainSha) {
 
 export async function resumeProjectRun({ run, checkpoint, repository, api, sleep = setTimeout, cooldownMs }) {
   if (!eligibleRecoveryRun(run, repository)) return { resume: false, reason: "This source run is not eligible for recovery." };
-  const main = await api("/git/ref/heads/main");
-  const decision = recoveryDecision(run, checkpoint, main.object?.sha);
+  const targetBranch = validBaseBranch.test(checkpoint?.identity?.baseBranch ?? "main") ? (checkpoint?.identity?.baseBranch ?? "main") : "main";
+  const branchRef = await api("/git/ref/heads/" + targetBranch);
+  const decision = recoveryDecision(run, checkpoint, branchRef.object?.sha);
   if (!decision.resume) return decision;
   const retryAfter = checkpoint.lastFailure?.retryAfterMs;
   if (retryAfter !== undefined && (!nonnegative(retryAfter) || retryAfter > 300_000)) {
@@ -81,12 +86,12 @@ export async function resumeProjectRun({ run, checkpoint, repository, api, sleep
   console.log("Cooling down for " + delay / 1000 + " seconds before resuming " +
     decision.completed + "/" + decision.total + " saved stages; retaining " + decision.calls + " prior model calls.");
   await sleep(delay);
-  // A manual rerun or a new main revision during cooldown must not trigger a second paid run.
+  // A manual rerun or a new branch revision during cooldown must not trigger a second paid run.
   const current = await api("/actions/runs/" + run.id);
   if (!eligibleRecoveryRun(current, repository) || current.run_attempt !== run.run_attempt || current.path !== run.path) {
     return { resume: false, reason: "The source run already advanced or changed; no duplicate rerun." };
   }
-  const latest = await api("/git/ref/heads/main");
+  const latest = await api("/git/ref/heads/" + targetBranch);
   if (latest.object?.sha !== checkpoint.identity.baseCommit) return { resume: false, reason: "main changed during cooldown; recovery stopped." };
   await api("/actions/runs/" + run.id + "/rerun-failed-jobs", { method: "POST" });
   return { ...decision, reason: "Requested attempt " + (run.run_attempt + 1) + " of the same run; no new task or budget." };

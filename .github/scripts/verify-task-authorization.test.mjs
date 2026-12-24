@@ -114,3 +114,32 @@ test("project recovery claims the same run and next attempt while legacy automat
   await assert.rejects(verifyTaskAuthorization({ ...auto, TASK_SCOPE: "site_v1" }, fetchImpl), /Incomplete/);
   await assert.rejects(verifyTaskAuthorization(env, async () => new Response(null, { status: 409 })), /one-use/);
 });
+
+test("preview branch refinement binds PREVIEW_BRANCH under project-confirmation-v2 and blocks branch tampering", async () => {
+  const previewBranch = "preview/11111111-1111-4111-8111-111111111111";
+  const env = {
+    TASK_RESULT_SECRET: secret,
+    TASK_ID: taskId,
+    MODEL_ID: modelId,
+    PROMPT: prompt,
+    TASK_SCOPE: "project_add_modify_v1",
+    PREVIEW_BRANCH: previewBranch,
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_RUN_ID: "321",
+    COMMANDER_WORKER_URL: "https://commander.example/",
+    PROJECT_GRANT: signature("project-confirmation-v2\n" +
+      JSON.stringify([taskId, modelId, prompt, "project_add_modify_v1", previewBranch])),
+  };
+  assert.equal(await verifyTaskAuthorization(env, async () => new Response(null, { status: 200 })), true);
+
+  // Tampering PREVIEW_BRANCH or replaying a v1 grant with a preview branch must fail closed before calling Worker.
+  for (const invalid of [
+    { PREVIEW_BRANCH: "preview/99999999-9999-4999-8999-999999999999" },
+    { PREVIEW_BRANCH: "main" },
+    { PROJECT_GRANT: signature("project-confirmation-v1\n" + JSON.stringify([taskId, modelId, prompt, "project_add_modify_v1"])) },
+  ]) {
+    await assert.rejects(verifyTaskAuthorization({ ...env, ...invalid }, () => {
+      throw new Error("Tampered preview branch must not reach Worker");
+    }));
+  }
+});

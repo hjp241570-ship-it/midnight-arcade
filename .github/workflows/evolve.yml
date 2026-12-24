@@ -66,11 +66,15 @@ on:
         description: Worker-signed authorization for a confirmed project edit
         required: false
         type: string
+      preview_branch:
+        description: Existing preview branch for multi-turn project refinement (optional)
+        required: false
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && 'midnight-arcade-evolve-main' || 'midnight-arcade-evolve-checks' }}
+  group: ${{ github.event_name != 'workflow_dispatch' && 'midnight-arcade-evolve-checks' || (inputs.scope == 'project_add_modify_v1' && inputs.automation_id == '' && inputs.task_id != '' && format('midnight-arcade-preview-{0}', inputs.preview_branch != '' && inputs.preview_branch || format('preview/{0}', inputs.task_id)) || 'midnight-arcade-evolve-main') }}
   queue: max
 
 jobs:
@@ -95,7 +99,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
           node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
       - name: Verify reviewed artifact replay and DOM instrumentation
-        run: node --test .github/scripts/project-requirements.test.mjs .github/scripts/project-profiles.test.mjs .github/scripts/project-autonomous.test.mjs .github/scripts/project-repair-diagnosis.test.mjs .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs tests/dom-fixture.test.mjs
+        run: node --test .github/scripts/project-requirements.test.mjs .github/scripts/project-profiles.test.mjs .github/scripts/project-scout.test.mjs .github/scripts/project-sandbox.test.mjs .github/scripts/project-autonomous.test.mjs .github/scripts/project-repair-diagnosis.test.mjs .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs tests/dom-fixture.test.mjs
       - name: Verify cross-file contracts and actual browser failures
         env:
           PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
@@ -163,8 +167,11 @@ jobs:
     outputs:
       failure_reason: ${{ steps.ai.outputs.failure_reason }}
       base: ${{ steps.snapshot.outputs.base }}
+      base_branch: ${{ steps.snapshot.outputs.base_branch }}
+      main_base: ${{ steps.snapshot.outputs.main_base }}
       changed: ${{ steps.patch.outputs.changed }}
       review: ${{ steps.patch.outputs.review }}
+      preview_delivery: ${{ steps.patch.outputs.preview_delivery }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       commit_msg: ${{ steps.ai.outputs.commit_msg }}
       model_usage: ${{ steps.ai.outputs.model_usage }}
@@ -174,7 +181,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: main
+          ref: ${{ inputs.scope == 'project_add_modify_v1' && inputs.preview_branch != '' && inputs.preview_branch || 'main' }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
@@ -193,6 +201,7 @@ jobs:
           AUTOMATION_ID: ${{ inputs.automation_id }}
           AUTO_GRANT: ${{ inputs.auto_grant }}
           PROJECT_GRANT: ${{ inputs.project_grant }}
+          PREVIEW_BRANCH: ${{ inputs.preview_branch }}
           PROMPT: ${{ inputs.prompt }}
           MODEL_ID: ${{ inputs.model_id }}
           TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
@@ -220,10 +229,18 @@ jobs:
         shell: bash
         env:
           TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+          PREVIEW_BRANCH: ${{ inputs.preview_branch }}
         run: |
           if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            base_branch="${PREVIEW_BRANCH:-main}"
+            if [[ "$base_branch" != 'main' && ! "$base_branch" =~ ^preview/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]; then
+              echo "Invalid preview branch: $base_branch" >&2
+              exit 1
+            fi
             node .github/scripts/project-policy.mjs snapshot "$GITHUB_WORKSPACE" "$RUNNER_TEMP/evolve-project"
             printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            printf 'base_branch=%s\n' "$base_branch" >> "$GITHUB_OUTPUT"
+            printf 'main_base=%s\n' "$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           site="$RUNNER_TEMP/evolve-site"
@@ -235,10 +252,15 @@ jobs:
             fi
           done
           printf 'base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          printf 'base_branch=main\n' >> "$GITHUB_OUTPUT"
+          printf 'main_base=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Install pinned artifact SDK outside the repository
+      - name: Prepare local secretless container sandbox and fallback artifact SDK
         if: inputs.scope == 'project_add_modify_v1'
-        run: npm install --prefix "$RUNNER_TEMP/project-artifact-sdk" --ignore-scripts --no-audit --no-fund @actions/artifact@2.3.2
+        run: |
+          npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
+          npm install --prefix "$RUNNER_TEMP/project-artifact-sdk" --ignore-scripts --no-audit --no-fund @actions/artifact@2.3.2
+          docker pull mcr.microsoft.com/playwright:v1.58.2-noble || echo "Container image unavailable; remote secretless workflow fallback remains active."
       - name: Prepare artifact runtime for trusted project tooling
         if: inputs.scope == 'project_add_modify_v1'
         uses: actions/github-script@v8
@@ -259,8 +281,12 @@ jobs:
           SITE_AUTOMATION_ID: ${{ inputs.automation_id }}
           TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
           PROJECT_BASE_COMMIT: ${{ steps.snapshot.outputs.base }}
+          PROJECT_BASE_BRANCH: ${{ steps.snapshot.outputs.base_branch }}
           PROJECT_AUTO_REPAIR: ${{ inputs.scope == 'project_add_modify_v1' && 'true' || 'false' }}
           PROJECT_REQUIREMENTS_AUDIT: 'true'
+          PROJECT_SCOUT: 'true'
+          PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
+          PROJECT_SANDBOX_IMAGE: mcr.microsoft.com/playwright:v1.58.2-noble
           PROJECT_TEST_TOKEN: ${{ inputs.scope == 'project_add_modify_v1' && github.token || '' }}
           PROJECT_ARTIFACT_SDK: ${{ runner.temp }}/project-artifact-sdk
           DEEPSEEK_API_KEY: ${{ inputs.model_id == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
@@ -299,6 +325,8 @@ jobs:
         env:
           AUTO_AUTHORIZED: ${{ steps.automation-gate.outputs.authorized }}
           TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+          SITE_TASK_ID: ${{ inputs.task_id }}
+          SITE_AUTOMATION_ID: ${{ inputs.automation_id }}
         run: |
           if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
             export GIT_INDEX_FILE="$RUNNER_TEMP/evolve-index"
@@ -307,18 +335,34 @@ jobs:
             git diff --cached --binary --no-renames > "$RUNNER_TEMP/site.patch"
             [[ -s "$RUNNER_TEMP/site.patch" ]] && changed=true || changed=false
             echo "changed=$changed" >> "$GITHUB_OUTPUT"
-            # Project tasks were explicitly confirmed in Telegram. They use
-            # their own secretless validation job, never the site-only review flow.
-            echo 'review=false' >> "$GITHUB_OUTPUT"
+            # Interactive Telegram project tasks publish to a preview/<id> branch first
+            # for multi-turn iteration and one-click merge; scheduled automations publish directly.
+            if [[ "$changed" == 'true' && -n "$SITE_TASK_ID" && -z "$SITE_AUTOMATION_ID" ]]; then
+              echo 'review=true' >> "$GITHUB_OUTPUT"
+              echo 'preview_delivery=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'review=false' >> "$GITHUB_OUTPUT"
+              echo 'preview_delivery=false' >> "$GITHUB_OUTPUT"
+            fi
             marker="PROJECT_FILES_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
             {
               printf 'files<<%s\n' "$marker"
               git diff --cached --name-only
               printf '%s\n' "$marker"
             } >> "$GITHUB_OUTPUT"
-            echo 'preview=Full project add/modify patch; inspect the checked artifact for details.' >> "$GITHUB_OUTPUT"
+            python3 - <<'PY'
+            import os, subprocess, uuid
+            stat = subprocess.run(["git", "diff", "--cached", "--stat"], check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").strip()
+            diff = subprocess.run(["git", "diff", "--cached", "--unified=1"], check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").strip()
+            combined = (stat + "\n\n" + diff).strip() or "无差异"
+            preview = combined[:1100] + ("\n…（预览已截断，完整代码已推送至预览分支）" if len(combined) > 1100 else "")
+            marker = "PROJECT_PREVIEW_" + uuid.uuid4().hex
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write(f"preview<<{marker}\n{preview}\n{marker}\n")
+            PY
             exit 0
           fi
+          echo 'preview_delivery=false' >> "$GITHUB_OUTPUT"
           site="$RUNNER_TEMP/evolve-site"
 
           python3 .github/scripts/validate-site.py "$GITHUB_WORKSPACE" "$site"
@@ -444,35 +488,107 @@ jobs:
           python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
           python3 .github/scripts/validate-site.py . .
 
-  review:
-    name: Request Telegram patch review
+  publish-preview:
+    name: Push verified project changes to preview branch
     needs: [generate, validate-project]
-    if: ${{ !cancelled() && needs.generate.result == 'success' && (needs.validate-project.result == 'success' || needs.validate-project.result == 'skipped') && needs.generate.outputs.changed == 'true' && needs.generate.outputs.review == 'true' }}
+    if: >-
+      ${{ !cancelled() && inputs.scope == 'project_add_modify_v1' &&
+        needs.generate.result == 'success' && needs.validate-project.result == 'success' &&
+        needs.generate.outputs.changed == 'true' && needs.generate.outputs.preview_delivery == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      preview_branch: ${{ steps.push-preview.outputs.preview_branch }}
+      preview_commit: ${{ steps.push-preview.outputs.preview_commit }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.generate.outputs.base_branch }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.generate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/evolve-preview-patch
+
+      - name: Commit and push preview branch
+        id: push-preview
+        shell: bash
+        env:
+          BASE_COMMIT: ${{ needs.generate.outputs.base }}
+          TASK_ID: ${{ inputs.task_id }}
+          INPUT_PREVIEW_BRANCH: ${{ inputs.preview_branch }}
+          COMMIT_MSG: ${{ needs.generate.outputs.commit_msg }}
+        run: |
+          [[ "$TASK_ID" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+          target_branch="${INPUT_PREVIEW_BRANCH:-preview/$TASK_ID}"
+          if [[ ! "$target_branch" =~ ^preview/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]; then
+            echo "Invalid target preview branch: $target_branch" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$BASE_COMMIT" ]]; then
+            echo "Base branch moved while generating preview; submit again on the updated branch." >&2
+            exit 1
+          fi
+          git apply --index --whitespace=nowarn "$RUNNER_TEMP/evolve-preview-patch/site.patch"
+          node .github/scripts/project-policy.mjs check-index
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "${COMMIT_MSG:-Preview project update}"
+          if git diff --name-only HEAD^ HEAD | grep -qx 'commander-worker/wrangler.jsonc'; then
+            node .github/scripts/project-policy.mjs check-wrangler HEAD^ HEAD
+          fi
+          git push origin HEAD:refs/heads/"$target_branch"
+          printf 'preview_branch=%s\n' "$target_branch" >> "$GITHUB_OUTPUT"
+          printf 'preview_commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  review:
+    name: Request Telegram patch review or project preview action
+    needs: [generate, validate-project, publish-preview]
+    if: >-
+      ${{ !cancelled() && needs.generate.result == 'success' &&
+        (needs.validate-project.result == 'success' || needs.validate-project.result == 'skipped') &&
+        needs.generate.outputs.changed == 'true' && needs.generate.outputs.review == 'true' &&
+        (needs.generate.outputs.preview_delivery != 'true' || needs.publish-preview.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Send signed patch summary to Worker
+      - name: Send signed patch or preview summary to Worker
         shell: bash
         env:
           COMMANDER_WORKER_URL: ${{ vars.COMMANDER_WORKER_URL }}
           TASK_RESULT_SECRET: ${{ secrets.TASK_RESULT_SECRET }}
           TASK_ID: ${{ inputs.task_id }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+          PREVIEW_DELIVERY: ${{ needs.generate.outputs.preview_delivery }}
+          PREVIEW_BRANCH: ${{ needs.publish-preview.outputs.preview_branch }}
+          PREVIEW_COMMIT: ${{ needs.publish-preview.outputs.preview_commit }}
           SOURCE_RUN_ID: ${{ github.run_id }}
           SOURCE_ATTEMPT: ${{ github.run_attempt }}
           ARTIFACT_ID: ${{ needs.generate.outputs.artifact_id }}
-          BASE_COMMIT: ${{ needs.generate.outputs.base }}
+          BASE_COMMIT: ${{ needs.generate.outputs.preview_delivery == 'true' && needs.generate.outputs.main_base || needs.generate.outputs.base }}
           SUMMARY: ${{ needs.generate.outputs.commit_msg }}
           FILES: ${{ needs.generate.outputs.changed_files }}
           PREVIEW: ${{ needs.generate.outputs.preview }}
         run: |
           node --input-type=module - <<'NODE'
           import { createHmac } from "node:crypto";
-          const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, SOURCE_RUN_ID,
+          const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, TASK_SCOPE, PREVIEW_DELIVERY,
+                  PREVIEW_BRANCH, PREVIEW_COMMIT, SOURCE_RUN_ID,
                   SOURCE_ATTEMPT, ARTIFACT_ID, BASE_COMMIT, SUMMARY, FILES, PREVIEW } = process.env;
+          const isPreview = PREVIEW_DELIVERY === "true";
           if (!COMMANDER_WORKER_URL || !TASK_RESULT_SECRET ||
               !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(TASK_ID) ||
               !/^\d+$/.test(SOURCE_RUN_ID) || !/^\d+$/.test(SOURCE_ATTEMPT) ||
-              !/^\d+$/.test(ARTIFACT_ID) || !/^[a-f0-9]{40}$/.test(BASE_COMMIT)) {
+              (!isPreview && !/^\d+$/.test(ARTIFACT_ID)) || !/^[a-f0-9]{40}$/.test(BASE_COMMIT) ||
+              (isPreview && (!/^preview\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(PREVIEW_BRANCH ?? "") ||
+                !/^[a-f0-9]{40}$/.test(PREVIEW_COMMIT ?? "")))) {
             throw new Error("Invalid patch review metadata");
           }
           const files = FILES.split("\n").map((name) => name.trim()).filter(Boolean);
@@ -481,11 +597,12 @@ jobs:
             task_id: TASK_ID,
             source_run_id: Number(SOURCE_RUN_ID),
             source_attempt: Number(SOURCE_ATTEMPT),
-            artifact_id: Number(ARTIFACT_ID),
+            artifact_id: isPreview ? Number(ARTIFACT_ID || 0) : Number(ARTIFACT_ID),
             base_commit: BASE_COMMIT,
-            summary: (SUMMARY || "Midnight Arcade 网站文件更新").slice(0, 500),
+            summary: (SUMMARY || "Midnight Arcade 项目更新").slice(0, 500),
             preview: (PREVIEW || "差异预览暂不可用").slice(0, 1200),
             files,
+            ...(isPreview ? { scope: TASK_SCOPE, preview_branch: PREVIEW_BRANCH, preview_commit: PREVIEW_COMMIT } : {}),
           });
           const timestamp = String(Math.floor(Date.now() / 1000));
           const signature = createHmac("sha256", TASK_RESULT_SECRET)

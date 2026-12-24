@@ -3405,3 +3405,162 @@ test("long >3000-char verbatim specification survives a turn-2 text confirmation
   await f.finishEffects();
   assert.ok(f.task().prompt.includes("TAIL_MARKER_99"));
 });
+
+test("interactive project_edit supports preview/<id> branches, multi-turn refinement, failure rollback to previous round, one-click merge and discard", async (t) => {
+  const deletedRefs = [];
+  let turn = 0;
+  let capturedRound2Context = null;
+  const f = fixture(t, {
+    env: { SITE_URL: "https://midnight-arcade.pages.dev" },
+    model: (payload) => {
+      turn++;
+      const userContent = JSON.parse(payload.messages.at(-1).content);
+      if (turn === 2) capturedRound2Context = userContent.systemContext;
+      const prompts = [
+        "新增记账工具页 tools/ledger.html 与核心逻辑 js/ledger-core.mjs。",
+        "在当前记账工具上新增环形图百分比标签与按月导出。",
+        "尝试第三轮激进重构。",
+      ];
+      return modelContent(JSON.stringify({
+        reply: "已整理第 " + turn + " 轮提案，确认后执行。",
+        proposal: { tool: "project_edit", summary: "记账工具第 " + turn + " 轮", input: { prompt: prompts[turn - 1] ?? prompts[0] } },
+      }));
+    },
+    health: (url, init) => {
+      if (url.hostname === "api.github.com" && init?.method === "DELETE" && url.pathname.includes("/git/refs/heads/preview/")) {
+        deletedRefs.push(url.pathname);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+
+  // --- Round 1: Initial preview creation ---
+  await f.sendText("做一个记账小工具页", 23_001);
+  await f.tick();
+  await f.tick();
+  const draft1 = JSON.parse(f.chat().proposal);
+  assert.equal(draft1.previewBranch, undefined);
+  await f.callback("confirm", draft1, 23_002);
+  await f.finishEffects();
+  const task1 = f.task();
+  await f.tick(); // dispatches task 1
+  assert.equal(f.dispatches[0].inputs.preview_branch, undefined, "round 1 branches from main");
+
+  const previewBranch = "preview/" + task1.task_id;
+  const commit1 = "1".repeat(40);
+  const mainBase = "a".repeat(40);
+  const sendPreviewReady = async ({ taskId, sourceRunId, previewCommit, files, summary }) => {
+    const body = JSON.stringify({
+      task_id: taskId,
+      source_run_id: sourceRunId,
+      source_attempt: 1,
+      artifact_id: 0,
+      base_commit: mainBase,
+      summary,
+      preview: "tools/ledger.html | 42 +++",
+      files,
+      scope: "project_add_modify_v1",
+      preview_branch: previewBranch,
+      preview_commit: previewCommit,
+    });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = createHmac("sha256", "fixture-result-signature").update(ts + ".").update(body).digest("hex");
+    return worker.fetch(new Request("https://commander.example/callbacks/review-ready", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Task-Timestamp": ts, "X-Task-Signature": "sha256=" + sig },
+      body,
+    }), f.store.env, { waitUntil() {} });
+  };
+
+  const res1 = await sendPreviewReady({
+    taskId: task1.task_id,
+    sourceRunId: runId,
+    previewCommit: commit1,
+    files: ["tools/ledger.html", "js/ledger-core.mjs", "tests/ledger.test.mjs"],
+    summary: "完成记账工具首版",
+  });
+  assert.equal(res1.status, 200);
+  const card1 = f.messages.at(-1);
+  assert.match(card1.text, /项目预览分支已就绪（第 1 轮）/);
+  assert.match(card1.text, /\.midnight-arcade\.pages\.dev\//);
+  assert.equal(card1.reply_markup.inline_keyboard[0][0].text, "✅ 合并上线");
+  assert.equal(card1.reply_markup.inline_keyboard[0][1].text, "🗑️ 放弃预览");
+
+  // --- Round 2: Multi-turn chat refinement automatically chains onto preview/<task1> ---
+  await f.sendText("给环形图加上百分比标签", 23_003);
+  await f.tick();
+  await f.tick();
+  assert.equal(capturedRound2Context?.activePreview?.branch, previewBranch);
+  assert.equal(capturedRound2Context?.activePreview?.round, 1);
+  assert.match(f.messages.at(-1).text, new RegExp("基于预览分支 " + previewBranch + " 叠加第 2 轮修改"));
+
+  const draft2 = JSON.parse(f.chat().proposal);
+  assert.equal(draft2.previewBranch, previewBranch);
+  await f.callback("confirm", draft2, 23_004);
+  await f.finishEffects();
+
+  const tasksAfter2 = f.db.prepare("SELECT * FROM tasks ORDER BY created_at").all();
+  const task2 = tasksAfter2[1];
+  assert.equal(task2.preview_branch, previewBranch);
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(task1.task_id).state, "superseded");
+
+  await f.tick(); // dispatches task 2 (note: mock dispatch binds runId unless distinct; check inputs!)
+  const dispatch2 = f.dispatches.at(-1).inputs;
+  assert.equal(dispatch2.preview_branch, previewBranch);
+  const expectedV2Grant = createHmac("sha256", "fixture-result-signature")
+    .update("project-confirmation-v2\n")
+    .update(JSON.stringify([task2.task_id, "deepseek", draft2.input.prompt, "project_add_modify_v1", previewBranch]))
+    .digest("hex");
+  assert.equal(dispatch2.project_grant, expectedV2Grant);
+
+  // Bind a distinct run_id for task2 so it can report review-ready cleanly.
+  const runId2 = runId + 10;
+  f.db.prepare("UPDATE tasks SET run_id=?,dispatch_state='dispatched',dispatch_due_at=NULL WHERE task_id=?").run(runId2, task2.task_id);
+  const commit2 = "2".repeat(40);
+  const res2 = await sendPreviewReady({
+    taskId: task2.task_id,
+    sourceRunId: runId2,
+    previewCommit: commit2,
+    files: ["tools/ledger.html", "js/ledger-core.mjs"],
+    summary: "完成环形图百分比标签",
+  });
+  assert.equal(res2.status, 200);
+  assert.match(f.messages.at(-1).text, /项目预览分支已就绪（第 2 轮）/);
+
+  // --- Round 3 fails in CI -> Round 2 pending preview is automatically restored! ---
+  await f.sendText("尝试第三轮激进重构", 23_005);
+  for (let i = 0; i < 6 && !JSON.parse(f.chat().proposal || "null")?.messageId && f.hasAlarm(); i++) await f.tick();
+  const draft3 = JSON.parse(f.chat().proposal);
+  await f.callback("confirm", draft3, 23_006);
+  await f.finishEffects();
+  const task3 = f.db.prepare("SELECT * FROM tasks ORDER BY created_at").all()[2];
+  const runId3 = runId + 20;
+  f.db.prepare("UPDATE tasks SET run_id=?,dispatch_state='dispatched',dispatch_due_at=NULL WHERE task_id=?").run(runId3, task3.task_id);
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(task2.task_id).state, "superseded");
+  await f.completed("failure", { resultRunId: runId3, title: "Telegram " + task3.task_id });
+  assert.equal(f.db.prepare("SELECT state FROM site_reviews WHERE task_id=?").get(task2.task_id).state, "pending",
+    "a failed refinement attempt must restore the last verified preview round");
+
+  // --- One-Click Merge via /mergepreview dispatches publish-evolve.yml with preview_branch & preview_commit ---
+  const mergeReply = await (await f.sendText("/mergepreview", 23_007)).json();
+  assert.match(mergeReply.text, /已确认合并预览分支/);
+  for (let i = 0; i < 6 && !f.dispatchPaths.some((p) => p.includes("publish-evolve.yml")) && f.hasAlarm(); i++) await f.tick();
+  const publishDispatch = f.dispatches.at(-1).inputs;
+  assert.equal(publishDispatch.scope, "project_add_modify_v1");
+  assert.equal(publishDispatch.preview_branch, previewBranch);
+  assert.equal(publishDispatch.preview_commit, commit2);
+  assert.equal(publishDispatch.base_commit, mainBase);
+
+  // Also verify /discardpreview deletes the remote branch on a fresh preview.
+  const task4Id = crypto.randomUUID();
+  const branch4 = "preview/" + task4Id;
+  const runId4 = runId + 40;
+  f.db.prepare("INSERT INTO tasks (task_id,chat_id,update_id,created_at,model_id,scope,run_id,dispatch_state) VALUES (?,?,?,?,?,'project_add_modify_v1',?,'dispatched')")
+    .run(task4Id, chatId, 23_090, Date.now(), "deepseek", runId4);
+  f.db.prepare("INSERT INTO site_reviews (task_id,chat_id,review_id,source_run_id,source_attempt,artifact_id,base_commit,summary,preview,files,state,created_at,expires_at,scope,preview_branch,preview_commit,preview_round) VALUES (?,?,?, ?,1,0,?,'测试放弃','diff','[\"docs/a.md\"]','pending',?,?,'project_add_modify_v1',?,?,1)")
+    .run(task4Id, chatId, crypto.randomUUID(), runId4, mainBase, Date.now(), Date.now() + 60_000, branch4, "4".repeat(40));
+  const discardReply = await (await f.sendText("/discardpreview", 23_091)).json();
+  assert.match(discardReply.text, /已放弃预览分支/);
+  assert.ok(deletedRefs.some((p) => p.endsWith("/git/refs/heads/" + branch4)));
+});

@@ -19,6 +19,9 @@ on:
       base_commit:
         required: true
         type: string
+      base_branch:
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -38,12 +41,15 @@ jobs:
           VALIDATION_ROUND: ${{ inputs.round }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           BASE_COMMIT: ${{ inputs.base_commit }}
+          BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
         run: |
           node --input-type=module - <<'NODE'
           const e = process.env;
+          const branch = e.BASE_BRANCH || 'main';
           if (![e.SOURCE_RUN_ID, e.ARTIFACT_ID].every(x => /^[1-9]\d*$/.test(x ?? '')) ||
               !/^[1-3]$/.test(e.SOURCE_ATTEMPT ?? '') || !/^[0-2]$/.test(e.VALIDATION_ROUND ?? '') ||
-              !/^[a-f0-9]{40}$/.test(e.BASE_COMMIT ?? '')) throw new Error('Invalid project test metadata');
+              !/^[a-f0-9]{40}$/.test(e.BASE_COMMIT ?? '') ||
+              !/^(?:main|preview\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(branch)) throw new Error('Invalid project test metadata');
           const get = async (path) => {
             const r = await fetch('https://api.github.com/repos/' + e.GITHUB_REPOSITORY + path, {
               headers: { Authorization: 'Bearer ' + e.PROJECT_TEST_TOKEN, Accept: 'application/vnd.github+json' },
@@ -54,9 +60,9 @@ jobs:
           };
           const parent = await get('/actions/runs/' + e.SOURCE_RUN_ID);
           const artifact = await get('/actions/artifacts/' + e.ARTIFACT_ID);
-          const main = await get('/git/ref/heads/main');
+          const targetRef = await get('/git/ref/heads/' + branch);
           if (!['.github/workflows/evolve.yml', '.github/workflows/verify-autonomous-project.yml'].includes(parent.path) || parent.head_branch !== 'main' ||
-              !['workflow_dispatch', 'push'].includes(parent.event) || main.object?.sha !== e.BASE_COMMIT ||
+              !['workflow_dispatch', 'push'].includes(parent.event) || targetRef.object?.sha !== e.BASE_COMMIT ||
               parent.run_attempt !== Number(e.SOURCE_ATTEMPT) || artifact.workflow_run?.id !== Number(e.SOURCE_RUN_ID) ||
               artifact.expired || artifact.size_in_bytes > 32 * 1024 * 1024 ||
               artifact.name !== 'project-test-input-' + e.SOURCE_ATTEMPT + '-' + e.VALIDATION_ROUND) {

@@ -13,36 +13,145 @@ on:
         required: true
         type: string
       artifact_id:
-        description: Checked site patch artifact
+        description: Checked site patch artifact (0 for branch-based project previews)
         required: true
         type: string
       base_commit:
-        description: Site commit used to create the patch
+        description: Base commit used to create the patch or preview branch
         required: true
         type: string
       summary:
         description: Reviewed change summary
         required: true
         type: string
+      scope:
+        description: Authorized task scope
+        required: false
+        type: string
+        default: site_v1
+      preview_branch:
+        description: Verified project preview branch to merge into main
+        required: false
+        type: string
+      preview_commit:
+        description: Exact verified head commit of the preview branch
+        required: false
+        type: string
 
-permissions:
-  actions: read
-  contents: write
+permissions: {}
 
 concurrency:
   group: midnight-arcade-evolve-main
   queue: max
 
 jobs:
-  publish:
-    name: Apply approved patch and push to main
+  revalidate:
+    name: Revalidate project preview against current main without secrets
+    if: inputs.scope == 'project_add_modify_v1'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      main_sha: ${{ steps.prepare.outputs.main_sha }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare and test merged project tree against current main
+        id: prepare
+        shell: bash
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          BASE_COMMIT: ${{ inputs.base_commit }}
+          PREVIEW_BRANCH: ${{ inputs.preview_branch }}
+          PREVIEW_COMMIT: ${{ inputs.preview_commit }}
+        run: |
+          [[ "$TASK_ID" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+          [[ "$BASE_COMMIT" =~ ^[a-f0-9]{40}$ && "$PREVIEW_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$PREVIEW_BRANCH" =~ ^preview/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+
+          main_sha="$(git rev-parse HEAD)"
+          printf 'main_sha=%s\n' "$main_sha" >> "$GITHUB_OUTPUT"
+
+          git fetch --no-tags origin "+refs/heads/$PREVIEW_BRANCH:refs/remotes/origin/preview-candidate"
+          remote_sha="$(git rev-parse refs/remotes/origin/preview-candidate)"
+          if [[ "$remote_sha" != "$PREVIEW_COMMIT" ]]; then
+            echo "Preview branch $PREVIEW_BRANCH moved ($remote_sha != $PREVIEW_COMMIT); refusing to merge unverified state." >&2
+            exit 1
+          fi
+
+          merge_base="$(git merge-base "$main_sha" "$PREVIEW_COMMIT")"
+          git diff --binary --no-renames "$merge_base" "$PREVIEW_COMMIT" > "$RUNNER_TEMP/preview-delta.patch"
+          if [[ ! -s "$RUNNER_TEMP/preview-delta.patch" ]]; then
+            echo "Preview branch contains no diff relative to main." >&2
+            exit 1
+          fi
+
+          git apply --index --3way --whitespace=nowarn "$RUNNER_TEMP/preview-delta.patch"
+          if git ls-files -u | grep -q .; then
+            echo "Preview branch conflicts with newer commits on main; refine or regenerate against latest main." >&2
+            exit 1
+          fi
+          node .github/scripts/project-policy.mjs check-index
+          node .github/scripts/project-policy.mjs check-syntax
+          if git diff --cached --name-only | grep -qx 'commander-worker/wrangler.jsonc'; then
+            cp commander-worker/wrangler.jsonc "$RUNNER_TEMP/staged-wrangler.jsonc"
+            node --input-type=module -e '
+              import fs from "node:fs";
+              import { execFileSync } from "node:child_process";
+              import { validateWranglerTransition } from "./.github/scripts/project-policy.mjs";
+              const base = execFileSync("git", ["show", "HEAD:commander-worker/wrangler.jsonc"], { encoding: "utf8" });
+              const next = fs.readFileSync(process.env.RUNNER_TEMP + "/staged-wrangler.jsonc", "utf8");
+              validateWranglerTransition(base, next);
+            '
+          fi
+
+          # Always run the secretless test suite when main moved since the preview branched.
+          if [[ "$main_sha" != "$BASE_COMMIT" ]]; then
+            node .github/scripts/run-project-tests.mjs
+            python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
+            python3 .github/scripts/validate-site.py . .
+          fi
+
+          git diff --cached --binary --no-renames > "$RUNNER_TEMP/verified-main.patch"
+
+      - name: Upload verified main merge patch
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-preview-merge-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified-main.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Apply approved patch and push to main
+    needs: [revalidate]
+    if: ${{ !cancelled() && (inputs.scope != 'project_add_modify_v1' || needs.revalidate.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: inputs.scope == 'project_add_modify_v1'
+        with:
+          node-version: 22
 
       - name: Validate review metadata
         shell: bash
@@ -51,23 +160,50 @@ jobs:
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           BASE_COMMIT: ${{ inputs.base_commit }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+          PREVIEW_BRANCH: ${{ inputs.preview_branch }}
+          PREVIEW_COMMIT: ${{ inputs.preview_commit }}
         run: |
           [[ "$TASK_ID" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
           [[ "$SOURCE_RUN_ID" =~ ^[0-9]+$ && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
           [[ "$BASE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            [[ "$PREVIEW_BRANCH" =~ ^preview/[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+            [[ "$PREVIEW_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          fi
 
-      - uses: actions/download-artifact@v8
+      - name: Download reviewed site patch
+        if: inputs.scope != 'project_add_modify_v1'
+        uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ inputs.artifact_id }}
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/reviewed-patch
 
+      - name: Download revalidated project merge patch
+        if: inputs.scope == 'project_add_modify_v1'
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.revalidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/reviewed-patch
+
       - name: Apply and verify the reviewed patch
         shell: bash
         env:
           BASE_COMMIT: ${{ inputs.base_commit }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+          EXPECTED_MAIN_SHA: ${{ needs.revalidate.outputs.main_sha }}
         run: |
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            if [[ "$(git rev-parse HEAD)" != "$EXPECTED_MAIN_SHA" ]]; then
+              echo 'main changed during publish handoff; retry merge confirmation.' >&2
+              exit 1
+            fi
+            git apply --index --whitespace=nowarn "$RUNNER_TEMP/reviewed-patch/verified-main.patch"
+            node .github/scripts/project-policy.mjs check-index
+            exit 0
+          fi
           if [[ "$(git rev-parse HEAD)" != "$BASE_COMMIT" ]]; then
             echo 'main changed after review. Generate a fresh patch before publishing.' >&2
             exit 1
@@ -75,17 +211,52 @@ jobs:
           git apply --index --whitespace=nowarn "$RUNNER_TEMP/reviewed-patch/site.patch"
           python3 .github/scripts/validate-site.py --staged
 
-      - name: Commit and push reviewed site changes
+      - name: Commit and push reviewed changes
         id: push
         shell: bash
         env:
           COMMIT_MSG: ${{ inputs.summary }}
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
+          PREVIEW_BRANCH: ${{ inputs.preview_branch }}
         run: |
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "${COMMIT_MSG:-Publish reviewed site patch}"
+            commit -m "${COMMIT_MSG:-Publish reviewed patch}"
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]] && git diff --name-only HEAD^ HEAD | grep -qx 'commander-worker/wrangler.jsonc'; then
+            node .github/scripts/project-policy.mjs check-wrangler HEAD^ HEAD
+          fi
           git push origin HEAD:refs/heads/main
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' && -n "$PREVIEW_BRANCH" ]]; then
+            git push origin --delete "$PREVIEW_BRANCH" || echo "Preview branch $PREVIEW_BRANCH already cleaned up."
+          fi
           printf 'commit_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Worker after a merged project code push
+        if: inputs.scope == 'project_add_modify_v1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --name-only HEAD^ HEAD -- commander-worker | grep -q .; then
+            commit_sha="$(git rev-parse HEAD)"
+            previous_run="$(gh run list --workflow deploy-commander.yml --branch main --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
+            gh workflow run deploy-commander.yml --ref main
+            deploy_run=''
+            for attempt in {1..30}; do
+              runs="$(gh run list --workflow deploy-commander.yml --branch main --limit 10 --json databaseId,event,headSha)"
+              candidate="$(node -e 'const rows=JSON.parse(process.argv[1]); const sha=process.argv[2]; const row=rows.find(x=>x.event==="workflow_dispatch"&&x.headSha===sha); if(row) process.stdout.write(String(row.databaseId));' "$runs" "$commit_sha")"
+              if [[ -n "$candidate" && "$candidate" != "$previous_run" ]]; then
+                deploy_run="$candidate"
+                break
+              fi
+              sleep 2
+            done
+            if [[ -z "$deploy_run" ]]; then
+              echo 'Worker deployment run was not created.' >&2
+              exit 1
+            fi
+            gh run watch "$deploy_run" --interval 5 --exit-status
+          fi
 
       - name: Report the approved patch result to the Worker
         continue-on-error: true

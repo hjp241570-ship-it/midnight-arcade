@@ -46,15 +46,17 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
   client ??= artifactClient(env);
   api ??= (endpoint, options) => githubJson(env, endpoint, options);
   const parentId = env.GITHUB_RUN_ID, attempt = env.GITHUB_RUN_ATTEMPT;
+  const baseBranch = env.PROJECT_BASE_BRANCH || "main";
   if (!/^[1-9]\d*$/.test(parentId ?? "") || !/^[1-3]$/.test(attempt ?? "") ||
-      !/^[a-f0-9]{40}$/.test(env.PROJECT_BASE_COMMIT ?? "")) throw new Error("Invalid project test identity.");
+      !/^[a-f0-9]{40}$/.test(env.PROJECT_BASE_COMMIT ?? "") ||
+      !/^(?:main|preview\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(baseBranch)) throw new Error("Invalid project test identity.");
   const [owner, repository] = env.GITHUB_REPOSITORY.split("/");
   return async ({ projectDir, acceptanceContract, repairCount, repair }) => {
     let checks = 0;
     for (;;) {
       const round = checks++;
       if (round > 2) throw new Error("Project validation exceeded its three-check limit.");
-      const main = await api("/git/ref/heads/main");
+      const main = await api("/git/ref/heads/" + baseBranch);
       if (main.object?.sha !== env.PROJECT_BASE_COMMIT) throw new Error("main changed; refusing paid repairs against an obsolete source revision.");
       const dir = path.join(env.RUNNER_TEMP, "project-validation-" + round);
       fs.mkdirSync(dir, { recursive: true });
@@ -72,7 +74,7 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
       const title = "Project validation " + parentId + "/" + attempt + "/" + round;
       await api("/actions/workflows/test-project.yml/dispatches", { method: "POST", body: { ref: "main", inputs: {
         source_run_id: parentId, source_attempt: attempt, round: String(round), artifact_id: String(artifact.id),
-        base_commit: env.PROJECT_BASE_COMMIT,
+        base_commit: env.PROJECT_BASE_COMMIT, ...(baseBranch !== "main" ? { base_branch: baseBranch } : {}),
       } } });
       let run;
       for (let poll = 0; poll < maxPolls; poll++) {

@@ -34,19 +34,24 @@ async function claimWorkerAuthorization(env, endpoint, metadata, fetchImpl) {
 
 export async function verifyTaskAuthorization(env, fetchImpl = fetch) {
   const { TASK_RESULT_SECRET, TASK_ID, AUTOMATION_ID, AUTO_GRANT, PROJECT_GRANT, PROMPT, MODEL_ID,
-    TASK_SCOPE, GITHUB_RUN_ATTEMPT } = env;
+    TASK_SCOPE, GITHUB_RUN_ATTEMPT, PREVIEW_BRANCH } = env;
+  const previewBranch = typeof PREVIEW_BRANCH === "string" ? PREVIEW_BRANCH.trim() : "";
   if (!["site_v1", "project_add_modify_v1"].includes(TASK_SCOPE)) throw new Error("Unsupported task scope");
 
   if (PROJECT_GRANT) {
     if (TASK_SCOPE !== "project_add_modify_v1" || AUTOMATION_ID || AUTO_GRANT || !TASK_RESULT_SECRET ||
-        !taskIdPattern.test(TASK_ID ?? "") || !PROMPT || !MODEL_ID || !/^[1-3]$/.test(GITHUB_RUN_ATTEMPT ?? "")) {
+        !taskIdPattern.test(TASK_ID ?? "") || !PROMPT || !MODEL_ID || !/^[1-3]$/.test(GITHUB_RUN_ATTEMPT ?? "") ||
+        (previewBranch && !/^preview\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(previewBranch))) {
       throw new Error("Incomplete project confirmation authorization");
     }
-    const payload = "project-confirmation-v1\n" +
-      JSON.stringify([TASK_ID, MODEL_ID, PROMPT, "project_add_modify_v1"]);
+    const payload = previewBranch
+      ? "project-confirmation-v2\n" + JSON.stringify([TASK_ID, MODEL_ID, PROMPT, "project_add_modify_v1", previewBranch])
+      : "project-confirmation-v1\n" + JSON.stringify([TASK_ID, MODEL_ID, PROMPT, "project_add_modify_v1"]);
     if (!signed(TASK_RESULT_SECRET, payload, PROJECT_GRANT)) throw new Error("Project confirmation signature is invalid");
     return claimWorkerAuthorization(env, "/callbacks/project-authorize", { task_id: TASK_ID }, fetchImpl);
   }
+
+  if (previewBranch) throw new Error("Preview branch refinement requires a project confirmation grant");
 
   if (!AUTOMATION_ID && !AUTO_GRANT) {
     if (TASK_SCOPE === "project_add_modify_v1") throw new Error("Project scope requires a Telegram confirmation");

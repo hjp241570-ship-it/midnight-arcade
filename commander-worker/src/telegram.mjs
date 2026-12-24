@@ -38,13 +38,13 @@ export function sendTelegram(env, chatId, text, proposalId, proposalTool = "site
   });
 }
 
-export function sendTelegramReview(env, chatId, text, reviewId) {
+export function sendTelegramReview(env, chatId, text, reviewId, { isProjectPreview = false } = {}) {
   return callTelegram(env, "sendMessage", {
     chat_id: chatId,
     text,
     reply_markup: { inline_keyboard: [[
-      { text: "✅ 确认发布此补丁", callback_data: "review_confirm:" + reviewId },
-      { text: "❌ 取消发布", callback_data: "review_cancel:" + reviewId },
+      { text: isProjectPreview ? "✅ 合并上线" : "✅ 确认发布此补丁", callback_data: "review_confirm:" + reviewId },
+      { text: isProjectPreview ? "🗑️ 放弃预览" : "❌ 取消发布", callback_data: "review_cancel:" + reviewId },
     ]] },
     link_preview_options: { is_disabled: true },
   });

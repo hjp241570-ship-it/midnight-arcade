@@ -32,7 +32,7 @@ function identifier(value) {
 function label(value) {
   const known = ["active", "paused", "failed", "completed", "cancelled", "unknown", "once", "daily", "weekly",
     "site_edit", "project_edit", "url_health_check", "queued", "checking", "dispatched", "running", "sent", "sending", "scheduled",
-    "expired", "delivery_unknown", "pending", "dispatching", "publishing", "published", "success", "failure", "timed_out",
+    "expired", "superseded", "delivery_unknown", "pending", "dispatching", "publishing", "published", "success", "failure", "timed_out",
     "action_required", "neutral", "skipped", "startup_failure", "dispatch_failed", "uncertain", "claimed", "retry",
     "standard", "preview", "waiting_comfy", "loading", "encoding", "generating", "sampling", "decoding", "saving", "uploading"];
   return known.includes(value) ? value : "unknown";
@@ -151,10 +151,25 @@ export function buildModelContext(store, chatId, modelId) {
   const imageCounts = first("SELECT COUNT(*) AS total,SUM(CASE WHEN state IN ('queued','claimed','sending','retry') " +
     "THEN 1 ELSE 0 END) AS active FROM image_tasks WHERE chat_id=?", chatId);
 
+  const activePreviewRow = typeof store.activeProjectPreview === "function" ? store.activeProjectPreview(chatId) : null;
+  let activePreview = null;
+  if (activePreviewRow?.preview_branch) {
+    let previewFiles = [];
+    try { previewFiles = JSON.parse(activePreviewRow.files).slice(0, 12).map((f) => readText(f, 120)).filter(Boolean); } catch {}
+    activePreview = {
+      taskId: identifier(activePreviewRow.task_id),
+      branch: readText(activePreviewRow.preview_branch, 80),
+      round: count(activePreviewRow.preview_round) || 1,
+      summary: readText(activePreviewRow.summary, 160),
+      files: previewFiles,
+    };
+  }
+
   return {
     capturedAt: new Date(Date.now()).toISOString(), timeZone: "Asia/Shanghai",
     selectedModel: { id: selectedId, label: readText(chatModelLabel(env, selectedId), 80) },
     siteUrl: publicSite(env.SITE_URL),
+    activePreview,
     configured: { siteEdit, siteAutomation: siteEdit && configured(env.TASK_RESULT_SECRET),
       projectEdit: siteEdit && configured(env.TASK_RESULT_SECRET),
       projectAutomation: siteEdit && configured(env.TASK_RESULT_SECRET),

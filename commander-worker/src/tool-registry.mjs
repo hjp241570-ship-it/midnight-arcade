@@ -226,7 +226,10 @@ const registry = new Map([
       const verbatimNote = typeof proposal.fullPrompt === "string" && proposal.fullPrompt.length > proposal.input.prompt.length
         ? "\n\n（已完整绑定你本轮发送的 " + proposal.fullPrompt.length + " 字原始详细规范，确认后无损直达执行器）"
         : "";
-      return "完整项目权限（新增/修改，不删除）：\n" + proposal.input.prompt + verbatimNote +
+      const header = typeof proposal.previewBranch === "string" && proposal.previewBranch
+        ? "完整项目权限（基于预览分支 " + proposal.previewBranch + " 叠加第 " + (proposal.previewRound ?? 2) + " 轮修改，不删除）：\n"
+        : "完整项目权限（新增/修改，不删除）：\n";
+      return header + proposal.input.prompt + verbatimNote +
         "\n\n确认后执行。可新增或修改仓库文本源码、测试、文档与普通配置（含 Worker 与 Wrangler）；禁止删除文件、访问密钥/环境文件/凭据及生成物，.github/ 和根 AGENTS.md 保持只读。";
     },
     execute({ store, sql, update, proposal, confirmedReply }) {
@@ -239,9 +242,20 @@ const registry = new Map([
         proposal.fullPrompt.trim().length > 0 && proposal.fullPrompt.trim().length <= 12_000
         ? proposal.fullPrompt.trim()
         : proposal.input.prompt;
-      if (!store.enqueueTask(update.updateId, update.chatId, executionPrompt, modelId, "project_add_modify_v1")) return {};
+      const activePreview = typeof store.activeProjectPreview === "function" ? store.activeProjectPreview(update.chatId) : null;
+      const targetPreviewBranch = activePreview?.preview_branch ?? null;
+      const enqueued = store.enqueueTask(update.updateId, update.chatId, executionPrompt, modelId, "project_add_modify_v1", targetPreviewBranch);
+      if (!enqueued) return {};
       consumeProposal(sql, update.chatId);
-      return { reply: confirmedReply, removeMessageId: proposal.messageId, announce: update.kind === "callback" };
+      const removeMessageIds = [proposal.messageId, enqueued.supersededMessageId].filter((id) => Number.isSafeInteger(id) && id > 0);
+      return {
+        reply: targetPreviewBranch
+          ? "已开始在预览分支 " + targetPreviewBranch + " 上执行新一轮修改，完成后会发送更新后的预览卡片。"
+          : confirmedReply,
+        removeMessageId: proposal.messageId,
+        ...(removeMessageIds.length > 1 ? { removeMessageIds } : {}),
+        announce: update.kind === "callback",
+      };
     },
   })],
   ["reminder_create", Object.freeze({
