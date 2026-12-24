@@ -6,7 +6,7 @@ on:
       case_id:
         type: choice
         required: true
-        options: [post, sokoban]
+        options: [packing, signals, post, sokoban]
       frozen_sha:
         type: string
         required: true
@@ -55,6 +55,7 @@ jobs:
         env:
           AUTONOMOUS_CASE: ${{ inputs.case_id }}
           AUTONOMOUS_MODEL: ${{ inputs.model_id }}
+          PROJECT_REQUIREMENTS_AUDIT: 'true'
           FROZEN_SHA: ${{ inputs.frozen_sha }}
           ARCABOX_API_KEY: ${{ secrets.ARCABOX_API_KEY }}
           PROJECT_TEST_TOKEN: ${{ github.token }}

@@ -3245,3 +3245,163 @@ test("project recovery binds the next failed attempt to the same run and never g
   await completed.completed("success");
   assert.equal((await completed.authorizeProject({ attempt: 2 })).status, 409);
 });
+
+test("project recovery authorizes attempt 2 via signed failure report or GitHub attempt API when webhook is delayed", async (t) => {
+  // Path A: report-model-failure callback arrived before workflow_run webhook.
+  const f1 = fixture(t);
+  f1.store.enqueueTask(22_001, chatId, "新增游戏模块", "deepseek", "project_add_modify_v1");
+  await f1.store.schedule();
+  await f1.tick();
+  assert.equal((await f1.authorizeProject()).status, 200);
+  const failurePayload = {
+    task_id: f1.task().task_id, run_id: runId, run_attempt: 1,
+    changed: false, commit_sha: null, summary: "模型调用失败：模型网关暂时不可用（upstream_error；已重试 1 次）。",
+  };
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = createHmac("sha256", "fixture-result-signature").update(ts + ".").update(JSON.stringify(failurePayload)).digest("hex");
+  const reportRes = await worker.fetch(new Request("https://commander.example/callbacks/task-result", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Task-Timestamp": ts, "X-Task-Signature": "sha256=" + sig },
+    body: JSON.stringify(failurePayload),
+  }), f1.store.env, { waitUntil() {} });
+  assert.equal(reportRes.status, 200);
+  assert.equal((await f1.authorizeProject({ attempt: 2 })).status, 200);
+  assert.equal(f1.task().project_authorization_claimed, 2);
+
+  // Path B: Neither callback nor webhook arrived (e.g. job timeout), fallback queries GitHub attempt 1 API.
+  const f2 = fixture(t, {
+    health: (url) => {
+      if (url.hostname === "api.github.com" && url.pathname.endsWith("/actions/runs/" + runId + "/attempts/1")) {
+        return Response.json({ id: runId, run_attempt: 1, status: "completed", conclusion: "timed_out" });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  f2.store.enqueueTask(22_002, chatId, "新增大型项目模块", "deepseek", "project_add_modify_v1");
+  await f2.store.schedule();
+  await f2.tick();
+  assert.equal((await f2.authorizeProject()).status, 200);
+  assert.equal((await f2.authorizeProject({ attempt: 2 })).status, 200);
+  assert.equal(f2.task().project_authorization_claimed, 2);
+});
+
+test("GitHub dispatch recovers from transient 429/503 without double-running and notifies when immediate reconcile exhausts", async (t) => {
+  let dispatchCalls = 0;
+  const fRetry = fixture(t, {
+    dispatch: () => {
+      dispatchCalls++;
+      if (dispatchCalls === 1) return new Response(null, { status: 429, headers: { "Retry-After": "5" } });
+      if (dispatchCalls === 2) return new Response(null, { status: 503 });
+      return Response.json({ workflow_run_id: runId });
+    },
+    runs: () => Response.json({ workflow_runs: [] }),
+  });
+  await fRetry.seedTask(22_101);
+  await fRetry.tick(); // 429 -> re-queued with prompt preserved
+  assert.equal(fRetry.task().dispatch_state, "queued");
+  assert.equal(fRetry.task().dispatch_retries, 1);
+  await fRetry.tick(); // 503 -> checking with prompt retained for 1 reconciled retry
+  assert.equal(fRetry.task().dispatch_state, "checking");
+  await fRetry.tick(); // reconcile confirms 0 runs on GitHub -> re-queued
+  assert.equal(fRetry.task().dispatch_state, "queued");
+  await fRetry.tick(); // 200 -> bound!
+  assert.equal(fRetry.task().dispatch_state, "dispatched");
+  assert.equal(fRetry.task().run_id, runId);
+  assert.equal(fRetry.task().prompt, null);
+
+  // Ambiguous timeout where GitHub never shows a run must notify the user on immediate tasks too.
+  const fUnknown = fixture(t, {
+    dispatch: () => { throw new Error("network dropped"); },
+    runs: () => Response.json({ workflow_runs: [] }),
+  });
+  await fUnknown.seedTask(22_102);
+  await fUnknown.tick(); // initial dispatch throws -> checking
+  for (let i = 0; i < 5; i++) await fUnknown.tick(); // 5 reconcile lookups
+  assert.equal(fUnknown.task().dispatch_state, "unknown");
+  await fUnknown.tick(); // sends notification
+  assert.ok(fUnknown.messages.some((m) => m.text.includes("派发结果超时无法核实")));
+});
+
+test("fenced JSON replies, deceptive invalid-proposal warnings, and anti-compression verbatim spec rescue work end-to-end", async (t) => {
+  const detailedSpec = [
+    "【目标与路径】新增网页小游戏 `games/crystal-forge.html`，样式 `css/crystal-forge.css`，纯规则核心 `js/crystal-forge-core.mjs`，控制器 `js/crystal-forge.js`，测试 `tests/crystal-forge.test.mjs`。",
+    "【精确状态与公式】初始温度 temp=2，能量 energy=5，共 8 回合，总分 score=0。锻打要求 energy>=2，先令 score += temp * 3，再令 energy -= 2，最后 temp = Math.max(1, temp - 1)。演算基准：(4,6,0,1) -> (3,4,12,2) -> (2,2,21,3)。",
+    "【交互与边界】包含开始、暂停/继续、重开；支持 F/H 快捷键（输入框聚焦时不拦截）与 390px 触屏大按钮。",
+  ].join("\n");
+
+  let callNum = 0;
+  const f = fixture(t, {
+    model: () => {
+      callNum++;
+      if (callNum === 1) {
+        // Model returns fenced JSON and lazily compresses the user's 260+ char spec into 24 chars!
+        const lazy = {
+          reply: "我整理了锻造小游戏提案，确认后开始执行。",
+          proposal: { tool: "project_edit", summary: "新增水晶锻造游戏", input: { prompt: "新增水晶锻造网页小游戏并接入首页。" } },
+        };
+        return modelContent("```json\n" + JSON.stringify(lazy) + "\n```");
+      }
+      // Second turn: model returns an invalid proposal (empty prompt) while claiming a button exists.
+      return modelContent(JSON.stringify({
+        reply: "提案已准备好，请点击下方确认按钮立即推送！",
+        proposal: { tool: "project_edit", summary: "坏提案", input: { prompt: "" } },
+      }));
+    },
+  });
+  t.mock.method(console, "warn", () => {});
+
+  await f.sendText(detailedSpec, 22_201);
+  await f.tick();
+  await f.tick();
+  const savedDraft = JSON.parse(f.chat().proposal);
+  assert.equal(savedDraft.toolId, "project_edit");
+  assert.ok(savedDraft.input.prompt.includes("演算基准：(4,6,0,1) -> (3,4,12,2) -> (2,2,21,3)"),
+    "lazy LLM summary must automatically retain the user's verbatim rigorous specification");
+  await f.callback("confirm", savedDraft, 22_202);
+  await f.finishEffects();
+  assert.ok(f.task().prompt.includes("games/crystal-forge.html"));
+  assert.ok(f.task().prompt.includes("score += temp * 3"));
+
+  await f.sendText("再来一个无效测试", 22_203);
+  // The confirmed task's dispatch alarms interleave with chat processing; tick until the reply is delivered.
+  const warned = () => f.messages.find((m) => /未附上确认按钮/.test(m.text ?? ""));
+  for (let i = 0; i < 12 && !warned() && f.hasAlarm(); i++) await f.tick();
+  assert.ok(warned(), "invalid proposal with a button claim must carry an explicit no-button notice");
+  assert.equal(warned().reply_markup, undefined);
+});
+
+test("long >3000-char verbatim specification survives a turn-2 text confirmation re-proposal without truncation", async (t) => {
+  const longSpec = "【目标与路径】新增 `tools/ledger.html` 与 `js/ledger-core.mjs`。\n" +
+    Array.from({ length: 120 }, (_, i) => `规则条款 ${i + 1}：录入金额必须按分存储并保持收支流水平衡。`).join("\n") +
+    "\n【黄金样例】收 100、支 35 => 结余 65（TAIL_MARKER_99）。";
+  assert.ok(longSpec.length > 3100);
+
+  let turn = 0;
+  const f = fixture(t, {
+    model: () => {
+      turn++;
+      // Both turn 1 and turn 2 ("确认") return the same <=3000-char summary prompt in proposal.input.prompt.
+      return modelContent(JSON.stringify({
+        reply: turn === 1 ? "已整理超长规范提案，请确认。" : "请点击下方新确认按钮开始执行。",
+        proposal: { tool: "project_edit", summary: "新增记账工具", input: { prompt: "新增 tools/ledger.html 与 js/ledger-core.mjs 记账工具。" } },
+      }));
+    },
+  });
+
+  await f.sendText(longSpec, 22_301);
+  await f.tick();
+  await f.tick();
+  const firstDraft = JSON.parse(f.chat().proposal);
+  assert.ok(firstDraft.fullPrompt?.includes("TAIL_MARKER_99"));
+
+  // User types plain text "确认" instead of clicking the first button; model re-issues the proposal.
+  await f.sendText("确认", 22_302);
+  await f.tick();
+  await f.tick();
+  const secondDraft = JSON.parse(f.chat().proposal);
+  assert.ok(secondDraft.fullPrompt?.includes("TAIL_MARKER_99"), "re-issued confirmation proposal must retain fullPrompt");
+
+  await f.callback("confirm", secondDraft, 22_303);
+  await f.finishEffects();
+  assert.ok(f.task().prompt.includes("TAIL_MARKER_99"));
+});

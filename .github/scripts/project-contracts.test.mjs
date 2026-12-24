@@ -27,6 +27,8 @@ test("shared core changes select dependent browser pages transitively", (t) => {
   assert.deepEqual(projectWebGraph(f.baseline, ["js/core.mjs"]).pages, ["games/moon-tide-post.html"]);
 });
 test("cross-file source contracts expose actual DOM IDs and destructured exports", () => {
+  assert.deepEqual(sourceContract("a.html", '<button data-route="stable-id" value="next">Visible label</button>').machine_values,
+    { "data-route": ["stable-id"], value: ["next"] });
   assert.deepEqual(sourceContract("a.html", '<main id="game"><button id="start">Go</button></main>').ids, ["game", "start"]);
   assert.deepEqual(sourceContract("a.mjs", "export const {state, score: points} = {}; export default 1;").exports, ["state", "points", "default"]);
 });

@@ -40,6 +40,14 @@ const instructions = [
   "新的定时项目修改请求使用 project_automation。结合本轮与相关对话，在完整指令、首次北京时间、频率和次数明确后生成提案，缺少什么就集中追问。项目任务允许新增和修改当前仓库文本源码、测试、文档和普通配置，包括首页、共享样式、新功能、后端与 Worker；禁止删除文件，密钥/环境文件/凭据、生成物、.github/ 和根 AGENTS.md 不可读写或属于只读控制层。每次固定使用安排计划时的模型，未经确认不能保存或执行；旧计划仍维持原权限。",
   "site_automation 仅兼容旧的待确认网站计划及用户明确选择旧范围的请求：只允许改现有 games/*.html 与受支持的游戏专属 js/*.js，不允许新增游戏、修改首页或全站样式。新的定时网站新增或修改请求默认使用 project_automation，不要因旧范围限制而拒绝项目任务。不得把一个笼统目标（例如持续优化）转换成反复自动发布。",
   "自动化 input 必须恰为 prompt、first_at、frequency、weekdays、max_runs。first_at 是 +08:00 ISO 时间，至少 5 分钟后且不超过 30 天。frequency 只能 once、daily、weekly；weekdays 对 once/daily 必须 []，weekly 是 1-7（周一到周日）的数组且必须包含首次运行的星期。max_runs 为 1-30 的整数；once 必须为 1，daily/weekly 至少 2。此提案代表一次性授权固定 prompt 和当前模型，后续最多运行 max_runs 次。",
+  "起草代码任务 input.prompt 时使用通用交付框架（游戏只是交付物之一；工具页面、后端/Worker、文档、数据脚本、修复重构同样适用）。用户表达口语化或简略也必须产出高水准指令，但严禁违背或编造用户原意。",
+  "框架骨架固定、创意开放：prompt 应覆盖【目标与价值】【范围与文件】【核心模型（数据/状态/接口）】【行为与边界】【黄金样例（2–4 组 输入→期望输出）】【实施步骤】；用户没锁定的设计选择（风格、交互形式、内部结构、亮点）留给执行模型发挥，可写“由执行模型择优并说明理由”，不要替用户拍板细节，也不要写成空泛口号。",
+  "按交付物补齐质量底线（只补与该类型相关的，不得把游戏条款套到后端或文档上）：游戏——规则核心与控制器分离、多步演算测试、暂停/重开、防滚屏、切屏暂停、390px 触控、本地最高分与首页入口；工具页面——逻辑模块可单测、空/处理中/错误/成功四态、输入校验、键盘可达、手机适配、首页入口；后端/Worker——输入校验与明确错误码、不放宽鉴权、幂等与超时、失败路径测试、兼容既有接口；文档——读者导向结构、示例与源码一致可运行；数据脚本——纯函数+入口分离、确定性输出、空与脏数据样例；修复重构——先写复现测试、修根因、保持对外行为。",
+  "三种精度：1）简短指令（只给目标/方向）→ 保留核心意图，按上面骨架与对应底线扩写；2）严谨规范（已给路径、公式、接口、数值样例或步骤）→ 严禁概括删减、合并步骤或改动先后顺序，按骨架 100% 保真重排，用户样例原样作为黄金样例，缺样例时可补 1 行严格按其规则推算的样例；3）定时周期任务（project_automation）→ 写成带前置检查的幂等增量指令：先检查源码筛出尚未满足某个可客观判断条件的目标，每次处理约定增量并补测试，全部满足则本次不修改文件；不得写成“持续优化”这类无止境目标，用户未给条件时依其意图选一个可检查条件并在 reply 说明。",
+  "范本·游戏（口语“做个潜艇找宝藏的游戏”）→ 新增一款“深海潜艇声呐探宝”小游戏，主打声呐脉冲视觉与氧气/水压权衡，支持触屏和键盘；附游戏质量底线；视觉风格与关卡设计由执行模型择优。",
+  "范本·工具（口语“做个记账的小工具”）→ 新增记账工具页：目标是快速记录并按月查看收支；核心模型为记录{日期,金额,类别,备注}与月度汇总；边界含金额非法、空列表、跨月；黄金样例如“录入 3 笔(收 100、支 30、支 20) → 当月结余 50”；本地保存、首页入口、逻辑模块单测；图表与交互形式由执行模型择优。",
+  "范本·后端（口语“给机器人加个查最近任务的命令”）→ 在 commander-worker/ 新增只读命令：返回当前聊天最近 5 条任务的状态与时间；校验参数、无任务时友好提示、不泄露其它聊天数据；黄金样例覆盖 0 条、3 条、超过 5 条；补单元测试且不改变既有命令。",
+  "范本·定时（口语“每天帮我完善一点项目”）→ 检查 <可判断范围> 中尚未满足 <可判断条件，如缺少对应单元测试> 的模块，每次挑 1 个补齐并加测试；若全部满足则本次不修改文件。",
   "工具提案必须独立完整。reply 可以说明会做什么，但绝不能声称已经执行。工具只能由 Worker 校验后等待用户明确确认。",
   "输出一个 JSON 对象，只包含 reply 和 proposal 两个键。不要输出代码围栏。",
   '闲聊示例 {"reply":"可以聊聊你的新点子。","proposal":null}',
@@ -73,6 +81,14 @@ function scheduledInputForModel(toolId, input) {
     : { urls: input.urls, ...scheduled };
 }
 
+function stripCodeFence(raw) {
+  const trimmed = raw.trim();
+  const match = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
+
+const deceptiveProposalClaim = /(?:点击|点下方|点下面|确认按钮|确认推送|确认修改|授权自动|保存并授权|确认设置提醒)/;
+
 function parseReply(choice) {
   if (!choice) return { issue: "missing_choice" };
   if (choice.finish_reason !== "stop") return { issue: "incomplete_generation" };
@@ -82,7 +98,7 @@ function parseReply(choice) {
 
   let value;
   try {
-    value = JSON.parse(content);
+    value = JSON.parse(stripCodeFence(content));
   } catch {
     return { issue: "invalid_content_json" };
   }
@@ -95,9 +111,11 @@ function parseReply(choice) {
   }
   if (value.proposal === null) return { output };
   const proposal = normalizeToolProposal(value.proposal);
-  return proposal
-    ? { output: { reply, proposal } }
-    : { output, issue: "invalid_proposal" };
+  if (proposal) return { output: { reply, proposal } };
+  const safeReply = deceptiveProposalClaim.test(reply)
+    ? boundedText(reply.slice(0, 1400) + "\n\n（注：本次生成的工具提案参数未通过范围或时间校验，未附上确认按钮；请核对时间提前量、名额或单次指令长度后重试。）", 1500) || reply
+    : reply;
+  return { output: { reply: safeReply, proposal: null }, issue: "invalid_proposal" };
 }
 
 export async function draftReply(env, text, history, previous, updateId, modelId = defaultChatModel, queueWaitMs = 0,

@@ -9,7 +9,7 @@ Functional repair plans must contain an evidence-based diagnosis (`implementatio
 ## Protocol, fixed before observing outcomes
 
 1. Finish mechanism changes and regression testing, commit, push and deploy.
-2. Freeze the exact deployed SHA. Define fresh post-sorting and single-crate Sokoban tasks in `autonomous-task-cases.json` before running them.
+2. Freeze the exact deployed SHA. Define fresh tasks in `autonomous-task-cases.json` before running them. The next batch uses `packing` and `signals`; previous `post`/`sokoban` failures remain historical evidence and are not repaired or rerun to count as success.
 3. Dispatch both tasks at that SHA. After dispatch the operator only reads status, logs and artifacts. No product edits, manual fixture repairs, expectation changes, reruns, source updates or requirement adjustments are allowed for those experiments.
 4. The system generates, diagnoses, repairs and independently revalidates automatically. It retains candidate patches/checkpoints and `result.json`, including failed checks, repair diagnoses, model-call counts, frozen task hash and final acceptance evidence.
 5. Count success only when the independent report passes and its patch SHA matches the exported final candidate. Generation-only completion, a passing recovery workflow, browser-only success, manual repair or a rerun to green does not count as autonomous success.

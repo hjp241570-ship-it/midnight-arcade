@@ -5,13 +5,13 @@ import { createHash } from "node:crypto";
 export const hardProjectBudget = Object.freeze({ calls: 48, promptTokens: 5_000_000, completionTokens: 800_000 });
 export const planningBudget = Object.freeze({ calls: 2, promptTokens: 300_000, completionTokens: 16_384 });
 
-export function plannedBudget(count) {
+export function plannedBudget(count, audited = false) {
   if (!Number.isSafeInteger(count) || count < 1 || count > 23) throw new Error("Invalid checkpoint plan length.");
   return {
-    calls: Math.min(hardProjectBudget.calls, 2 * (count + 1) + 8),
-    promptTokens: Math.min(hardProjectBudget.promptTokens, planningBudget.promptTokens + 200_000 * count + 800_000),
+    calls: Math.min(hardProjectBudget.calls, 2 * (count + 1) + 8 + (audited ? 6 : 0)),
+    promptTokens: Math.min(hardProjectBudget.promptTokens, planningBudget.promptTokens + 200_000 * count + 800_000 + (audited ? 700_000 : 0)),
     completionTokens: Math.min(hardProjectBudget.completionTokens,
-      Math.ceil(((4096 + count * 16_384) * 2 + 81_920) / 25_000) * 25_000),
+      Math.ceil(((4096 + count * 16_384) * 2 + 81_920 + (audited ? 32_768 : 0)) / 25_000) * 25_000),
   };
 }
 

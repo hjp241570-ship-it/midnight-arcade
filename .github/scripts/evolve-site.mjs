@@ -67,6 +67,7 @@ class ModelBudgetExceeded extends Error {
     super("Site model task reached its " + limit + " budget; stopped before another API request.");
     this.name = "ModelBudgetExceeded";
     this.limit = limit;
+    this.modelFailureCode = "site_budget_exceeded";
   }
 }
 
@@ -290,9 +291,17 @@ function siteContext(siteDir, prompt) {
 async function selectBatchTargets(modelConfig, budget, prompt, catalog, paths, siteDir) {
   const manifest = JSON.stringify({ request: prompt, paths, source_files: catalog }, null, 2);
   let userPrompt = manifest;
+  let httpRetried = false;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const { response, data } = await requestPlan(modelConfig, scopePrompt, userPrompt, 2048, budget);
-  if (!response.ok) throw new Error("Selected model could not plan site file batches (HTTP " + response.status + ").");
+    let { response, data } = await requestPlan(modelConfig, scopePrompt, userPrompt, 2048, budget);
+    if (!response.ok) {
+      const delay = !httpRetried && (response.status === 429 || response.status >= 500) ? retryDelay(response) : null;
+      if (delay === null) throw new Error("Selected model could not plan site file batches (HTTP " + response.status + ").");
+      httpRetried = true;
+      await setTimeout(delay);
+      ({ response, data } = await requestPlan(modelConfig, scopePrompt, userPrompt, 2048, budget));
+      if (!response.ok) throw new Error("Selected model could not plan site file batches (HTTP " + response.status + ").");
+    }
     const choice = data?.choices?.[0];
     try {
       if (choice?.finish_reason !== "stop") throw new PlanOutputError("The file scope was incomplete.");
@@ -576,7 +585,7 @@ async function requestPlanAttempt(modelConfig, instructions, prompt, maxTokens, 
       { role: "user", content: prompt },
     ],
     response_format: { type: "json_object" },
-    thinking: { type: "disabled" },
+    ...(endpoint.hostname === "api.deepseek.com" ? { thinking: { type: "disabled" } } : {}),
     max_tokens: maxTokens,
     temperature: 0.25,
   };
@@ -720,8 +729,44 @@ function fileTarget(siteDir, relativePath) {
   return { rel, target, exists: Boolean(stat) };
 }
 
+function findNormalizedLineSpan(original, before) {
+  const splitLines = (text) => {
+    const rows = [];
+    let cursor = 0;
+    while (cursor <= text.length) {
+      const next = text.indexOf("\n", cursor);
+      if (next < 0) {
+        rows.push({ start: cursor, end: text.length, norm: text.slice(cursor).replace(/\r$/, "").replace(/[ \t]+$/, "") });
+        break;
+      }
+      rows.push({ start: cursor, end: next + 1, norm: text.slice(cursor, next).replace(/\r$/, "").replace(/[ \t]+$/, "") });
+      cursor = next + 1;
+    }
+    return rows;
+  };
+  const origRows = splitLines(original);
+  const needleRows = splitLines(before);
+  if (!needleRows.length || (needleRows.length === 1 && !needleRows[0].norm)) return { count: 0 };
+  const spans = [];
+  for (let i = 0; i + needleRows.length <= origRows.length; i++) {
+    let ok = true;
+    for (let j = 0; j < needleRows.length; j++) {
+      if (origRows[i + j].norm !== needleRows[j].norm) { ok = false; break; }
+    }
+    if (ok) {
+      const lastRow = origRows[i + needleRows.length - 1];
+      const endsWithNewline = before.endsWith("\n");
+      const rawSlice = original.slice(lastRow.start, lastRow.end);
+      const lineBodyEnd = lastRow.start + rawSlice.replace(/\r?\n$/, "").length;
+      spans.push({ start: origRows[i].start, end: endsWithNewline ? lastRow.end : lineBodyEnd });
+    }
+  }
+  return { count: spans.length, span: spans[0] ?? null };
+}
+
 function replaceFragments(original, edits, rel) {
   if (!edits.length) throw new Error("No edit fragments supplied for " + rel + ".");
+  const usesCrlf = original.includes("\r\n");
   const matched = [];
   const issues = new Map();
   for (const [index, edit] of edits.entries()) {
@@ -731,7 +776,13 @@ function replaceFragments(original, edits, rel) {
     }
     const start = original.indexOf(edit.before);
     if (start < 0) {
-      issues.set(index, "anchor_missing");
+      const fallback = findNormalizedLineSpan(original, edit.before);
+      if (fallback.count === 1) {
+        const adaptedAfter = usesCrlf && !edit.after.includes("\r\n") ? edit.after.replace(/\n/g, "\r\n") : edit.after;
+        matched.push({ index, start: fallback.span.start, end: fallback.span.end, after: adaptedAfter });
+      } else {
+        issues.set(index, fallback.count > 1 ? "anchor_multiple_matches" : "anchor_missing");
+      }
     } else if (original.indexOf(edit.before, start + 1) >= 0) {
       issues.set(index, "anchor_multiple_matches");
     } else {
@@ -808,10 +859,19 @@ async function repairFragments(modelConfig, budget, prompt, plan, failures) {
   }
   let repair;
   let repairHint = "";
+  let httpRetried = false;
   for (let formatAttempt = 1; formatAttempt <= 2; formatAttempt++) {
-    const { response, data } = await requestPlan(modelConfig, repairPrompt,
+    let { response, data } = await requestPlan(modelConfig, repairPrompt,
       repairInput + repairHint, repairOutputLimit, budget);
-    if (!response.ok) throw new Error("Selected model fragment repair returned HTTP " + response.status + ".");
+    if (!response.ok) {
+      const delay = !httpRetried && (response.status === 429 || response.status >= 500) ? retryDelay(response) : null;
+      if (delay === null) throw new Error("Selected model fragment repair returned HTTP " + response.status + ".");
+      httpRetried = true;
+      await setTimeout(delay);
+      ({ response, data } = await requestPlan(modelConfig, repairPrompt,
+        repairInput + repairHint, repairOutputLimit, budget));
+      if (!response.ok) throw new Error("Selected model fragment repair returned HTTP " + response.status + ".");
+    }
     const choice = data?.choices?.[0];
     if (choice?.finish_reason === "length") {
       throw new Error("Fragment repair exceeded " + repairOutputLimit + " output tokens. Split the request into smaller changes.");
@@ -934,7 +994,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     console.error("Website change failed:", error.message);
     if (process.env.GITHUB_OUTPUT && error.modelFailureCode) {
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, "failure_reason=" + error.message + "\n");
+      const safeReason = error.message.startsWith("模型调用失败：")
+        ? error.message
+        : "模型调用失败：网站任务预算或上游请求受限（" + error.modelFailureCode + "）。本次未发布，请检查任务范围或模型服务状态。";
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, "failure_reason=" + safeReason + "\n");
     }
     process.exitCode = 1;
   }

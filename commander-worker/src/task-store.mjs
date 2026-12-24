@@ -101,6 +101,9 @@ export class TaskStore {
     if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some(({ name }) => name === "project_authorization_claimed")) {
       this.sql.exec("ALTER TABLE tasks ADD COLUMN project_authorization_claimed INTEGER NOT NULL DEFAULT 0");
     }
+    if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some(({ name }) => name === "dispatch_retries")) {
+      this.sql.exec("ALTER TABLE tasks ADD COLUMN dispatch_retries INTEGER NOT NULL DEFAULT 0");
+    }
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS runs (" +
       "task_id TEXT NOT NULL REFERENCES tasks(task_id), run_id INTEGER, attempt INTEGER NOT NULL, " +
@@ -734,17 +737,66 @@ export class TaskStore {
     );
     if (!occurrence) return { status: 409, error: "Automation authorization was already used" };
     if (task.scope === "project_add_modify_v1") this.sql.exec(
-      "UPDATE tasks SET project_authorization_claimed=1 WHERE task_id=?", taskId,
+      "UPDATE tasks SET project_authorization_claimed=1,prompt=NULL WHERE task_id=?", taskId,
     );
     if (!task.run_id) {
       const assigned = this.first(
-        "UPDATE tasks SET run_id=?,dispatch_state='dispatched',dispatch_due_at=NULL " +
+        "UPDATE tasks SET run_id=?,prompt=NULL,dispatch_state='dispatched',dispatch_due_at=NULL " +
         "WHERE task_id=? AND automation_id=? AND run_id IS NULL AND dispatch_state IN ('checking','unknown') RETURNING task_id",
         runId, taskId, automationId,
       );
       if (!assigned) return { status: 409, error: "Could not bind automation run" };
     }
     return { ok: true };
+  }
+
+  async authorizeProjectWithFallback(data) {
+    const initial = this.storage.transactionSync(() => this.authorizeProject(data));
+    if (initial.ok || initial.status === 400 || !Number.isSafeInteger(data?.attempt) || data.attempt <= 1) {
+      return initial;
+    }
+    const previousAttempt = data.attempt - 1;
+    const candidate = this.storage.transactionSync(() => {
+      const task = this.first(
+        "SELECT task_id FROM tasks WHERE task_id=? AND run_id=? AND scope='project_add_modify_v1' AND project_authorization_claimed=?",
+        data.taskId, data.runId, previousAttempt,
+      );
+      if (!task) return null;
+      const previous = this.first(
+        "SELECT conclusion, changed, commit_sha, summary FROM runs WHERE task_id=? AND attempt=?",
+        data.taskId, previousAttempt,
+      );
+      if (previous?.conclusion) return null;
+      if (previous && previous.changed === 0 && previous.commit_sha === null &&
+          typeof previous.summary === "string" && previous.summary.startsWith("模型调用失败：")) {
+        this.recordCompletion({ taskId: data.taskId, runId: data.runId, attempt: previousAttempt, conclusion: "failure" });
+        return { resolved: true };
+      }
+      return { resolved: false };
+    });
+    if (!candidate) return initial;
+    if (candidate.resolved) {
+      await this.schedule();
+      return this.storage.transactionSync(() => this.authorizeProject(data));
+    }
+    try {
+      const response = await this.githubRequest("", {}, "/actions/runs/" + data.runId + "/attempts/" + previousAttempt);
+      if (response.status === 200) {
+        const info = await response.json().catch(() => null);
+        if (info?.id === data.runId && info?.run_attempt === previousAttempt &&
+            info?.status === "completed" && ["failure", "timed_out"].includes(info?.conclusion)) {
+          const authorized = this.storage.transactionSync(() => {
+            this.recordCompletion({
+              taskId: data.taskId, runId: data.runId, attempt: previousAttempt, conclusion: info.conclusion,
+            });
+            return this.authorizeProject(data);
+          });
+          await this.schedule();
+          return authorized;
+        }
+      }
+    } catch { /* Keep the conservative 409 result when GitHub status cannot be verified. */ }
+    return initial;
   }
 
   authorizeProject({ taskId, runId, attempt }) {
@@ -764,7 +816,7 @@ export class TaskStore {
     // Claim and bind in one SQL statement: neither an overlapping callback nor
     // a Durable Object restart may execute a confirmation a second time.
     const claimed = this.first(
-      "UPDATE tasks SET project_authorization_claimed=1,run_id=?,dispatch_state='dispatched',dispatch_due_at=NULL " +
+      "UPDATE tasks SET project_authorization_claimed=1,run_id=?,prompt=NULL,dispatch_state='dispatched',dispatch_due_at=NULL " +
       "WHERE task_id=? AND scope='project_add_modify_v1' AND automation_id IS NULL " +
       "AND project_authorization_claimed=0 AND dispatch_state IN ('checking','unknown','dispatched') " +
       "AND (run_id IS NULL OR run_id=?) " +
@@ -829,7 +881,7 @@ export class TaskStore {
         return Response.json(result, { status: result.status ?? 200 });
       }
       case "/project-authorize": {
-        const result = this.storage.transactionSync(() => this.authorizeProject(data));
+        const result = await this.authorizeProjectWithFallback(data);
         return Response.json(result, { status: result.status ?? 200 });
       }
       case "/review-ready": {
@@ -912,7 +964,7 @@ export class TaskStore {
     }
     const candidates = this.sql.exec(
       "SELECT t.task_id FROM tasks t WHERE t.created_at < ? " +
-      "AND t.dispatch_state IN ('dispatched', 'failed') " +
+      "AND t.dispatch_state IN ('dispatched', 'failed', 'unknown') " +
       "AND NOT EXISTS (SELECT 1 FROM site_reviews sr WHERE sr.task_id=t.task_id) " +
       "AND NOT EXISTS (SELECT 1 FROM automation_runs ar WHERE ar.task_id=t.task_id) " +
       "AND EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.task_id) " +
@@ -1010,7 +1062,7 @@ export class TaskStore {
     if (!taskId) return null;
 
     const assigned = this.first(
-      "UPDATE tasks SET run_id = ?, dispatch_state = 'dispatched', dispatch_due_at = NULL " +
+      "UPDATE tasks SET run_id = ?, prompt = NULL, dispatch_state = 'dispatched', dispatch_due_at = NULL " +
       "WHERE task_id = ? AND run_id IS NULL AND dispatch_state IN ('checking', 'unknown') RETURNING task_id",
       runId, taskId,
     );
@@ -1234,6 +1286,8 @@ export class TaskStore {
       await this.schedule();
       return;
     }
+    const savedPrompt = task.prompt;
+    const retries = task.dispatch_retries ?? 0;
     // Persist the ambiguous state before POST. A crash here must lead to a lookup, never another POST.
     this.sql.exec(
       "UPDATE tasks SET dispatch_state = 'checking', prompt = NULL, dispatch_due_at = ? WHERE task_id = ?",
@@ -1244,10 +1298,10 @@ export class TaskStore {
     // Reserve the dispatch before any asynchronous crypto work so a second alarm
     // can only reconcile this task; it can never issue another workflow_dispatch.
     const automationGrant = task.automation_id
-      ? await signAutomationGrant(this.env.TASK_RESULT_SECRET, task.task_id, task.automation_id, modelId, task.prompt, task.scope)
+      ? await signAutomationGrant(this.env.TASK_RESULT_SECRET, task.task_id, task.automation_id, modelId, savedPrompt, task.scope)
       : null;
     const projectGrant = task.scope === "project_add_modify_v1" && !task.automation_id
-      ? await signProjectConfirmation(this.env.TASK_RESULT_SECRET, task.task_id, modelId, task.prompt)
+      ? await signProjectConfirmation(this.env.TASK_RESULT_SECRET, task.task_id, modelId, savedPrompt)
       : null;
     if ((task.automation_id && !automationGrant) ||
         (task.scope === "project_add_modify_v1" && !task.automation_id && !projectGrant)) {
@@ -1272,7 +1326,7 @@ export class TaskStore {
       response = await this.githubRequest("/dispatches", {
         method: "POST",
         body: JSON.stringify({ ref: "main", inputs: {
-          prompt: task.prompt, task_id: task.task_id, model_id: modelId,
+          prompt: savedPrompt, task_id: task.task_id, model_id: modelId,
           ...(task.scope === "project_add_modify_v1" ? { scope: task.scope } : {}),
           ...(projectGrant ? { project_grant: projectGrant } : {}),
           ...(task.automation_id ? { automation_id: task.automation_id, auto_grant: automationGrant } : {}),
@@ -1287,21 +1341,44 @@ export class TaskStore {
       if (Number.isSafeInteger(info?.workflow_run_id) && info.workflow_run_id > 0) {
         this.storage.transactionSync(() => this.bindRun(task.task_id, info.workflow_run_id));
       }
-    } else if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+    } else if (response.status === 429 && retries < 2 && typeof savedPrompt === "string") {
+      const retryHeader = response.headers.get("Retry-After");
+      const parsedDelay = retryHeader && /^\d+$/.test(retryHeader.trim()) ? Number(retryHeader) * 1000 : NaN;
+      const backoffMs = Number.isFinite(parsedDelay) ? Math.min(60_000, Math.max(5_000, parsedDelay)) : 5_000 * (retries + 1);
+      this.storage.transactionSync(() => {
+        this.sql.exec(
+          "UPDATE tasks SET dispatch_state='queued',prompt=?,dispatch_retries=?,dispatch_due_at=? " +
+          "WHERE task_id=? AND dispatch_state='checking' AND run_id IS NULL",
+          savedPrompt, retries + 1, Date.now() + backoffMs, task.task_id,
+        );
+      });
+      await this.schedule();
+    } else if (response.status >= 500 && retries < 3 && typeof savedPrompt === "string") {
+      // 429 and 5xx share one bounded counter (max 3 re-dispatches); every 5xx retry is reconciled first.
+      // Retain prompt for one reconciled retry: reconcile verifies no run was created before re-queueing.
+      this.storage.transactionSync(() => {
+        this.sql.exec(
+          "UPDATE tasks SET prompt=?,dispatch_retries=? WHERE task_id=? AND dispatch_state='checking' AND run_id IS NULL",
+          savedPrompt, retries + 1, task.task_id,
+        );
+      });
+    } else if ((response.status >= 400 && response.status < 500 && response.status !== 408) ||
+        response.status === 429 || (response.status >= 500 && retries >= 3)) {
       this.storage.transactionSync(() => {
         const failed = this.first(
-          "UPDATE tasks SET dispatch_state = 'failed', dispatch_due_at = NULL " +
-          "WHERE task_id = ? AND dispatch_state = 'checking' RETURNING task_id", task.task_id,
+          "UPDATE tasks SET dispatch_state = 'failed', prompt = NULL, dispatch_due_at = NULL " +
+          "WHERE task_id = ? AND dispatch_state = 'checking' AND run_id IS NULL RETURNING task_id", task.task_id,
         );
         if (failed) {
           this.sql.exec(
             "INSERT INTO runs (task_id, attempt, conclusion, summary, notify_state, notify_due_at) " +
-            "VALUES (?, 0, 'dispatch_failed', ?, 'queued', ?)",
+            "VALUES (?, 0, 'dispatch_failed', ?, 'queued', ?) ON CONFLICT(task_id, attempt) DO NOTHING",
             task.task_id, "HTTP " + response.status, Date.now(),
           );
           this.failAutomationTask(task.task_id, "GitHub dispatch HTTP " + response.status);
         }
       });
+      await this.schedule();
     }
   }
 
@@ -1321,9 +1398,11 @@ export class TaskStore {
       per_page: "100",
     });
     let matches = [];
+    let lookupSucceeded = false;
     try {
       const response = await this.githubRequest("/runs?" + query);
       if (response.ok) {
+        lookupSucceeded = true;
         const { workflow_runs: runs } = await response.json();
         if (Array.isArray(runs)) {
           matches = runs.filter((run) => taskIdFromRunName(run.display_title) === task.task_id &&
@@ -1336,15 +1415,25 @@ export class TaskStore {
 
     if (matches.length === 1) {
       this.storage.transactionSync(() => this.bindRun(task.task_id, matches[0].id));
+    } else if (lookupSucceeded && matches.length === 0 && typeof task.prompt === "string" && task.prompt.length > 0) {
+      // A preceding 5xx dispatch retained its prompt; GitHub confirmed zero runs exist, so re-dispatch once.
+      this.storage.transactionSync(() => {
+        this.sql.exec(
+          "UPDATE tasks SET dispatch_state='queued',checks=0,dispatch_due_at=? " +
+          "WHERE task_id=? AND dispatch_state='checking' AND run_id IS NULL",
+          Date.now() + 2_000, task.task_id,
+        );
+      });
+      await this.schedule();
     } else if (task.checks + 1 >= reconcileDelaysMs.length) {
       const unresolved = this.first(
-        "UPDATE tasks SET dispatch_state = 'unknown', dispatch_due_at = NULL " +
+        "UPDATE tasks SET dispatch_state = 'unknown', prompt = NULL, dispatch_due_at = NULL " +
         "WHERE task_id = ? AND dispatch_state = 'checking' RETURNING task_id", task.task_id,
       );
       if (unresolved) {
         console.warn("Could not reconcile GitHub dispatch for task", task.task_id);
-        if (task.automation_id) {
-          this.storage.transactionSync(() => {
+        this.storage.transactionSync(() => {
+          if (task.automation_id) {
             this.sql.exec("UPDATE automation_runs SET state='unknown',conclusion='dispatch_unknown' WHERE task_id=?", task.task_id);
             this.sql.exec("UPDATE automations SET state='failed',next_at=NULL,last_error=? " +
               "WHERE automation_id=? AND state IN ('active','paused')", "派发结果无法核实", task.automation_id);
@@ -1353,8 +1442,15 @@ export class TaskStore {
               "VALUES (?,0,'dispatch_failed',?,'queued',?) ON CONFLICT(task_id,attempt) DO NOTHING",
               task.task_id, "自动化派发结果无法核实，已停止后续运行。", Date.now(),
             );
-          });
-        }
+          } else {
+            this.sql.exec(
+              "INSERT INTO runs (task_id,attempt,conclusion,summary,notify_state,notify_due_at) " +
+              "VALUES (?,0,'dispatch_failed',?,'queued',?) ON CONFLICT(task_id,attempt) DO NOTHING",
+              task.task_id, "派发结果超时无法核实，请先查看 GitHub Actions 是否已启动，避免重复提交", Date.now(),
+            );
+          }
+        });
+        await this.schedule();
       }
     }
   }

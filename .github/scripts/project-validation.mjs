@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { projectWebGraph } from "./project-contracts.mjs";
+import { validateFrameworkFields } from "./project-profiles.mjs";
+import { validateBindings, requirementDigest } from "./project-requirements.mjs";
 import { checkProjectIndex, checkProjectSyntax, isProjectPath } from "./project-policy.mjs";
 import { runProjectTests, isProjectNodeTest } from "./run-project-tests.mjs";
 
@@ -14,6 +16,13 @@ export function safeDiagnostics(value) {
     .replace(/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|Bearer\s+\S+|https:\/\/api\.telegram\.org\/bot[^\s/]+)/gi, "[REDACTED]")
     .replace(/((?:api[_-]?key|password|secret|access[_-]?token)\s*[:=]\s*)["']?[^\s"',;}]{16,}/gi, "$1[REDACTED]");
   const lines = text.split(/\r?\n/), selected = new Set();
+  // Reports are passed through this function repeatedly. Preserve every phase,
+  // rather than allowing TAP selection to discard later browser evidence.
+  if (/^\[(?:node_tests|browser|contracts|syntax|python_tests|site|policy|apply)\]$/m.test(text)) {
+    const parts = text.split(/(?=^\[(?:node_tests|browser|contracts|syntax|python_tests|site|policy|apply)\]$)/m).filter((s) => s.trim());
+    const limit = Math.floor(12000 / parts.length);
+    return parts.map((s) => s.trimEnd().slice(0, limit - 1)).join("\n");
+  }
   const tapFailures = lines.flatMap((line, index) => /^\s*not ok(?:\s|$)/.test(line) ? [index] : []);
   // Passing TAP descriptions can themselves contain "failed", "Error", etc.
   // Prefer actual failing records so they retain the diagnostic byte budget.
@@ -41,7 +50,7 @@ function run(cwd, binary, args, extraEnv = {}) {
     (result.error ? "\n" + result.error.name : ""));
 }
 
-export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tests = runProjectTests,
+export function validateProject({ cwd, patchPath, reportPath, contractPath, metadata = {}, tests = runProjectTests,
   browserArtifactsDir = path.join(path.dirname(reportPath), "browser") } = {}) {
   const report = { version: 1, ...metadata, patch_sha: patchDigest(fs.readFileSync(patchPath)),
     passed: false, repairable: false, phase: "apply", diagnostics: "", test_files: [] };
@@ -52,8 +61,19 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
     const changed = checkProjectIndex(cwd);
     report.phase = "syntax";
     checkProjectSyntax(cwd);
+    report.phase = "policy";
+    let bindings = [];
+    if (contractPath && fs.existsSync(contractPath)) {
+      const stat = fs.lstatSync(contractPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 128 * 1024) throw new Error("Invalid acceptance contract file");
+      const contract = JSON.parse(fs.readFileSync(contractPath, "utf8"));
+      validateFrameworkFields(contract);
+      if (contract.patch_sha !== report.patch_sha || contract.audit_digest !== requirementDigest(contract)) throw new Error("Acceptance contract does not match candidate patch or audit");
+      bindings = validateBindings(contract.bindings);
+      report.audit_digest = contract.audit_digest;
+    }
     report.phase = "contracts";
-    const graph = projectWebGraph(cwd, changed);
+    const graph = projectWebGraph(cwd, [...changed, ...bindings.map((b) => b.page)]);
     report.phase = "node_tests";
     report.test_files = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8" }).stdout?.split("\0")
       .filter((name) => isProjectPath(name) && isProjectNodeTest(name)).slice(0, 100) ?? [];
@@ -75,7 +95,7 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
       report.phase = "browser";
       const input = path.join(path.dirname(reportPath), "browser-input.json");
       fs.mkdirSync(path.dirname(input), { recursive: true });
-      fs.writeFileSync(input, JSON.stringify(changed));
+      fs.writeFileSync(input, JSON.stringify({ changed, bindings }));
       run(cwd, process.execPath, [fileURLToPath(new URL("./project-browser.mjs", import.meta.url)), input],
         { PROJECT_BROWSER_ARTIFACTS: browserArtifactsDir });
       report.browser = { passed: true, pages: graph.pages };
@@ -104,7 +124,7 @@ export function validateProject({ cwd, patchPath, reportPath, metadata = {}, tes
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
   const report = validateProject({ cwd: process.cwd(), patchPath: path.join(env.RUNNER_TEMP, "project-patch/site.patch"),
-    reportPath: path.join(env.RUNNER_TEMP, "project-report/validation.json"), browserArtifactsDir: env.PROJECT_BROWSER_ARTIFACTS, metadata: {
+    reportPath: path.join(env.RUNNER_TEMP, "project-report/validation.json"), contractPath: path.join(env.RUNNER_TEMP, "project-patch/contract.json"), browserArtifactsDir: env.PROJECT_BROWSER_ARTIFACTS, metadata: {
       source_run_id: env.SOURCE_RUN_ID, source_attempt: env.SOURCE_ATTEMPT, round: Number(env.VALIDATION_ROUND),
       base_commit: env.BASE_COMMIT,
     } });

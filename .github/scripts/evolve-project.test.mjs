@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { evolveProject } from "./evolve-project.mjs";
+import { classifyProjectIntent, evolveProject } from "./evolve-project.mjs";
 
 const taskId = "11111111-1111-4111-8111-111111111111";
 
@@ -516,4 +516,186 @@ test("unchanged output cannot masquerade as a completed stage or retry forever",
   fs.mkdirSync(path.dirname(f.file("src/app.mjs")),{recursive:true});
   fs.writeFileSync(f.file("src/app.mjs"),noop.files["src/app.mjs"]);
   await assert.rejects(f.run(),/made no changes/); assert.equal(f.requests.length,3);
+});
+
+test("classifyProjectIntent separates brief creative requests, strict specs and idempotent automations", () => {
+  const brief = classifyProjectIntent("新增一款深海潜艇声呐探宝小游戏，主打声呐脉冲视觉与氧气压力权衡。");
+  assert.equal(brief.mode, "brief_creative");
+  assert.equal(brief.idempotent_guard, false);
+
+  const strict = classifyProjectIntent([
+    "【目标与路径】新增 `games/crystal-forge.html`、`js/crystal-forge-core.mjs` 与 `js/crystal-forge.js`。",
+    "【精确状态与公式】score += temp * 3，temp = Math.max(1, temp - 1)。",
+    "【实施步骤】第 1 步先写核心模块，第 2 步写控制器。",
+  ].join("\n"));
+  assert.equal(strict.mode, "strict_spec");
+  assert.ok(strict.explicit_paths.includes("games/crystal-forge.html"));
+
+  const idempotent = classifyProjectIntent(
+    "检查尚未接入最高分的游戏，每次补齐 1 款；若所有计分游戏均已接入则本次不修改文件。",
+    { SITE_AUTOMATION_ID: "" },
+  );
+  assert.equal(idempotent.idempotent_guard, true);
+});
+
+test("planner receives repo_digest contracts, tolerates fenced JSON and matches CRLF/trailing-space anchors", async (t) => {
+  const fencedPlan = Response.json({
+    choices: [{ finish_reason: "stop", message: { content: "```json\n" + JSON.stringify(plan([
+      step("更新首页和核心", ["index.html", "js/demo-core.mjs"]),
+      step("新增控制器", ["js/demo.js"], "导入核心", ["js/demo-core.mjs"]),
+    ])) + "\n```" } }],
+    usage: { prompt_tokens: 30, completion_tokens: 40 },
+  });
+  // Step 2 first attempts to import a non-existent symbol `wrongSymbol`, triggering in-flight contract repair.
+  const f = setup(t, [
+    fencedPlan,
+    {
+      summary: "更新首页与核心",
+      files: {
+        "index.html": [{ before: "<div id=\"gameGrid\">\n  <!-- slot -->\n</div>", after: "<div id=\"gameGrid\">\n  <a href=\"games/demo.html\">Demo</a>\n</div>" }],
+        "js/demo-core.mjs": "export function createDemoState() { return { score: 0 }; }\n",
+      },
+    },
+    {
+      summary: "错误导入名",
+      files: { "js/demo.js": "import { wrongSymbol } from './demo-core.mjs';\nexport const run = wrongSymbol;\n" },
+    },
+    {
+      summary: "修正导入名",
+      files: { "js/demo.js": "import { createDemoState } from './demo-core.mjs';\nexport const run = createDemoState;\n" },
+    },
+  ], { env: { LLM_BASE_URL: "https://openai-compatible.example/v1" } });
+  fs.writeFileSync(f.file("index.html"), "<div id=\"filters\"><button data-filter=\"puzzle\">益智</button></div>\r\n<div id=\"gameGrid\">   \r\n  <!-- slot -->\t\r\n</div>\r\n");
+  fs.mkdirSync(path.dirname(f.file("js/common.js")), { recursive: true });
+  fs.writeFileSync(f.file("js/common.js"), "window.Arcade = { saveScore() {} };\n");
+  fs.mkdirSync(path.dirname(f.file("tests/helpers/dom-fixture.mjs")), { recursive: true });
+  fs.writeFileSync(f.file("tests/helpers/dom-fixture.mjs"), "export function parseHtmlDocument() {}\n");
+
+  await f.run("新增 demo 游戏并复用 js/common.js");
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests[0].payload.thinking, undefined, "non-DeepSeek compatible endpoints must not receive unknown thinking field");
+  const planInput = requestInput(f.requests[0]);
+  assert.ok(planInput.repo_digest?.homepage);
+  assert.match(planInput.repo_digest.shared_score_api, /window\.Arcade\.saveScore/);
+  assert.ok(planInput.repo_digest.test_helpers.some((h) => h.includes("dom-fixture.mjs")));
+  assert.match(requestInput(f.requests[3]).syntax_feedback, /Contract missing export 'wrongSymbol'/);
+  assert.match(f.read("index.html"), /games\/demo\.html/);
+  assert.ok(f.read("index.html").includes("\r\n"), "CRLF line endings in existing file are preserved");
+});
+
+test("conditional idempotent automation tasks can finish cleanly as a verified no-op", async (t) => {
+  const noopPlan = {
+    summary: "所有计分游戏均已接入最高分，本次无需修改",
+    noop: true,
+    noop_reason: "检查现有游戏列表确认全部已绑定 data-best 与 saveScore",
+    contract: "幂等检查：全部目标已满足时零改动退出",
+    requirements: [{ id: "idem", quote: "若所有计分游戏均已接入则本次不修改文件", semantics: "No-op when complete", traces: ["all wired => 0 file edits"] }],
+    bindings: [],
+    steps: [],
+  };
+  const f = setup(t, [noopPlan, { verdict: "pass", findings: [] }], {
+    env: { PROJECT_REQUIREMENTS_AUDIT: "true", SITE_AUTOMATION_ID: "22222222-2222-4222-8222-222222222222" },
+  });
+  const summary = await f.run("检查单局计分游戏最高分接入；若所有计分游戏均已接入则本次不修改文件。");
+  assert.match(summary, /无需修改/);
+  assert.equal(f.requests.length, 2);
+});
+
+test("generic framework: a brief backend request gets a backend floor, shares golden examples and rejects placeholder stubs once", async (t) => {
+  const backendPlan = {
+    ...plan([step("新增查询服务与测试", ["backend/recent.mjs", "backend/recent.test.mjs"])], "新增最近任务查询"),
+    contract: "目标：返回最近任务；边界：0 条/超过 5 条。",
+    decisions: [{ topic: "排序", choice: "按创建时间倒序", why: "用户关心最新任务" }],
+    golden_examples: [{ input: "7 条任务", expected: "只返回最新 5 条" }],
+  };
+  const f = setup(t, [
+    backendPlan,
+    { summary: "占位实现", files: {
+      "backend/recent.mjs": "export function recent(list) {\n  // TODO: implement\n  return [];\n}\n",
+      "backend/recent.test.mjs": "import { recent } from './recent.mjs';\n",
+    } },
+    { summary: "完整实现", files: {
+      "backend/recent.mjs": "export function recent(list) {\n  return [...list].sort((a, b) => b.at - a.at).slice(0, 5);\n}\n",
+      "backend/recent.test.mjs": "import { recent } from './recent.mjs';\n",
+    } },
+  ]);
+  t.mock.method(console, "warn", () => {});
+  await f.run("给 Worker 后端加一个查询最近任务的接口");
+  const planInput = requestInput(f.requests[0]);
+  assert.equal(planInput.request_profile.deliverable, "backend");
+  assert.doesNotMatch(planInput.request_profile.quality_floor.join("\n"), /saveScore|data-best/);
+  assert.ok(planInput.request_profile.creative_space.length);
+  const stepInput = requestInput(f.requests[1]);
+  assert.deepEqual(stepInput.golden_examples, backendPlan.golden_examples);
+  assert.deepEqual(stepInput.decisions, backendPlan.decisions);
+  assert.equal(stepInput.deliverable, "backend");
+  assert.match(requestInput(f.requests[2]).syntax_feedback, /placeholder stubs/);
+  assert.doesNotMatch(f.read("backend/recent.mjs"), /TODO/);
+});
+
+test("malformed decisions or golden examples receive one bounded plan correction", async (t) => {
+  const bad = { ...plan([step("实现", ["src/app.mjs"])]), golden_examples: [{ input: "only input" }] };
+  const good = { ...plan([step("实现", ["src/app.mjs"])]), golden_examples: [{ input: "1+1", expected: "2" }] };
+  const f = setup(t, [bad, good, { summary: "完成", files: { "src/app.mjs": "export const add = (a, b) => a + b;\n" } }]);
+  t.mock.method(console, "warn", () => {});
+  await f.run();
+  assert.equal(f.requests.length, 3);
+  assert.match(requestInput(f.requests[1]).plan_feedback, /golden_examples/);
+});
+
+test("audited tasks with decisions and golden_examples preserve requirementDigest in acceptanceContract and support doc repair targets", async (t) => {
+  const { requirementDigest } = await import("./project-requirements.mjs");
+  const { isProjectRepairTarget } = await import("./evolve-project.mjs");
+  assert.equal(isProjectRepairTarget("docs/guide.md"), true);
+  assert.equal(isProjectRepairTarget("package.json"), false);
+  assert.equal(isProjectRepairTarget("commander-worker/wrangler.jsonc"), false);
+
+  const promptText = "新增部署说明文档 docs/deploy.md 与辅助脚本 scripts/deploy-info.mjs。";
+  const auditedPlan = {
+    summary: "新增部署说明与脚本",
+    contract: "六段契约：目标、路径、模型、边界、样例、步骤",
+    requirements: [{ id: "r1", quote: "新增部署说明文档 docs/deploy.md 与辅助脚本 scripts/deploy-info.mjs", semantics: "Create docs and script", traces: ["deployInfo() => version 1"] }],
+    bindings: [],
+    decisions: [{ topic: "章节结构", choice: "四段式读者手册", why: "便于快速检索" }],
+    golden_examples: [{ input: "deployInfo()", expected: "{\"version\":1}" }],
+    steps: [step("写入文档与脚本", ["docs/deploy.md", "scripts/deploy-info.mjs"])],
+  };
+  let capturedContract = null;
+  let repairedOnce = false;
+  const f = setup(t, [
+    auditedPlan,
+    { verdict: "pass", findings: [] },
+    { summary: "首轮文档与脚本", files: { "docs/deploy.md": "# 部署说明\n\n版本 0\n", "scripts/deploy-info.mjs": "export const version = 0;\n" } },
+    {
+      summary: "修复文档与脚本版本号",
+      diagnosis: { kind: "implementation", evidence: "expected version 1", expected_behavior: "version 1", observed_behavior: "version 0" },
+      steps: [step("更新版本为 1", ["docs/deploy.md", "scripts/deploy-info.mjs"])],
+    },
+    { summary: "已修复为版本 1", files: { "docs/deploy.md": "# 部署说明\n\n版本 1\n", "scripts/deploy-info.mjs": "export const version = 1;\n" } },
+  ], { env: { PROJECT_REQUIREMENTS_AUDIT: "true" } });
+
+  await evolveProject({
+    projectDir: f.projectDir,
+    prompt: promptText,
+    modelId: "deepseek",
+    taskId,
+    env: { DEEPSEEK_API_KEY: "fixture-deepseek", PROJECT_REQUIREMENTS_AUDIT: "true" },
+    testController: async ({ acceptanceContract, repair }) => {
+      capturedContract = acceptanceContract;
+      assert.equal(acceptanceContract.audit_digest, requirementDigest(acceptanceContract),
+        "acceptanceContract must include decisions and golden_examples so isolated validation matches audit_digest");
+      if (!repairedOnce) {
+        repairedOnce = true;
+        await repair({ passed: false, repairable: true, patch_sha: "a".repeat(64), diagnostics: "AssertionError: expected version 1 in docs/deploy.md" });
+      }
+    },
+  });
+  assert.ok(capturedContract);
+  assert.deepEqual(capturedContract.decisions, auditedPlan.decisions);
+  assert.deepEqual(capturedContract.golden_examples, auditedPlan.golden_examples);
+  // Both repair planning and repair execution must receive golden_examples and decisions.
+  assert.deepEqual(requestInput(f.requests[3]).golden_examples, auditedPlan.golden_examples);
+  assert.deepEqual(requestInput(f.requests[4]).decisions, auditedPlan.decisions);
+  assert.match(f.read("docs/deploy.md"), /版本 1/);
+  assert.match(f.read("scripts/deploy-info.mjs"), /version = 1/);
 });

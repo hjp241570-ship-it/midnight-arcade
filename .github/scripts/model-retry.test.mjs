@@ -85,3 +85,30 @@ test("terminated connections retry once without exposing upstream diagnostics", 
     assert.equal(calls,2);
   }
 });
+
+test("transient gateway HTTP 408 and 5xx errors retry once and retain retryable classification for run recovery", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  for (const status of [408, 500, 502, 503, 504, 524]) {
+    let calls = 0;
+    const delays = [];
+    const recovered = await withModelRetry(async () => {
+      if (++calls === 1) throw await modelHttpError(new Response("private-gateway-trace", { status, headers: { "Retry-After": "15" } }));
+      return "ok-" + status;
+    }, { sleep: async (ms) => delays.push(ms) });
+    assert.equal(recovered, "ok-" + status);
+    assert.equal(calls, 2);
+    assert.deepEqual(delays, [15_000]);
+
+    let failCalls = 0;
+    await assert.rejects(withModelRetry(async () => {
+      failCalls++;
+      throw await modelHttpError(new Response("private-gateway-trace", { status }));
+    }, { sleep: async () => {} }), (err) => {
+      assert.equal(err.modelRetryable, true);
+      assert.equal(err.modelFailureCode, "upstream_error");
+      assert.doesNotMatch(err.message, /private-gateway-trace/);
+      return true;
+    });
+    assert.equal(failCalls, 2);
+  }
+});

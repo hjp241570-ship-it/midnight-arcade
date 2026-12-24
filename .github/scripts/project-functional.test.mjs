@@ -65,6 +65,46 @@ test("real failing tests feed the model, corrected business code passes, and tes
   assert.equal(saved.repairRounds, 1); assert.equal(saved.repairResults.length, 1);
 });
 
+test("diagnosis correction receives the previous output and missing field names before repairing", async (t) => {
+  const invalid = { ...repairPlan, diagnosis: { kind: "implementation", evidence: "isolated failure" } };
+  const f = engine(t, [generated, broken, invalid, repairPlan, fixed]);
+  await f.run();
+  const correction = JSON.parse(f.requests[3].messages.at(-1).content);
+  assert.match(correction.plan_feedback, /diagnosis.expected_behavior/);
+  assert.deepEqual(correction.previous_invalid_output.diagnosis, invalid.diagnosis);
+  assert.match(correction.diagnostics, /numeric sum/);
+  assert.equal(f.validations(), 2);
+});
+
+test("production audit runs before generation and persists an immutable approval for recovery", async (t) => {
+  const audited = { ...generated, contract: "Use numeric addition", bindings: [], requirements: [{ id: "numeric", quote: "Support numeric strings", semantics: "Convert then add", traces: ["2 and 3 => 5"] }] };
+  const f = engine(t, [audited, { verdict: "pass", findings: [] }, { summary: "Done", files: fixed.files }]);
+  // This case only generates the existing source; locked baseline tests provide acceptance.
+  audited.steps = [{ summary: "Implement", instruction: "Convert then add", files: ["src/sum.mjs"] }];
+  f.options.env.PROJECT_REQUIREMENTS_AUDIT = "true";
+  await f.run();
+  const saved = JSON.parse(fs.readFileSync(f.options.checkpointPath, "utf8"));
+  assert.equal(saved.requirementsAudit.status, "approved"); assert.equal(saved.identity.requirementsAuditVersion, 1);
+  assert.equal(f.requests.length, 3);
+  const generation = JSON.parse(f.requests[2].messages.at(-1).content);
+  assert.deepEqual(generation.requirements, audited.requirements);
+});
+
+test("audit recovery retains the rejected plan and paid ledger and resumes revision before code generation", async (t) => {
+  const audited = { summary: "Numeric sum", contract: "Convert then add", bindings: [], requirements: [{ id: "numeric", quote: "Support numeric strings", semantics: "Convert then add", traces: ["2,3 => 5"] }], steps: [{ summary: "Implement", instruction: "Add numbers", files: ["src/sum.mjs"] }] };
+  const replies = [audited, { verdict: "revise", findings: ["Explicitly preserve numeric inputs too"] }, new Error("revision-network")];
+  const f = engine(t, replies); f.options.env.PROJECT_REQUIREMENTS_AUDIT = "true";
+  await assert.rejects(f.run(), /revision-network/);
+  const pending = JSON.parse(fs.readFileSync(f.options.checkpointPath));
+  assert.equal(pending.plan, null); assert.equal(pending.requirementsAudit.revision_pending, true);
+  assert.equal(pending.budget.usage.length, 3);
+  replies.push({ ...audited, contract: "Convert strings; add numeric inputs too" }, { verdict: "pass", findings: [] }, { summary: "Done", files: fixed.files });
+  await f.run(2);
+  const done = JSON.parse(fs.readFileSync(f.options.checkpointPath));
+  assert.equal(done.results.length, 1); assert.equal(done.budget.usage.length, 6);
+  assert.equal(done.requirementsAudit.reviews.length, 2);
+});
+
 test("a failed repair resumes its saved plan without repeating generation, planning or spending", async (t) => {
   const replies = [generated, broken, repairPlan, new TypeError("fixture-network-failure")];
   const f = engine(t, replies);

@@ -14,7 +14,11 @@ function bindings(node, names) {
   else if (node.type === "RestElement") bindings(node.argument, names);
 }
 export function sourceContract(name, text) {
-  if (/\.html$/.test(name)) return { ids: [...text.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]) };
+  if (/\.html$/.test(name)) return {
+    ids: [...text.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]),
+    machine_values: Object.fromEntries([...new Set([...text.matchAll(/\b(data-[\w-]+|value|name)\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]))]
+      .map((attribute) => [attribute, [...new Set([...text.matchAll(/\b(data-[\w-]+|value|name)\s*=\s*["']([^"']*)["']/gi)].filter((m) => m[1] === attribute).map((m) => m[2]))]]))
+  };
   if (!/\.(?:mjs|js)$/.test(name)) return {};
   const exports = new Set();
   for (const node of ast(text).body) {

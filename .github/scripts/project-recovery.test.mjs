@@ -15,6 +15,14 @@ function checkpoint() {
         reserved_prompt_tokens: 100, reserved_completion_tokens: 16384 },
     ] } };
 }
+test("pending requirement audits retain their authorized bounded budget across automatic recovery", () => {
+  const saved = checkpoint(); saved.identity.requirementsAuditVersion = 1;
+  saved.requirementsAudit = { candidate: saved.plan }; saved.plan = null;
+  saved.budget.limits = plannedBudget(1, true);
+  assert.equal(recoveryDecision(run, saved, sha).resume, true);
+  saved.budget.limits.calls++;
+  assert.equal(recoveryDecision(run, saved, sha).resume, false);
+});
 
 test("HTTP 429 cooldown survives checkpoints and invalid cooldowns cannot trigger a rerun", async (t) => {
   t.mock.method(console, "log", () => {});
@@ -54,6 +62,20 @@ test("checkpoint selection rejects expired, excessive, ambiguous or differently 
 
 test("only confirmed temporary provider failures resume, with an unchanged source and finite cumulative budget", () => {
   assert.equal(recoveryDecision(run, checkpoint(), sha).resume, true);
+  // Audited conditional no-op plans (steps: []) that hit a transient error during or after audit must be recoverable.
+  const noopSaved = checkpoint();
+  noopSaved.identity.requirementsAuditVersion = 1;
+  noopSaved.plan = { noop: true, noop_reason: "already complete", steps: [] };
+  noopSaved.results = [];
+  noopSaved.budget.limits = { calls: 18, promptTokens: 2_000_000, completionTokens: 175_000 };
+  assert.equal(recoveryDecision(run, noopSaved, sha).resume, true);
+  const pendingNoopSaved = checkpoint();
+  pendingNoopSaved.identity.requirementsAuditVersion = 1;
+  pendingNoopSaved.plan = null;
+  pendingNoopSaved.results = [];
+  pendingNoopSaved.requirementsAudit = { candidate: { noop: true, noop_reason: "already complete", steps: [] } };
+  pendingNoopSaved.budget.limits = { calls: 18, promptTokens: 2_000_000, completionTokens: 175_000 };
+  assert.equal(recoveryDecision(run, pendingNoopSaved, sha).resume, true);
   assert.match(recoveryDecision(run, checkpoint(), "b".repeat(40)).reason, /main changed/);
   for (const mutate of [
     (c) => { c.attempt = 2; }, (c) => { c.identity.runId = "456"; },

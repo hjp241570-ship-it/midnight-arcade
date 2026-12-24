@@ -9,6 +9,18 @@ import { validateProject } from "./project-validation.mjs";
 
 const runtime = process.env.PROJECT_BROWSER_RUNTIME;
 const options = { skip: runtime ? false : "Set PROJECT_BROWSER_RUNTIME to run real Chromium regression tests" };
+test("browser rejects label-as-machine-value wiring on both viewports even without a thrown page error", options, async (t) => {
+  const f = projectFixture(t);
+  f.write(f.baseline, "games/binding.html", '<!doctype html><meta name="viewport" content="width=device-width"><button data-choice="Visible label">Visible label</button>');
+  f.git(f.baseline, "add", "-A");
+  const args = { cwd: f.baseline, changed: ["games/binding.html"], runtime, executablePath: process.env.PROJECT_BROWSER_EXECUTABLE,
+    bindings: [{ page: "games/binding.html", selector: "[data-choice]", attribute: "data-choice", values: ["stable-id"] }] };
+  await assert.rejects(acceptInBrowser(args), (error) => {
+    assert.match(error.message, /DOM binding mismatch/); assert.match(error.message, /1280/); assert.match(error.message, /390/); return true;
+  });
+  f.write(f.baseline, "games/binding.html", '<!doctype html><meta name="viewport" content="width=device-width"><button data-choice="stable-id">Visible label</button>');
+  assert.equal((await acceptInBrowser(args)).checks, 2);
+});
 function fixture(t, script, extra = "") {
   const f = projectFixture(t);
   f.write(f.baseline, "games/game.html", '<!doctype html><meta name="viewport" content="width=device-width"><body>' +

@@ -3,6 +3,12 @@ import test from "node:test";
 import { validateRepairDiagnosis } from "./project-repair-diagnosis.mjs";
 import { PlanFormatError } from "./project-plan.mjs";
 const valid = { kind: "implementation", evidence: "source subtracts operands", expected_behavior: "addition", observed_behavior: "subtraction" };
+test("invalid diagnosis identifies missing fields precisely without inventing evidence", () => {
+  assert.throws(() => validateRepairDiagnosis({ kind: "implementation", evidence: "log" }, { previousRepairs: 1 }), (error) => {
+    assert.match(error.message, /diagnosis.expected_behavior/); assert.match(error.message, /diagnosis.observed_behavior/);
+    assert.match(error.message, /diagnosis.previous_fix_analysis/); assert.doesNotMatch(error.message, /diagnosis.evidence \(/); return true;
+  });
+});
 test("automatic repairs require bounded evidence and a reason for repeating a failed fix", () => {
   assert.equal(validateRepairDiagnosis(valid).kind, "implementation");
   for (const value of [null, {}, { ...valid, kind: "guess" }, { ...valid, evidence: "" }, { ...valid, evidence: "x".repeat(4001) }]) {

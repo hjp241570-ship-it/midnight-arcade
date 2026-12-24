@@ -1,5 +1,4 @@
-# Midnight Arcade 云端编辑规则
+# Midnight Arcade 开发维护规则
 
-- Gemini 只可编辑站点根目录下的 `index.html` 和 `games/`、`css/`、`js/` 内的静态资源。保留可用的首页及未涉及的游戏功能。
-- `.github/`、`commander-worker/`、Wrangler 配置、此文件及其余路径均禁止修改。站点目录内也禁止创建隐藏文件、链接、依赖目录或部署配置。
-- 使用文件读取和编辑工具直接完成站点变更。保留现有的 HTML、CSS、JavaScript 结构和相对链接约定。Git 提交、推送和部署交由自动化流程处理。
+- 本地开发会话允许按用户指令编辑全仓文件（包括 `.github/`、`commander-worker/`、`tests/`、`docs/` 及站点静态资源），保留未涉及的既有功能。
+- 禁止在仓库中写入明文 API 密钥或凭据文件；Git 提交、推送和部署按用户指示或自动化流程处理。

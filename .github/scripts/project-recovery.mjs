@@ -33,10 +33,18 @@ export function recoveryDecision(run, checkpoint, mainSha) {
   if (checkpoint.lastFailure?.retryable !== true || !transientCodes.has(checkpoint.lastFailure.code)) {
     return stop("The failure is not a confirmed temporary model-service error; no automatic rerun.");
   }
+  const isNoopPlan = checkpoint.plan?.noop === true;
   const count = checkpoint.plan?.steps?.length ?? 0;
-  if ((!count && checkpoint.plan !== null) || !nonnegative(count) || count > 23 ||
+  if ((!count && checkpoint.plan !== null && !isNoopPlan) || (isNoopPlan && count !== 0) || !nonnegative(count) || count > 23 ||
       !Array.isArray(checkpoint.results) || checkpoint.results.length > count) return stop("Invalid saved plan or stage count.");
-  const ceiling = count ? plannedBudget(count) : planningBudget;
+  const audited = checkpoint.identity.requirementsAuditVersion === 1;
+  const pendingCandidate = audited ? checkpoint.requirementsAudit?.candidate : null;
+  const isPendingNoop = pendingCandidate?.noop === true;
+  const pendingCount = pendingCandidate?.steps?.length ?? 0;
+  if ((pendingCandidate && !isPendingNoop && (!positive(pendingCount) || pendingCount > 23)) ||
+      (isPendingNoop && pendingCount !== 0)) return stop("Invalid pending requirement plan.");
+  const budgetedSteps = count || pendingCount || (isNoopPlan || isPendingNoop ? 1 : 0);
+  const ceiling = budgetedSteps ? plannedBudget(budgetedSteps, audited) : planningBudget;
   const { limits, usage } = checkpoint.budget ?? {};
   if (!limits || !Array.isArray(usage) || !usage.length || usage.length > hardProjectBudget.calls ||
       Object.keys(hardProjectBudget).some((key) => !positive(limits[key]) || limits[key] > ceiling[key])) {
@@ -45,8 +53,8 @@ export function recoveryDecision(run, checkpoint, mainSha) {
   let input = 0, output = 0;
   for (const [index, row] of usage.entries()) {
     if (row?.call_index !== index + 1 || !positive(row.attempt) || row.attempt > run.run_attempt ||
-        !nonnegative(row.reserved_prompt_tokens) || row.reserved_prompt_tokens > 300_000 ||
-        !nonnegative(row.reserved_completion_tokens) || row.reserved_completion_tokens > 16_384 ||
+        !nonnegative(row.reserved_prompt_tokens) || row.reserved_prompt_tokens > 400_000 ||
+        !nonnegative(row.reserved_completion_tokens) || row.reserved_completion_tokens > 32_768 ||
         ![row.prompt_tokens, row.completion_tokens].every((n) => n === null || nonnegative(n))) {
       return stop("Invalid saved cumulative usage ledger.");
     }

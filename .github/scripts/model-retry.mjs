@@ -1,8 +1,29 @@
 import { setTimeout as sleepTimer } from "node:timers/promises";
 
+const transientHttpStatuses = new Set([408, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+
+function parseRetryAfterHeader(response, now) {
+  const supplied = response?.headers?.get?.("Retry-After");
+  if (!supplied) return null;
+  const parsed = /^\d+(?:\.\d+)?$/.test(supplied.trim()) ? Number(supplied) * 1000 : Date.parse(supplied) - now;
+  return Number.isFinite(parsed) ? Math.max(0, Math.min(300_000, parsed)) : null;
+}
+
 // Read only a bounded error code; raw provider diagnostics are never logged.
 export async function modelHttpError(response, now = Date.now()) {
-  if (response?.status !== 429) return new Error("Selected project model request failed (HTTP " + (response?.status ?? "unknown") + ").");
+  const status = response?.status;
+  if (transientHttpStatuses.has(status)) {
+    try { void response.body?.cancel?.().catch(() => {}); } catch {}
+    return Object.assign(new Error("Selected project model request failed (HTTP " + status + ")."), {
+      failure: {
+        code: "upstream_error",
+        retryable: true,
+        hint: "模型网关或上游服务暂时失败（HTTP " + status + "）",
+        retryAfterMs: parseRetryAfterHeader(response, now),
+      },
+    });
+  }
+  if (status !== 429) return new Error("Selected project model request failed (HTTP " + (status ?? "unknown") + ").");
   let code = null;
   const reader = response.body?.getReader();
   try {
@@ -26,9 +47,7 @@ export async function modelHttpError(response, now = Date.now()) {
   } catch { /* Unknown 429 bodies remain bounded temporary rate-limit failures. */ }
   finally { if (reader) { try { void reader.cancel().catch(() => {}); } catch {} } }
   const quota = ["insufficient_quota", "quota_exceeded", "billing_hard_limit_reached", "billing_not_active"].includes(code);
-  const supplied = response.headers.get("Retry-After");
-  const parsed = supplied && /^\d+(?:\.\d+)?$/.test(supplied.trim()) ? Number(supplied) * 1000 : Date.parse(supplied ?? "") - now;
-  const delayMs = Number.isFinite(parsed) ? Math.max(0, Math.min(300_000, parsed)) : null;
+  const delayMs = parseRetryAfterHeader(response, now);
   return Object.assign(new Error(quota ? "Model quota unavailable (HTTP 429)." : "Model rate limited (HTTP 429)."), {
     failure: {code:quota ? "insufficient_quota" : "rate_limit_exceeded", retryable:!quota,
       hint:quota ? "模型额度不足，请检查服务商余额或配额" : "模型服务限流（HTTP 429）", retryAfterMs:delayMs},

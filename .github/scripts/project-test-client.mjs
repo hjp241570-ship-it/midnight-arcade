@@ -49,7 +49,7 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
   if (!/^[1-9]\d*$/.test(parentId ?? "") || !/^[1-3]$/.test(attempt ?? "") ||
       !/^[a-f0-9]{40}$/.test(env.PROJECT_BASE_COMMIT ?? "")) throw new Error("Invalid project test identity.");
   const [owner, repository] = env.GITHUB_REPOSITORY.split("/");
-  return async ({ projectDir, repairCount, repair }) => {
+  return async ({ projectDir, acceptanceContract, repairCount, repair }) => {
     let checks = 0;
     for (;;) {
       const round = checks++;
@@ -61,7 +61,13 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
       const patch = path.join(dir, "site.patch");
       const digest = createCandidatePatch(env.GITHUB_WORKSPACE, projectDir, patch);
       if (!fs.statSync(patch).size) return;
-      const artifact = await client.uploadArtifact("project-test-input-" + attempt + "-" + round, [patch], dir, { retentionDays: 7 });
+      const inputs = [patch];
+      if (acceptanceContract) {
+        const contractFile = path.join(dir, "contract.json");
+        fs.writeFileSync(contractFile, JSON.stringify({ ...acceptanceContract, patch_sha: digest }));
+        inputs.push(contractFile);
+      }
+      const artifact = await client.uploadArtifact("project-test-input-" + attempt + "-" + round, inputs, dir, { retentionDays: 7 });
       if (!Number.isSafeInteger(artifact.id) || artifact.id < 1) throw new Error("Candidate patch upload failed.");
       const title = "Project validation " + parentId + "/" + attempt + "/" + round;
       await api("/actions/workflows/test-project.yml/dispatches", { method: "POST", body: { ref: "main", inputs: {
@@ -94,6 +100,7 @@ export function projectTestController(env, { client, api, sleep = setTimeout, ma
           report.base_commit !== env.PROJECT_BASE_COMMIT || report.patch_sha !== digest || typeof report.passed !== "boolean" ||
           typeof report.repairable !== "boolean" || typeof report.diagnostics !== "string" || report.diagnostics.length > 12000 ||
           !["apply", "policy", "syntax", "contracts", "browser", "node_tests", "python_tests", "site", "complete"].includes(report.phase) ||
+          (acceptanceContract && report.audit_digest !== acceptanceContract.audit_digest && ["complete", "node_tests", "browser", "python_tests", "site"].includes(report.phase)) ||
           (report.passed && report.phase !== "complete")) {
         throw new Error("Project test report does not match the current task, attempt or patch.");
       }

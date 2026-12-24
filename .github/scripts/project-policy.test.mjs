@@ -80,6 +80,19 @@ test("credential scanning rejects likely real keys without including their value
   assert.throws(() => validateProjectText("src/config.mjs", Buffer.from(
     'const password = "fixture-not-real-secret-value";\nconst access_token = "unmarked-sensitive-config-value";\n',
   )), /credential material/);
+  // Normal DOM queries, property chains and Chinese UI copy mentioning password/secret must not trigger false positives.
+  for (const benign of [
+    'const passwordInput = document.getElementById("pwd");\n',
+    'const currentSecret = formState.userSecretField;\n',
+    'const secretTitle = "恭喜你解锁了隐藏在深海第十层的神秘彩蛋章节";\n',
+    'const passwordHint = "请输入至少二十个字符以上的强密码组合提示语";\n',
+  ]) {
+    assert.doesNotThrow(() => validateProjectText("js/app.js", Buffer.from(benign)), benign);
+  }
+  // Real token prefixes embedded inside Chinese text must still be rejected.
+  assert.throws(() => validateProjectText("js/app.js", Buffer.from(
+    'const secretTitle = "彩蛋密钥 sk-abcdefghijklmnopqrstuvwxyz123456";\n',
+  )), /credential material/);
 });
 
 test("snapshot omits private control files and binary assets while preserving project source", (t) => {

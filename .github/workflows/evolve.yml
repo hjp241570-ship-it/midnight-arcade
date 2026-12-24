@@ -12,6 +12,8 @@ on:
       - '.github/fixtures/autonomous-task-cases.json'
       - 'tests/helpers/dom-events.mjs'
       - 'tests/dom-events.test.mjs'
+      - 'tests/helpers/dom-fixture.mjs'
+      - 'tests/dom-fixture.test.mjs'
       - '.github/workflows/evolve.yml'
       - '.github/workflows/test-project.yml'
       - '.github/workflows/resume-project.yml'
@@ -93,7 +95,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
           node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
       - name: Verify reviewed artifact replay and DOM instrumentation
-        run: node --test .github/scripts/project-autonomous.test.mjs .github/scripts/project-repair-diagnosis.test.mjs .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs
+        run: node --test .github/scripts/project-requirements.test.mjs .github/scripts/project-profiles.test.mjs .github/scripts/project-autonomous.test.mjs .github/scripts/project-repair-diagnosis.test.mjs .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs tests/dom-fixture.test.mjs
       - name: Verify cross-file contracts and actual browser failures
         env:
           PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
@@ -258,6 +260,7 @@ jobs:
           TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
           PROJECT_BASE_COMMIT: ${{ steps.snapshot.outputs.base }}
           PROJECT_AUTO_REPAIR: ${{ inputs.scope == 'project_add_modify_v1' && 'true' || 'false' }}
+          PROJECT_REQUIREMENTS_AUDIT: 'true'
           PROJECT_TEST_TOKEN: ${{ inputs.scope == 'project_add_modify_v1' && github.token || '' }}
           PROJECT_ARTIFACT_SDK: ${{ runner.temp }}/project-artifact-sdk
           DEEPSEEK_API_KEY: ${{ inputs.model_id == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
@@ -408,7 +411,7 @@ jobs:
   validate-project:
     name: Test project changes without model or deployment secrets
     needs: generate
-    if: inputs.scope == 'project_add_modify_v1' && needs.generate.outputs.changed == 'true'
+    if: needs.generate.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -427,10 +430,16 @@ jobs:
           path: ${{ runner.temp }}/project-patch
       - name: Apply project patch and run existing project checks
         shell: bash
+        env:
+          TASK_SCOPE: ${{ inputs.scope || 'site_v1' }}
         run: |
           git apply --index --whitespace=nowarn "$RUNNER_TEMP/project-patch/site.patch"
-          node .github/scripts/project-policy.mjs check-index
-          node .github/scripts/project-policy.mjs check-syntax
+          if [[ "$TASK_SCOPE" == 'project_add_modify_v1' ]]; then
+            node .github/scripts/project-policy.mjs check-index
+            node .github/scripts/project-policy.mjs check-syntax
+          else
+            python3 .github/scripts/validate-site.py --staged
+          fi
           node .github/scripts/run-project-tests.mjs
           python3 -B -m unittest discover -s .github/scripts -p 'test_validate_site.py'
           python3 .github/scripts/validate-site.py . .

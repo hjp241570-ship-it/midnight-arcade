@@ -12,8 +12,8 @@ const privateName = /^(?:\.env.*|\.dev\.vars.*|\.npmrc|\.pypirc|\.netrc|\.docker
 const privateExtension = /\.(?:pem|key|p12|pfx|keystore|jks|dpapi|sqlite|sqlite3|db|log|pyc|exe|dll|bin|zip|7z|tfstate|png|jpe?g|gif|webp|avif|ico|mp3|wav|ogg|mp4|webm|woff2?|ttf|otf|pdf|wasm|class|jar|so|dylib|psd)$/i;
 const maxTextBytes = 1024 * 1024;
 const sensitiveValue = /(?:^|[^A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{24,}|AIza[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}|(?:xox[baprs]-|hf_)[A-Za-z0-9-]{20,}|api\.telegram\.org\/bot\d{6,}:[A-Za-z0-9_-]{25,})(?:$|[^A-Za-z0-9])/;
-const credentialAssignment = /(?:^|[\s,{;])["']?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|auth[_-]?token|webhook[_-]?secret)[A-Za-z0-9_-]*["']?\s*[:=]\s*(?:["']([^"'\s,;}]{20,})["']|([A-Za-z0-9_./+=-]{20,}))/gim;
-const placeholderCredential = /^(?:your[-_ ]|replace[-_ ]|example[-_ ]|sample[-_ ]|dummy[-_ ]|fixture[-_ ]|test[-_ ]|mock[-_ ]|changeme|change[-_ ]me|process\.env\.|env\.|os\.environ|secrets?\.|<[^>]+>|\$\{[^}]+\})|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
+const credentialAssignment = /(?:^|[\s,{;])["']?[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|secret|auth[_-]?token|webhook[_-]?secret)[A-Za-z0-9_-]*["']?\s*[:=]\s*(?:["']([^\x00-\x20\x7f-\uffff"',;}{]{20,})["']|([A-Za-z0-9_./+=-]{20,})(?=$|[\s,;#}]))/gim;
+const placeholderCredential = /^(?:your[-_ ]|replace[-_ ]|example[-_ ]|sample[-_ ]|dummy[-_ ]|fixture[-_ ]|test[-_ ]|mock[-_ ]|changeme|change[-_ ]me|process\.env\.|env\.|os\.environ|secrets?\.|document\.|window\.|globalThis\.|localStorage\.|sessionStorage\.|navigator\.|location\.|crypto\.|<[^>]+>|\$\{[^}]+\})|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
 
 export function isProjectPath(rel) {
   if (typeof rel !== "string" || !rel || rel.length > 500 || /[\\\x00-\x1f\x7f:<>"|?*]/.test(rel)) return false;

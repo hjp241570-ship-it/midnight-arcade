@@ -469,8 +469,27 @@ export class Conversation {
         length -= lengthOf(history.shift());
       }
       if (output.proposal) {
+        const rawUserText = !job.image && typeof job.user_text === "string" ? job.user_text.trim() : "";
+        let nextProposal = output.proposal;
+        if (nextProposal.toolId === "project_edit") {
+          const drafted = nextProposal.input?.prompt ?? "";
+          if (!chat.proposal && rawUserText.length >= 160 && rawUserText.length <= 8192) {
+            if (rawUserText.length > 3000) {
+              nextProposal = { ...nextProposal, fullPrompt: drafted.includes(rawUserText.slice(0, 120)) ? rawUserText
+                : (drafted + "\n\n【用户原始完整规范（须严格逐条满足）】\n" + rawUserText).slice(0, 12_000) };
+            } else if (drafted.length < rawUserText.length * 0.65 && !drafted.includes(rawUserText)) {
+              const combined = drafted + "\n\n【用户原始完整规范（须严格逐条满足）】\n" + rawUserText;
+              nextProposal = combined.length <= 3000
+                ? { ...nextProposal, input: { ...nextProposal.input, prompt: combined } }
+                : { ...nextProposal, fullPrompt: combined.slice(0, 12_000) };
+            }
+          } else if (chat.proposal?.toolId === "project_edit" && typeof chat.proposal.fullPrompt === "string" &&
+                     drafted === chat.proposal.input?.prompt) {
+            nextProposal = { ...nextProposal, fullPrompt: chat.proposal.fullPrompt };
+          }
+        }
         proposal = {
-          ...output.proposal,
+          ...nextProposal,
           modelId: normalizeChatModel(job.model_id) ?? defaultChatModel,
           id: crypto.randomUUID(), revision: chat.revision, messageId: null,
         };
@@ -504,7 +523,15 @@ export class Conversation {
     const proposal = chat.proposal?.id === job.proposal_id && chat.revision === job.revision ? chat.proposal : null;
     // Preserve the entire confirmed instruction and scope. Only shorten the
     // conversational preface when a large project draft approaches Telegram's limit.
-    const proposalBody = proposal ? "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : "";
+    let proposalBody = proposal ? "\n\n提案：" + proposal.summary + "\n\n" + proposalText(proposal) : "";
+    if (proposalBody.length > 4096) {
+      const marker = "\n…（预览已折叠，完整指令已保存）…\n";
+      const tailKeep = 260;
+      const headKeep = Math.max(0, 4096 - marker.length - tailKeep);
+      const head = proposalBody.slice(0, headKeep).replace(/[\uD800-\uDBFF]$/, "");
+      const tail = proposalBody.slice(-tailKeep).replace(/^[\uDC00-\uDFFF]/, "");
+      proposalBody = head + marker + tail;
+    }
     const replyBudget = Math.max(0, 4096 - proposalBody.length);
     const visibleReply = job.reply.length > replyBudget
       ? job.reply.slice(0, Math.max(0, replyBudget - 1)).replace(/[\uD800-\uDBFF]$/, "") + (replyBudget ? "…" : "")

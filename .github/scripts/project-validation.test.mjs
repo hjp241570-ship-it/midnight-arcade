@@ -5,6 +5,25 @@ import test from "node:test";
 import { projectFixture } from "./project-test-fixture.mjs";
 import { createCandidatePatch } from "./project-test-client.mjs";
 import { validateProject, safeDiagnostics } from "./project-validation.mjs";
+import { requirementDigest } from "./project-requirements.mjs";
+test("independent acceptance binds the approved contract to the exact patch and rejects tampering before executing candidate tests", (t) => {
+  const f = projectFixture(t), patchPath = path.join(f.root, "contract.patch"), contractPath = path.join(f.root, "contract.json");
+  f.write(f.candidate, "src/sum.mjs", "export const sum = (a,b) => Number(a)+Number(b);\n");
+  const patch_sha = createCandidatePatch(f.baseline, f.candidate, patchPath);
+  const contract = { contract: "numeric addition", requirements: [{ id: "sum", semantics: "add" }], bindings: [] };
+  fs.writeFileSync(contractPath, JSON.stringify({ ...contract, patch_sha, audit_digest: requirementDigest(contract) }));
+  const good = validateProject({ cwd: f.clone(), patchPath, contractPath, reportPath: path.join(f.root, "good-contract.json") });
+  assert.equal(good.passed, true); assert.equal(good.audit_digest, requirementDigest(contract));
+  fs.writeFileSync(contractPath, JSON.stringify({ ...contract, patch_sha: "b".repeat(64), audit_digest: requirementDigest(contract) }));
+  const bad = validateProject({ cwd: f.clone(), patchPath, contractPath, reportPath: path.join(f.root, "bad-contract.json"), tests: () => assert.fail("must not execute") });
+  assert.equal(bad.passed, false); assert.equal(bad.repairable, false); assert.match(bad.diagnostics, /does not match/);
+});
+test("repeated diagnostic sanitization retains both TAP failures and browser wiring failures", () => {
+  const raw = "[node_tests]\nnot ok 1 - exact score\n  error: expected 10 actual 6\n  ...\n[browser]\nBrowser acceptance failed: DOM binding mismatch red vs label";
+  const first = safeDiagnostics(raw);
+  assert.equal(safeDiagnostics(first), first);
+  assert.match(first, /expected 10 actual 6/); assert.match(first, /DOM binding mismatch/);
+});
 
 test("isolated validation captures real assertion failures and accepts a corrected patch", (t) => {
   const f = projectFixture(t), patchPath = path.join(f.root, "site.patch");
