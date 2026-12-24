@@ -164,12 +164,12 @@ test("resolveCrossAuditorConfig pairs distinct model families within the same pr
     ARCABOX_API_KEY: "arcabox-key",
   };
   const solAuditor = resolveCrossAuditorConfig("sol", jarvisEnv);
-  assert.equal(solAuditor.id, "astra63");
-  assert.equal(solAuditor.secretName, "JARVIS_API_KEY");
+  assert.equal(solAuditor.id, "fangzhou63");
+  assert.equal(solAuditor.secretName, "ARCABOX_API_KEY");
 
   const astraAuditor = resolveCrossAuditorConfig("astra63", jarvisEnv);
-  assert.equal(astraAuditor.id, "sol");
-  assert.equal(astraAuditor.secretName, "JARVIS_API_KEY");
+  assert.equal(astraAuditor.id, "fangzhou63");
+  assert.equal(astraAuditor.secretName, "ARCABOX_API_KEY");
 
   const fangzhouAuditor = resolveCrossAuditorConfig("fangzhou62", jarvisEnv);
   assert.equal(fangzhouAuditor.id, "fangzhou63");
@@ -324,6 +324,7 @@ test("cross-model requirement audit + multimodal VLM screenshot critique polish 
     githubOutput,
     env: {
       JARVIS_API_KEY: "fixture-jarvis",
+      ARCABOX_API_KEY: "fixture-arcabox",
       PROJECT_REQUIREMENTS_AUDIT: "true",
       PROJECT_CROSS_MODEL_AUDIT: "true",
       PROJECT_VISUAL_CRITIQUE: "true",

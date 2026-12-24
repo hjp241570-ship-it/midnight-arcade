@@ -18,6 +18,7 @@ function object(value) {
 export function resolveCrossAuditorConfig(selectedModelId, env = {}) {
   const primary = chatModelConfig(env, selectedModelId);
   if (env.PROJECT_CROSS_MODEL_AUDIT !== "true" && !env.PROJECT_AUDITOR_MODEL) return primary;
+  if (primary.secretName === "DEEPSEEK_API_KEY") return primary;
 
   if (typeof env.PROJECT_AUDITOR_MODEL === "string" && env.PROJECT_AUDITOR_MODEL.trim()) {
     const explicitId = normalizeChatModel(env.PROJECT_AUDITOR_MODEL);
@@ -27,17 +28,12 @@ export function resolveCrossAuditorConfig(selectedModelId, env = {}) {
     }
   }
 
-  const candidates = primary.secretName === "ARCABOX_API_KEY"
-    ? ["fangzhou63", "fangzhou62", "fangzhou"]
-    : primary.secretName === "JARVIS_API_KEY"
-      ? (primary.id === "astra63" || primary.id === "astra"
-        ? ["sol", ...(env.JARVIS_SOL62_ENABLED === "true" ? ["sol62"] : []), "astra63"]
-        : ["astra63", ...(env.JARVIS_SOL62_ENABLED === "true" ? ["sol62"] : []), "sol"])
-      : [];
+  // Jarvis is unavailable for review. Always prefer a separate Arcabox conversation.
+  const candidates = ["fangzhou63", "fangzhou62", "fangzhou"];
   for (const id of candidates) {
     if (id === primary.id) continue;
     const candidate = chatModelConfig(env, id);
-    if (candidate.secretName === primary.secretName && candidate.apiKey?.trim()) return candidate;
+    if (candidate.secretName === "ARCABOX_API_KEY" && candidate.apiKey?.trim()) return candidate;
   }
   return primary;
 }
