@@ -164,12 +164,16 @@ export function buildModelContext(store, chatId, modelId) {
       files: previewFiles,
     };
   }
+  const pitfallHotspots = store.pitfalls && typeof store.pitfalls.hotspots === "function"
+    ? store.pitfalls.hotspots(4)
+    : [];
 
   return {
     capturedAt: new Date(Date.now()).toISOString(), timeZone: "Asia/Shanghai",
     selectedModel: { id: selectedId, label: readText(chatModelLabel(env, selectedId), 80) },
     siteUrl: publicSite(env.SITE_URL),
     activePreview,
+    ...(pitfallHotspots.length ? { pitfallHotspots } : {}),
     configured: { siteEdit, siteAutomation: siteEdit && configured(env.TASK_RESULT_SECRET),
       projectEdit: siteEdit && configured(env.TASK_RESULT_SECRET),
       projectAutomation: siteEdit && configured(env.TASK_RESULT_SECRET),

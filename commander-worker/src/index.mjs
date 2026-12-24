@@ -1,4 +1,5 @@
 import { taskIdFromPublishRunName, taskIdFromRunName, validTaskId } from "./task-store.mjs";
+import { validPitfallList } from "./pitfall-memory.mjs";
 import { removeTelegramButtons, sendTelegram } from "./telegram.mjs";
 import { normalizeChatModel } from "./chat-models.mjs";
 import { parseTelegramMedia } from "./telegram-media.mjs";
@@ -174,9 +175,11 @@ function isPositiveOrZero(value) {
 }
 
 function handleModelUsage(payload, env) {
-  const { task_id: taskId, run_id: runId, run_attempt: attempt, calls } = payload;
+  const { task_id: taskId, run_id: runId, run_attempt: attempt, calls, pitfalls } = payload;
   if (!validTaskId(taskId) || !isPositiveId(runId) || !isPositiveId(attempt) ||
-      !Array.isArray(calls) || calls.length > 48 || calls.some((call) =>
+      !Array.isArray(calls) || calls.length > 48 ||
+      (pitfalls !== undefined && !validPitfallList(pitfalls)) ||
+      calls.some((call) =>
         !call || !isPositiveId(call.call_index) ||
         typeof call.requested_model !== "string" || !/^[a-z0-9][a-z0-9._:/-]{0,119}$/i.test(call.requested_model) ||
         typeof call.outcome !== "string" || !/^[a-z0-9_]{1,32}$/i.test(call.outcome) ||
@@ -185,7 +188,10 @@ function handleModelUsage(payload, env) {
           call[key] !== null && call[key] !== undefined && !isPositiveOrZero(call[key])))) {
     return error(400, "Invalid model usage");
   }
-  return forward(env, "/model-usage", { taskId, runId, attempt, calls });
+  return forward(env, "/model-usage", {
+    taskId, runId, attempt, calls,
+    ...(Array.isArray(pitfalls) && pitfalls.length ? { pitfalls } : {}),
+  });
 }
 
 function handleGitHub(request, payload, env) {

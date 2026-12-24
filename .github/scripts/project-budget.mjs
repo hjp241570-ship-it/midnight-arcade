@@ -25,7 +25,7 @@ export function configureBudget(budget, defaults) {
 
 export function makeBudget(limits, taskId, githubOutput, attempt, { scouted = false } = {}) {
   const budget = { overrides: limits ?? {}, taskId, githubOutput, attempt, calls: 0, input: 0, output: 0,
-    inputReserve: 0, outputReserve: 0, plannedSteps: 0, completedSteps: 0, usage: [], persist: () => {} };
+    inputReserve: 0, outputReserve: 0, plannedSteps: 0, completedSteps: 0, usage: [], pitfalls: [], persist: () => {} };
   configureBudget(budget, scouted ? scoutPlanningBudget : planningBudget);
   return budget;
 }
@@ -77,6 +77,12 @@ export function reportUsage(budget, modelId) {
     planned_steps: budget.plannedSteps, completed_steps: budget.completedSteps,
     usage_unknown_calls: budget.usage.filter((row) => row.prompt_tokens === null || row.completion_tokens === null).length,
     usage_calls: budget.usage, run_attempt: budget.attempt, repair_rounds: budget.repairRounds ?? 0,
+    ...(Array.isArray(budget.pitfalls) && budget.pitfalls.length ? { pitfalls: budget.pitfalls } : {}),
   }));
-  if (budget.githubOutput) fs.appendFileSync(budget.githubOutput, "model_usage=" + JSON.stringify(budget.usage.filter((row) => row.attempt === budget.attempt)) + "\n");
+  if (budget.githubOutput) {
+    fs.appendFileSync(budget.githubOutput, "model_usage=" + JSON.stringify(budget.usage.filter((row) => row.attempt === budget.attempt)) + "\n");
+    if (Array.isArray(budget.pitfalls) && budget.pitfalls.length) {
+      fs.appendFileSync(budget.githubOutput, "pitfall_events=" + JSON.stringify(budget.pitfalls) + "\n");
+    }
+  }
 }

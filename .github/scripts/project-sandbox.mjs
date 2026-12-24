@@ -158,6 +158,7 @@ export function localSandboxTestController(env, { api, execImpl = spawnSync, fal
       }
       const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
       if (report.passed) {
+        if (fs.existsSync(path.join(browserDir, "browser.json"))) report.browserArtifactsDir = browserDir;
         console.log("Local secretless container validation passed in " + elapsedSec + "s after " + repairCount() + " repair round(s).");
         return report;
       }

@@ -70,6 +70,10 @@ on:
         description: Existing preview branch for multi-turn project refinement (optional)
         required: false
         type: string
+      pitfall_hints:
+        description: Historical deliverable pitfall category hints from Worker memory (optional)
+        required: false
+        type: string
 
 permissions: {}
 
@@ -99,7 +103,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/project-browser-runtime" --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org playwright@1.58.2
           node "$RUNNER_TEMP/project-browser-runtime/node_modules/playwright/cli.js" install --with-deps chromium
       - name: Verify reviewed artifact replay and DOM instrumentation
-        run: node --test .github/scripts/project-requirements.test.mjs .github/scripts/project-profiles.test.mjs .github/scripts/project-scout.test.mjs .github/scripts/project-sandbox.test.mjs .github/scripts/project-autonomous.test.mjs .github/scripts/project-repair-diagnosis.test.mjs .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs tests/dom-fixture.test.mjs
+        run: node --test .github/scripts/project-requirements.test.mjs .github/scripts/project-profiles.test.mjs .github/scripts/project-scout.test.mjs .github/scripts/project-sandbox.test.mjs .github/scripts/project-dag-visual.test.mjs .github/scripts/project-autonomous.test.mjs .github/scripts/project-repair-diagnosis.test.mjs .github/scripts/project-live-resume.test.mjs tests/dom-events.test.mjs tests/dom-fixture.test.mjs
       - name: Verify cross-file contracts and actual browser failures
         env:
           PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
@@ -175,6 +179,7 @@ jobs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       commit_msg: ${{ steps.ai.outputs.commit_msg }}
       model_usage: ${{ steps.ai.outputs.model_usage }}
+      pitfall_events: ${{ steps.ai.outputs.pitfall_events }}
       auto_authorized: ${{ steps.automation-gate.outputs.authorized }}
       changed_files: ${{ steps.patch.outputs.files }}
       preview: ${{ steps.patch.outputs.preview }}
@@ -284,7 +289,10 @@ jobs:
           PROJECT_BASE_BRANCH: ${{ steps.snapshot.outputs.base_branch }}
           PROJECT_AUTO_REPAIR: ${{ inputs.scope == 'project_add_modify_v1' && 'true' || 'false' }}
           PROJECT_REQUIREMENTS_AUDIT: 'true'
+          PROJECT_CROSS_MODEL_AUDIT: 'true'
           PROJECT_SCOUT: 'true'
+          PROJECT_VISUAL_CRITIQUE: 'true'
+          PROJECT_PITFALL_HINTS: ${{ inputs.pitfall_hints }}
           PROJECT_BROWSER_RUNTIME: ${{ runner.temp }}/project-browser-runtime
           PROJECT_SANDBOX_IMAGE: mcr.microsoft.com/playwright:v1.58.2-noble
           PROJECT_TEST_TOKEN: ${{ inputs.scope == 'project_add_modify_v1' && github.token || '' }}
@@ -729,7 +737,7 @@ jobs:
   report-usage:
     name: Report model token usage to the Worker
     needs: [generate]
-    if: ${{ always() && inputs.task_id != '' && needs.generate.outputs.model_usage != '' }}
+    if: ${{ always() && inputs.task_id != '' && (needs.generate.outputs.model_usage != '' || needs.generate.outputs.pitfall_events != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -741,21 +749,25 @@ jobs:
           TASK_RESULT_SECRET: ${{ secrets.TASK_RESULT_SECRET }}
           TASK_ID: ${{ inputs.task_id }}
           MODEL_USAGE: ${{ needs.generate.outputs.model_usage }}
+          PITFALL_EVENTS: ${{ needs.generate.outputs.pitfall_events }}
         run: |
           node --input-type=module - <<'NODE'
           import { createHmac } from "node:crypto";
-          const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, MODEL_USAGE,
+          const { COMMANDER_WORKER_URL, TASK_RESULT_SECRET, TASK_ID, MODEL_USAGE, PITFALL_EVENTS,
                   GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } = process.env;
           if (!COMMANDER_WORKER_URL || !TASK_RESULT_SECRET ||
               !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(TASK_ID) ||
               !/^\d+$/.test(GITHUB_RUN_ID) || !/^\d+$/.test(GITHUB_RUN_ATTEMPT)) {
             throw new Error("Invalid model usage report metadata");
           }
-          const calls = JSON.parse(MODEL_USAGE);
+          const calls = MODEL_USAGE ? JSON.parse(MODEL_USAGE) : [];
           if (!Array.isArray(calls) || calls.length > 48) throw new Error("Invalid model usage report");
+          const pitfalls = PITFALL_EVENTS ? JSON.parse(PITFALL_EVENTS) : [];
+          if (!Array.isArray(pitfalls) || pitfalls.length > 12) throw new Error("Invalid pitfall telemetry report");
           const body = JSON.stringify({
             task_id: TASK_ID, run_id: Number(GITHUB_RUN_ID),
             run_attempt: Number(GITHUB_RUN_ATTEMPT), calls,
+            ...(pitfalls.length ? { pitfalls } : {}),
           });
           const timestamp = String(Math.floor(Date.now() / 1000));
           const signature = createHmac("sha256", TASK_RESULT_SECRET)

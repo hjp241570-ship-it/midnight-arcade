@@ -13,7 +13,7 @@ export async function acceptInBrowser({ cwd, changed, bindings = [], runtime, ex
   if (!graph.pages.length) return { pages: [], checks: 0 };
   if (!runtime) throw new Error("Browser infrastructure failed: runtime is required for changed web pages.");
   const { chromium } = createRequire(path.join(runtime, "package.json"))("playwright");
-  const files = new Set(graph.tracked), failures = [], observations = [];
+  const files = new Set(graph.tracked), failures = [], observations = [], screenshots = [];
   const server = http.createServer((req, res) => {
     try {
       const pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname).slice(1) || "index.html";
@@ -125,11 +125,17 @@ export async function acceptInBrowser({ cwd, changed, bindings = [], runtime, ex
       if (issues.length) {
         failures.push(name + " [" + viewport.width + "]: " + [...new Set(issues)].join("; ").slice(0, 4000));
         if (artifactDir) { fs.mkdirSync(artifactDir, { recursive: true }); await page.screenshot({ path: path.join(artifactDir, name.replace(/\W/g, "_") + "-" + viewport.width + ".png"), fullPage: false }).catch(() => {}); }
+      } else if (artifactDir && screenshots.length < 6) {
+        const shotFile = name.replace(/\W/g, "_") + "-" + viewport.width + ".png";
+        fs.mkdirSync(artifactDir, { recursive: true });
+        await page.screenshot({ path: path.join(artifactDir, shotFile), fullPage: false })
+          .then(() => { screenshots.push({ page: name, viewport: viewport.width, file: shotFile }); })
+          .catch(() => {});
       }
       await context.close();
     }
   } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
-  if (artifactDir) { fs.mkdirSync(artifactDir, { recursive: true }); fs.writeFileSync(path.join(artifactDir, "browser.json"), JSON.stringify({ observations, failures })); }
+  if (artifactDir) { fs.mkdirSync(artifactDir, { recursive: true }); fs.writeFileSync(path.join(artifactDir, "browser.json"), JSON.stringify({ observations, failures, screenshots })); }
   if (failures.length) throw new Error("Browser acceptance failed:\n" + failures.join("\n").slice(0, 10000));
   return { pages: graph.pages, checks: observations.length };
 }

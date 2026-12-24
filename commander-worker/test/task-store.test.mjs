@@ -235,8 +235,11 @@ function fixture(t, options = {}) {
     });
   }
   function reportUsage(calls, { secret = env.TASK_RESULT_SECRET, timestamp, taskId = task().task_id,
-    resultRunId = runId, attempt = 1 } = {}) {
-    const payload = { task_id: taskId, run_id: resultRunId, run_attempt: attempt, calls };
+    resultRunId = runId, attempt = 1, pitfalls } = {}) {
+    const payload = {
+      task_id: taskId, run_id: resultRunId, run_attempt: attempt, calls,
+      ...(pitfalls !== undefined ? { pitfalls } : {}),
+    };
     timestamp ??= String(Math.floor(now / 1000));
     const signature = createHmac("sha256", secret).update(timestamp + ".")
       .update(JSON.stringify(payload)).digest("hex");
@@ -3563,4 +3566,63 @@ test("interactive project_edit supports preview/<id> branches, multi-turn refine
   const discardReply = await (await f.sendText("/discardpreview", 23_091)).json();
   assert.match(discardReply.text, /已放弃预览分支/);
   assert.ok(deletedRefs.some((p) => p.endsWith("/git/refs/heads/" + branch4)));
+});
+
+test("pitfall memory records allowlisted categories via /callbacks/model-usage, surfaces hotspots to chat context, and injects pitfall_hints on matching project dispatches", async (t) => {
+  let capturedContext = null;
+  const f = fixture(t, {
+    model: (payload) => {
+      const userContent = JSON.parse(payload.messages.at(-1).content);
+      capturedContext = userContent.systemContext;
+      return modelContent(JSON.stringify({
+        reply: "已整理声呐小游戏提案，确认后执行。",
+        proposal: { tool: "project_edit", summary: "新增声呐探宝游戏", input: { prompt: "新增一款深海声呐探宝小游戏 games/sonar.html。" } },
+      }));
+    },
+  });
+
+  await f.seedTask(24_001);
+  const sampleCalls = [{
+    call_index: 1, requested_model: "gpt-6.1-sol", response_model: "gpt-6.1-sol",
+    outcome: "received", http_status: 200, prompt_tokens: 500, completion_tokens: 200,
+  }];
+
+  // Unallowlisted category or raw code string must fail closed with HTTP 400.
+  const badRes = await f.reportUsage(sampleCalls, {
+    pitfalls: [{ deliverable: "game", category: "raw_source_leak_attempt", repaired: false }],
+  });
+  assert.equal(badRes.status, 400);
+
+  // Allowlisted pitfall events persist cleanly without storing prompts or code.
+  const okRes = await f.reportUsage(sampleCalls, {
+    pitfalls: [
+      { deliverable: "game", category: "dom_binding_mismatch", repaired: true },
+      { deliverable: "game", category: "zero_size_canvas", repaired: false },
+    ],
+  });
+  assert.equal(okRes.status, 200);
+  await f.reportUsage(sampleCalls, {
+    resultRunId: runId + 1,
+    pitfalls: [{ deliverable: "game", category: "dom_binding_mismatch", repaired: true }],
+  });
+
+  const stats = f.db.prepare("SELECT deliverable, category, hits, repaired_hits FROM pitfall_stats ORDER BY hits DESC").all()
+    .map((row) => ({ ...row }));
+  assert.deepEqual(stats, [
+    { deliverable: "game", category: "dom_binding_mismatch", hits: 2, repaired_hits: 2 },
+    { deliverable: "game", category: "zero_size_canvas", hits: 1, repaired_hits: 0 },
+  ]);
+
+  // Next chat turn receives pitfallHotspots in systemContext, and dispatch forwards matching pitfall_hints!
+  await f.sendText("帮我做一个声呐探宝小游戏", 24_002);
+  for (let i = 0; i < 8 && !JSON.parse(f.chat()?.proposal || "null")?.messageId && f.hasAlarm(); i++) await f.tick();
+  assert.equal(capturedContext?.pitfallHotspots?.[0]?.category, "dom_binding_mismatch");
+  assert.equal(capturedContext?.pitfallHotspots?.[0]?.hits, 2);
+
+  const draft = JSON.parse(f.chat().proposal);
+  await f.callback("confirm", draft, 24_003);
+  await f.finishEffects();
+  for (let i = 0; i < 8 && !f.dispatches.some((d) => d.inputs.scope === "project_add_modify_v1") && f.hasAlarm(); i++) await f.tick();
+  const projectDispatch = f.dispatches.find((d) => d.inputs.scope === "project_add_modify_v1").inputs;
+  assert.deepEqual(JSON.parse(projectDispatch.pitfall_hints), ["dom_binding_mismatch", "zero_size_canvas"]);
 });

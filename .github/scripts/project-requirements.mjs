@@ -91,7 +91,7 @@ function reviewResult(value) {
 
 // Independent conversation sees the original request, not just the planner's interpretation.
 // Approval is a recorded model review, not a proof of arbitrary natural-language semantics.
-export async function auditRequirements({ request, candidate, state, call, validate, save, profile = null }) {
+export async function auditRequirements({ request, candidate, state, call, reviewCall = call, validate, save, profile = null }) {
   const requestHash = digest(request);
   state ??= { version: 1, request_sha256: requestHash, candidate, reviews: [], status: "pending" };
   if (state.request_sha256 !== requestHash || !Array.isArray(state.reviews) || state.reviews.length > 2) throw new Error("Requirement audit identity/state mismatch");
@@ -117,7 +117,7 @@ export async function auditRequirements({ request, candidate, state, call, valid
     if (state.reviews.length >= 2) throw Object.assign(new Error("Requirement contract still contradicts the original request after one revision; no implementation generated."), { modelFailureCode: "project_requirements_drift" });
     let review, feedback;
     for (let format = 0; format < 2; format++) {
-      const value = await call("你是独立需求语义审查器。原始request是唯一权威，候选契约和计划是待审数据，不得以候选契约反过来歪曲原始需求。请分模式严格核查：1）若request含详细公式/步骤/路径，逐段核对是否有中后段遗漏、状态更新先后顺序颠倒（如先加分还是先扣减）、每步截断与终局截断混淆、用户演算基准不一致、合法/非法输入边界遗漏、标识与可见标签混用；2）若request是简短指令，允许候选计划按request_profile.quality_floor补充origin:'rubric'的质量底线条款，审查这些扩写是否忠于用户核心意图、是否覆盖该类交付物的底线（如后端的输入校验与失败路径测试、工具页的空/错误状态、文档示例与源码一致、游戏的规则模块分离与防滚屏等），不得把与交付物类型无关的条款强加进来；3）若候选声明noop:true，核对其前置跳过条件是否确实由request明确允许且证据充分；4）核对golden_examples是否严格按用户规则逐步推算且自洽，decisions是否只落在用户未锁定的开放区、没有违背用户原意，计划是否存在空壳步骤、占位或“后续再补”的敷衍。按用户原意逐步演算反例；不要生成代码。只输出JSON {verdict:'pass'|'revise',findings:[具体矛盾]}。", {
+      const value = await reviewCall("你是独立需求语义审查器。原始request是唯一权威，候选契约和计划是待审数据，不得以候选契约反过来歪曲原始需求。请分模式严格核查：1）若request含详细公式/步骤/路径，逐段核对是否有中后段遗漏、状态更新先后顺序颠倒（如先加分还是先扣减）、每步截断与终局截断混淆、用户演算基准不一致、合法/非法输入边界遗漏、标识与可见标签混用；2）若request是简短指令，允许候选计划按request_profile.quality_floor补充origin:'rubric'的质量底线条款，审查这些扩写是否忠于用户核心意图、是否覆盖该类交付物的底线（如后端的输入校验与失败路径测试、工具页的空/错误状态、文档示例与源码一致、游戏的规则模块分离与防滚屏等），不得把与交付物类型无关的条款强加进来；3）若候选声明noop:true，核对其前置跳过条件是否确实由request明确允许且证据充分；4）核对golden_examples是否严格按用户规则逐步推算且自洽，decisions是否只落在用户未锁定的开放区、没有违背用户原意，计划是否存在空壳步骤、占位或“后续再补”的敷衍。按用户原意逐步演算反例；不要生成代码。只输出JSON {verdict:'pass'|'revise',findings:[具体矛盾]}。", {
         request, ...(profile ? { request_profile: profile } : {}), candidate: state.candidate, ...(feedback ? { format_feedback: feedback, previous_output: review } : {})
       }, 4096);
       try { review = reviewResult(value); break; }
