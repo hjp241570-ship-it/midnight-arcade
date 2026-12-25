@@ -71,12 +71,19 @@ function object(value) {
 }
 
 async function requestJson(...args) {
-  return withModelRetry(() => requestJsonAttempt(...args), args[1].checkpointEnabled ? {
+  const [config, budget, instructions, input, requestedOutput] = args;
+  const result = await withModelRetry(() => requestJsonAttempt(...args), args[1].checkpointEnabled ? {
     retryDelayMs: 30_000, ...(args[1].retrySleep ? { sleep: args[1].retrySleep } : {}),
     failureAdvice: args[1].attempt < 3
       ? "本次未发布；已有阶段和预算已保存。系统将检查能否冷却后自动续跑（同一运行最多3次尝试），不会从头生成。上游服务故障不能通过修改业务代码修复。"
       : "本次未发布；已有阶段和预算已保存。已达到3次工作流尝试上限，停止自动续跑，请检查模型服务状态。上游服务故障不能通过修改业务代码修复。",
-  } : {});
+  } : {}).catch(async (error) => {
+    const fallback = config.fallbacks?.shift?.();
+    if (!fallback || error.modelRetryable !== true) throw error;
+    console.warn("Primary model temporarily unavailable; trying the next authorized Arcabox model for this new call.");
+    return withModelRetry(() => requestJsonAttempt(fallback, budget, instructions, input, requestedOutput), { retryDelayMs: 2_000 });
+  });
+  return result;
 }
 
 function parseModelJsonObject(rawContent) {
@@ -353,6 +360,9 @@ export async function evolveProject({ projectDir, prompt, modelId, env = {}, tas
   budget.checkpointEnabled = Boolean(checkpointPath);
   budget.retrySleep = retrySleep;
   const config = chatModelConfig(env, selected);
+  if (config.secretName === "ARCABOX_API_KEY") {
+    config.fallbacks = ["fangzhou"].map((id) => chatModelConfig(env, id)).filter((item) => item.apiKey?.trim());
+  }
   const auditorConfig = audited ? resolveCrossAuditorConfig(selected, env) : config;
   const historicalPitfalls = parsePitfallHints(env.PROJECT_PITFALL_HINTS);
   const repairState = { repairResults: [], repairPending: null, repairRounds: 0 };
